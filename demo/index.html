@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zeta Web Probe · 가상 채팅 검증</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main>
+    <div class="eyebrow">ZETAWEBPROGRAM / LOCAL DEMO</div>
+    <h1>가상 채팅으로 연결 진단 확인</h1>
+    <p>실제 제타와 연결되지 않은 테스트 화면입니다. 오른쪽 진단 패널에서 변화와 근거를 확인하세요.</p>
+    <section class="controls" aria-label="테스트 동작">
+      <button id="start">스트리밍 시작</button><button id="append">토큰 추가</button>
+      <button id="finish">생성 완료</button><button id="replace">같은 ID 답변 교체</button>
+      <button id="remount">동일 메시지 DOM 재생성</button><button id="room">방 전환</button>
+      <button id="edit">수정창 열기</button>
+    </section>
+    <p id="demo-status" role="status">가상 방 demo-a</p>
+    <section id="messages" aria-label="가상 메시지">
+      <article data-message-id="user-1" data-message-role="user"><span class="speaker">사용자</span><p class="message-text">내일 도서관에서 만나자.</p></article>
+      <article data-message-id="assistant-1" data-message-role="assistant"><span class="speaker">서윤</span><p class="message-text">좋아. 내일 오후 세 시에 도서관에서 보자.</p></article>
+    </section>
+    <button id="stop" aria-label="생성 중지" hidden>생성 중지</button>
+    <label for="composer">대화 입력창 (내용은 전송되지 않습니다)</label>
+    <textarea id="composer" placeholder="입력창 후보 감지를 확인하세요"></textarea>
+    <p class="footnote">‘생성 완료’는 이 데모가 제공하는 DOM 속성입니다. 제타의 실제 완료 신호는 별도로 확인해야 합니다.</p>
+  </main>
+  <dialog id="correction-dialog" aria-label="답변 수정">
+    <form method="dialog"><h2>답변 수정 · 테스트</h2>
+      <label for="correction">수정 지시</label><textarea id="correction" placeholder="이 입력창은 가상 수정창입니다"></textarea>
+      <button>닫기</button>
+    </form>
+  </dialog>
+  <script src="./demo.js"></script>
+  <script src="../extension/src/core.js"></script>
+  <script src="../extension/src/message-dom.js"></script>
+  <script src="../extension/src/export-core.js"></script>
+  <script src="../extension/src/review-core.js"></script>
+  <script src="../extension/src/memory-core.js"></script>
+  <script src="../extension/src/memory-store.js"></script>
+  <script src="../extension/src/panel.js"></script>
+  <script src="../extension/src/adapter.js"></script>
+</body></html>

@@ -1,0 +1,12 @@
+{
+  "name": "zeta-web-program",
+  "version": "0.13.0",
+  "private": true,
+  "description": "Zeta DOM diagnostics, local memories and user-initiated image API requests.",
+  "scripts": {
+    "test": "node --test tests/*.test.cjs",
+    "check": "node scripts/check.cjs",
+    "demo": "node scripts/demo-server.cjs"
+  },
+  "engines": { "node": ">=18" }
+}

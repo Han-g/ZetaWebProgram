@@ -1,0 +1,216 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Reader = require("../extension/src/character-screen-reader.js");
+const profileUrl = "https://zeta-ai.io/ko/plots/test-character/profile?fromRoom=true#details";
+const bookUrl = "https://zeta-ai.io/ko/lorebooks/test-book";
+const token = (text, kind = "text", href) => ({ text, kind, ...(href ? { href } : {}) });
+const heading = text => token(text, "heading");
+const control = text => token(text, "control");
+const link = (text, href) => token(text, "link", href);
+function profileTokens() {
+  return [heading("소라"), control("설정집"), control("댓글 30"), token("제작자"),
+    heading("소개"), token("별빛 항구의 기록관"), token("기계는 존재하지 않는다."),
+    heading("캐릭터"), heading("소라"), token("은빛 눈\n역할: 기록관"), heading("루온"), token("역할: 안내인"),
+    heading("설정집"), link("설정집 카드 · 대화량 300만", bookUrl), heading("에피소드"), token("대화 전문"),
+    heading("댓글"), token("댓글 내용"), heading("추천 플롯"), token("무관한 인물")];
+}
+function bookTokens() {
+  return [token("제목"), token("연결 플롯 7"), control("설정집 정보"), control("연결 플롯"),
+    token("밤의 규칙"), token("별빛, 밤"), token("밤에는 등불을 켠다."), token("서술 규칙"), token("관찰 가능한 사건만 기록한다."),
+    token("출시일 2026.01.01 / 수정일 2026.01.02"), token("연결 플롯 7"), link("무관한 추천 캐릭터", "/ko/plots/other/profile")];
+}
+
+test("profile reads introduction and all character settings without cards, episodes or comments", () => {
+  const result = Reader.parseVisibleSections(profileTokens(), profileUrl);
+  assert.equal(result.kind, "profile");
+  assert.equal(result.fields.concept, "별빛 항구의 기록관\n기계는 존재하지 않는다.");
+  assert.equal(result.fields.character, "소라\n은빛 눈\n역할: 기록관\n루온\n역할: 안내인");
+  assert.equal(result.fields.worldbook, "");
+  assert.deepEqual(result.lorebookUrls, [bookUrl]);
+  assert.equal(result.sourceUrl, "https://zeta-ai.io/ko/plots/test-character/profile");
+  assert.ok(!JSON.stringify(result.fields).includes("댓글"));
+  assert.ok(!JSON.stringify(result.fields).includes("300만"));
+});
+
+test("ambiguous or unbounded profile sections are explicitly omitted", () => {
+  const duplicate = profileTokens();
+  duplicate.splice(6, 0, heading("소개"), token("다른 소개"));
+  const result = Reader.parseVisibleSections(duplicate, profileUrl);
+  assert.equal(result.fields.concept, "");
+  assert.match(result.fields.character, /안내인/);
+  assert.ok(result.warnings.some(value => /여러 개/.test(value)));
+  const unbounded = Reader.parseVisibleSections([heading("캐릭터"), token("이름만 보임")], profileUrl);
+  assert.equal(unbounded.fields.character, "");
+  assert.ok(unbounded.warnings.some(value => /끝을 확인/.test(value)));
+});
+
+test("only same-origin lorebook links in the settings section are returned", () => {
+  const data = profileTokens();
+  data.splice(14, 0, link("잘못된 도메인", "https://zeta-ai.io.evil.test/ko/lorebooks/secret"),
+    link("다른 호스트", "https://other.zeta-ai.io/ko/lorebooks/other"), link("두 번째 설정집", "/ko/lorebooks/book-2?tracking=1"));
+  data.push(link("추천영역 설정집", "/ko/lorebooks/not-related"));
+  const result = Reader.parseVisibleSections(data, profileUrl);
+  assert.deepEqual(result.lorebookUrls, [bookUrl, "https://zeta-ai.io/ko/lorebooks/book-2"]);
+  assert.ok(!result.warnings.some(value => /3개를 초과/.test(value)));
+});
+
+test("lorebook reads entries between tabs and publication metadata without recommended plots", () => {
+  const result = Reader.parseVisibleSections(bookTokens(), bookUrl);
+  assert.equal(result.kind, "lorebook");
+  assert.equal(result.fields.worldbook, "밤의 규칙\n별빛, 밤\n밤에는 등불을 켠다.\n서술 규칙\n관찰 가능한 사건만 기록한다.");
+  assert.equal(result.fields.concept, "");
+  assert.equal(result.fields.character, "");
+  assert.deepEqual(result.warnings, []);
+});
+
+test("lorebook waits for a clear closing boundary and rejects a mixed plot list", () => {
+  for (const data of [bookTokens().filter(item => !item.text.startsWith("출시일")), [control("설정집 정보"), control("연결 플롯")]]) {
+    const result = Reader.parseVisibleSections(data, bookUrl);
+    assert.equal(result.fields.worldbook, "");
+    assert.ok(result.warnings.length);
+  }
+  const mixed = bookTokens();
+  mixed.splice(5, 0, link("추천 캐릭터", "/ko/plots/other/profile"));
+  assert.match(Reader.parseVisibleSections(mixed, bookUrl).warnings[0], /구분하지 못해/);
+});
+
+test("unknown routes and deceptive URLs never fall back to chat or page text", () => {
+  for (const url of ["https://zeta-ai.io/ko/rooms/test", "https://frame.pingpong.ai/ko/plots/test/profile",
+    "http://zeta-ai.io/ko/plots/test/profile", "https://zeta-ai.io.evil.test/ko/plots/test/profile",
+    "https://name@zeta-ai.io/ko/plots/test/profile", "https://zeta-ai.io:444/ko/plots/test/profile"]) {
+    const result = Reader.parseVisibleSections(profileTokens(), url);
+    assert.equal(result.kind, "unsupported");
+    assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "" });
+    assert.equal(result.sourceUrl, "");
+  }
+});
+
+test("selected source exceeding 40000 characters is rejected without truncation", () => {
+  const data = [heading("소개"), token("가".repeat(40001)), heading("캐릭터"), token("은빛 눈"), heading("에피소드")];
+  assert.throws(() => Reader.parseVisibleSections(data, profileUrl), /40,000자/);
+});
+
+// A minimal tree harness tests the real DOM walker without a browser dependency.
+class Element {
+  constructor(tag, attrs = {}, children = []) {
+    this.nodeType = 1; this.tagName = tag.toUpperCase(); this.attrs = attrs; this.childNodes = [];
+    this.style = attrs.style || {}; this.parentElement = null; this.currentSrc = attrs.currentSrc || "";
+    for (const child of children) this.append(child);
+  }
+  append(child) {
+    const node = typeof child === "string" ? { nodeType: 3, nodeValue: child } : child;
+    node.parentElement = this; this.childNodes.push(node);
+  }
+  getAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null; }
+  hasAttribute(name) { return Object.prototype.hasOwnProperty.call(this.attrs, name); }
+  getClientRects() { return this.attrs.noLayout ? [] : [{}]; }
+  matches() {
+    return ["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "INPUT", "TEXTAREA", "SELECT", "SVG"].includes(this.tagName)
+      || this.hasAttribute("data-zeta-probe-owned") || this.attrs.role === "log" || String(this.attrs["data-key"] || "").startsWith("message-")
+      || (this.hasAttribute("contenteditable") && this.attrs.contenteditable !== "false");
+  }
+}
+const e = (tag, text, attrs = {}) => new Element(tag, attrs, Array.isArray(text) ? text : [text]);
+function documentFor(roots) {
+  return { querySelectorAll: selector => { assert.equal(selector, "#contents"); return roots; },
+    defaultView: { getComputedStyle: node => node.style } };
+}
+
+test("DOM reader omits hidden ancestors, editor values, chat and its own panel", () => {
+  const root = e("main", [e("h2", "소개"), e("p", "표시된 컨셉"),
+    e("div", [e("p", "숨은 설정")], { hidden: "" }), e("p", "CSS 숨김", { style: { display: "none" } }),
+    e("div", [e("p", "클립보드 내용")], { "data-zeta-probe-owned": "" }),
+    e("textarea", "입력창 비밀"), e("div", "편집 값", { contenteditable: "true" }),
+    e("div", "대화 본문", { role: "log" }), e("h2", "캐릭터"), e("p", "보이는 캐릭터"),
+    e("h2", "설정집"), e("a", "카드", { href: bookUrl }), e("h2", "에피소드"), e("p", "읽지 않을 장문".repeat(50000))], { id: "contents" });
+  const result = Reader.readDocument(documentFor([root]), profileUrl);
+  assert.equal(result.fields.concept, "표시된 컨셉");
+  assert.equal(result.fields.character, "보이는 캐릭터");
+  assert.deepEqual(result.lorebookUrls, [bookUrl]);
+});
+
+test("DOM reader keeps lorebook tab markers and rejects missing or multiple roots", () => {
+  const root = e("main", [e("button", "설정집 정보"), e("button", "연결 플롯"), e("div", "본문 규칙"),
+    e("p", "출시일 2026.01.01 / 수정일 2026.01.02"), e("a", "추천", { href: "/ko/plots/other/profile" })]);
+  assert.equal(Reader.readDocument(documentFor([root]), bookUrl).fields.worldbook, "본문 규칙");
+  for (const roots of [[], [root, root]]) {
+    const result = Reader.readDocument(documentFor(roots), bookUrl);
+    assert.equal(result.fields.worldbook, "");
+    assert.match(result.warnings[0], /하나로 확인/);
+  }
+});
+
+const imageUrl = (name, query = "w=828&q=75&f=webp") => `https://image.zeta-ai.io/profile-image/test-character/${name}.webp?${query}`;
+const picture = (alt, url, attrs = {}) => e("img", [], { alt, src: url, ...attrs });
+function profileDOM(before = [], characters = [], after = []) {
+  return e("main", [...before, e("h2", "소개"), e("p", "밤의 도시"), e("h2", "캐릭터"), ...characters,
+    e("p", "여러 기록관이 함께 일한다."), e("h2", "설정집"), e("a", "설정집", { href: bookUrl }),
+    e("h2", "에피소드"), ...after], { id: "contents" });
+}
+
+test("DOM reader picks the unblurred rendered cover and uses its currentSrc, not avatars or hidden images", () => {
+  const cover = picture("cover image", imageUrl("fallback"), { currentSrc: imageUrl("cover") });
+  const root = profileDOM([picture("cover image blurred", imageUrl("blur")), e("button", [cover]),
+    picture("Creator avatar", imageUrl("avatar")), e("div", [picture("cover image", imageUrl("hidden"))], { hidden: "" }),
+    picture("cover image", imageUrl("no-layout"), { noLayout: true })]);
+  const result = Reader.readDocument(documentFor([root]), profileUrl);
+  assert.deepEqual(result.profileImage, { url: imageUrl("cover"), sourceUrl: Reader.pageIdentity(profileUrl).sourceUrl, label: "캐릭터 프로필 이미지 1" });
+  assert.deepEqual(result.profileImages, [result.profileImage]);
+  assert.equal(result.fields.concept, "밤의 도시");
+});
+
+test("multi-character profile images are named, bounded by the character section and deduplicated across responsive sizes", () => {
+  const root = profileDOM([], [e("h3", "루나"), e("button", [picture("Profile image of 루나", imageUrl("luna-1"))]),
+    picture("Profile image of 루나", imageUrl("luna-1", "w=384")), picture("Profile image of 루나", imageUrl("luna-2")),
+    e("h3", "실바라"), picture("Profile image of 실바라", imageUrl("silvara-1")),
+    picture("avatar", imageUrl("avatar")), picture("cover image blurred", imageUrl("blur")),
+    e("div", [picture("Profile image of 숨김", imageUrl("hidden"))], { style: { display: "none" } })],
+  [picture("Profile image of 댓글", imageUrl("comment")), e("h2", "추천 플롯"), picture("Profile image of 추천", imageUrl("recommended"))]);
+  const outsideModal = picture("Profile image of 확대 모달", imageUrl("modal"));
+  const doc = documentFor([root]); doc.modal = outsideModal; // It is not part of #contents.
+  const result = Reader.readDocument(doc, profileUrl);
+  assert.deepEqual(result.profileImages.map(image => image.label), ["루나 · 프로필 이미지 1", "루나 · 프로필 이미지 2", "실바라 · 프로필 이미지 1"]);
+  assert.equal(result.profileImage.url, imageUrl("luna-1"));
+  assert.deepEqual(result.profileImages.map(image => image.url), [imageUrl("luna-1"), imageUrl("luna-2"), imageUrl("silvara-1")]);
+});
+
+test("cover remains the initial candidate while missing or unsafe images never prevent settings import", () => {
+  const withCover = Reader.readDocument(documentFor([profileDOM([picture("cover image", imageUrl("cover"))],
+    [picture("Profile image of 루나", imageUrl("luna"))])]), profileUrl);
+  assert.equal(withCover.profileImages.length, 2);
+  assert.equal(withCover.profileImage.url, imageUrl("cover"));
+  for (const unsafe of ["javascript:alert(1)", "data:image/png;base64,x", "blob:https://zeta-ai.io/id", "http://image.zeta-ai.io/photo.jpg", "https://user:secret@image.zeta-ai.io/photo.jpg"]) {
+    const result = Reader.readDocument(documentFor([profileDOM([picture("cover image", unsafe)])]), profileUrl);
+    assert.equal(result.profileImage, undefined);
+    assert.equal(result.profileImages, undefined);
+    assert.equal(result.fields.concept, "밤의 도시");
+    assert.ok(result.warnings.some(text => /이미지를 확인하지 못/.test(text)));
+  }
+  const loreRoot = e("main", [picture("cover image", imageUrl("book-cover")), e("button", "설정집 정보"),
+    e("button", "연결 플롯"), e("p", "본문"), e("p", "출시일 2026.01.01")]);
+  assert.equal(Reader.readDocument(documentFor([loreRoot]), bookUrl).profileImage, undefined);
+});
+
+test("profile image candidates stop at 40 with an explicit warning and preserve bounded labels", () => {
+  const result = Reader.readDocument(documentFor([profileDOM([], Array.from({ length: 44 }, (_, index) =>
+    picture(`Profile image of ${"루".repeat(110)}`, imageUrl(`candidate-${index}`))))]), profileUrl);
+  assert.equal(result.profileImages.length, 40);
+  assert.ok(result.profileImages.every(image => image.label.length <= 100));
+  assert.ok(result.warnings.some(text => /40개를 초과/.test(text)));
+});
+
+test("observed plot-cover-image paths are supported while unrelated CDN paths cannot poison a settings handoff", () => {
+  const cover = "https://image.zeta-ai.io/plot-cover-image/example-plot/first.webp?w=1080&q=90&f=webp";
+  const secondCover = "https://image.zeta-ai.io/plot-cover-image/example-plot/second.jpeg";
+  const root = profileDOM([picture("cover image", cover), picture("cover image", secondCover),
+    picture("cover image", "https://image.zeta-ai.io/unrelated-image/unsafe.webp"),
+    picture("cover image", "https://other.example/profile-image/plot/photo.webp")],
+  [picture("Profile image of 루나", imageUrl("luna"))]);
+  const result = Reader.readDocument(documentFor([root]), profileUrl);
+  assert.deepEqual(result.profileImages.map(image => image.url), [cover, secondCover, imageUrl("luna")]);
+  assert.deepEqual(result.profileImages.map(image => image.label), ["캐릭터 프로필 이미지 1", "캐릭터 프로필 이미지 2", "루나 · 프로필 이미지 1"]);
+  assert.equal(result.profileImage.url, cover);
+  assert.equal(result.fields.concept, "밤의 도시");
+  assert.ok(result.warnings.some(text => /일부 후보를 제외/.test(text)));
+});

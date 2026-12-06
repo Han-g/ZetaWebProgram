@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>기억 통합 테스트 · 실행 중</title>
+<style>
+body { font:15px/1.6 system-ui,sans-serif; color:#172554; padding:24px; }
+#summary { padding:12px; background:#e2e8f0; font-weight:bold; }
+.pass {color:#166534} .fail {color:#b91c1c}
+#fixture {position:absolute;left:-12000px;top:0;width:600px}
+</style></head><body>
+<h1>기억 저장·출처·고정 보호 통합 테스트</h1>
+<p>가짜 대화·Chrome 저장소 대역과 실제 adapter·panel·memory-store를 함께 사용합니다. 외부 통신은 하지 않습니다.</p>
+<p id="summary" role="status">실행 중…</p><ol id="results"></ol>
+<div id="fixture"><div role="log" aria-label="Chat messages">
+<div data-key="message-user"><div class="message-context-menu-trigger bg-bubble-user"><div class="chat">내일 도서관에서 만나자.</div></div></div>
+<div data-key="message-ai"><div class="message-context-menu-trigger self-start"><div class="chat" id="answer-text">좋아. 내일 오후 세 시에 도서관에서 만나자.</div></div><button aria-label="Edit message">수정</button></div>
+</div><textarea aria-label="내용 입력하기"></textarea><button aria-label="Send">전송</button></div>
+<script src="../extension/src/core.js"></script>
+<script src="../extension/src/message-dom.js"></script>
+<script src="../extension/src/export-core.js"></script>
+<script src="../extension/src/review-core.js"></script>
+<script src="../extension/src/memory-core.js"></script>
+<script src="../extension/src/memory-store.js"></script>
+<script src="../extension/src/panel.js"></script>
+<script src="memory-integration.browser.js"></script>
+<script src="../extension/src/adapter.js"></script>
+</body></html>

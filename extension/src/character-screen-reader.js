@@ -1,0 +1,241 @@
+/* Public, rendered profile/lorebook text and cover metadata. No network, storage or hidden app state. */
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === "object" && module.exports) module.exports = api;
+  else root.ZetaCharacterScreenReader = api;
+})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+  "use strict";
+
+  const MAX_SOURCE_CHARS = 40000;
+  const MAX_PROFILE_IMAGES = 40;
+  const PROFILE_IMAGE_HOST = "image.zeta-ai.io";
+  const PROFILE_IMAGE_PATH = /^\/(?:profile-image|plot-cover-image)\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){1,3}\.(?:png|jpe?g|webp)$/i;
+  const MAX_WALK_NODES = 30000;
+  const MAX_SCAN_CHARS = 200000;
+  const BLOCKS = new Set(["DIV", "P", "SECTION", "ARTICLE", "LI", "UL", "OL", "DL", "DT", "DD", "PRE", "BLOCKQUOTE", "TR", "MAIN"]);
+  const OMIT = 'script, style, template, noscript, input, textarea, select, svg, [data-zeta-probe-owned], [role="log"], [data-key^="message-"], [contenteditable]:not([contenteditable="false"])';
+  const INTRO = ["소개", "기본 컨셉", "기본 콘셉트"];
+  const CHARACTER = ["캐릭터", "캐릭터 설정"];
+  const END = ["에피소드", "댓글", "크리에이터 코멘트"];
+  const BOUNDARIES = [...INTRO, ...CHARACTER, "설정집", ...END];
+  const emptyFields = () => ({ concept: "", worldbook: "", character: "" });
+  const clean = value => String(value || "").replace(/\r\n?/g, "\n").trim();
+
+  function pageIdentity(value) {
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:" || url.port || url.username || url.password
+        || !(url.hostname === "zeta-ai.io" || url.hostname.endsWith(".zeta-ai.io"))) return null;
+      const profile = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?plots\/([A-Za-z0-9_-]{1,128})\/profile\/?$/.exec(url.pathname);
+      const lorebook = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?lorebooks\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname);
+      if (!profile && !lorebook) return null;
+      url.search = ""; url.hash = "";
+      return { kind: profile ? "profile" : "lorebook", id: (profile || lorebook)[1], sourceUrl: url.href, origin: url.origin };
+    } catch { return null; }
+  }
+
+  function failure(kind, sourceUrl, message) {
+    return { kind, fields: emptyFields(), lorebookUrls: [], sourceUrl, warnings: [message] };
+  }
+
+  function parseVisibleSections(tokens, value) {
+    const identity = pageIdentity(value);
+    if (!identity) return failure("unsupported", "", "캐릭터의 공개 프로필이나 설정집 화면에서 실행해 주세요. 대화 본문은 설정으로 사용하지 않습니다.");
+    if (!Array.isArray(tokens)) throw new TypeError("설정 화면의 읽기 결과가 올바르지 않습니다.");
+    const lines = tokens.map(token => ({ text: clean(token?.text), kind: token?.kind || "text", href: token?.href || "" })).filter(token => token.text);
+    if (lines.reduce((size, token) => size + token.text.length, 0) > MAX_SCAN_CHARS) {
+      throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 필요한 설정을 따로 확인해 주세요. 내용을 잘라내지 않습니다.");
+    }
+    const result = { kind: identity.kind, fields: emptyFields(), lorebookUrls: [], sourceUrl: identity.sourceUrl, warnings: [] };
+    const matching = (labels, after = -1) => {
+      const all = lines.map((token, index) => ({ ...token, index }))
+        .filter(token => token.index > after && labels.includes(token.text) && !["control", "link"].includes(token.kind));
+      const headings = all.filter(token => token.kind === "heading");
+      return headings.length ? headings : all;
+    };
+    const unique = (labels, label, after = -1) => {
+      const matches = matching(labels, after);
+      if (matches.length > 1) { result.warnings.push(`${label} 구역이 여러 개여서 내용을 합치지 않았습니다.`); return -1; }
+      if (!matches.length) { result.warnings.push(`${label} 구역을 화면에서 확인하지 못했습니다.`); return -1; }
+      return matches[0].index;
+    };
+    const followingBoundary = index => {
+      const semantic = lines.findIndex((token, i) => i > index && token.kind === "heading" && BOUNDARIES.includes(token.text));
+      if (semantic >= 0) return semantic;
+      return lines.findIndex((token, i) => i > index && !["link", "control"].includes(token.kind) && BOUNDARIES.includes(token.text));
+    };
+    const sectionText = (start, end) => lines.slice(start + 1, end)
+      .filter(token => token.kind !== "control").map(token => token.text).join("\n").trim();
+
+    if (identity.kind === "profile") {
+      const intro = unique(INTRO, "소개·기본 컨셉");
+      const character = unique(CHARACTER, "캐릭터 설정", intro);
+      for (const [field, start, label] of [["concept", intro, "소개"], ["character", character, "캐릭터"]]) {
+        if (start < 0) continue;
+        const end = followingBoundary(start);
+        if (end < 0) result.warnings.push(`${label} 구역의 끝을 확인하지 못해 읽기를 보류했습니다.`);
+        else result.fields[field] = sectionText(start, end);
+      }
+      const book = unique(["설정집"], "설정집", Math.max(intro, character));
+      if (book >= 0) {
+        const end = followingBoundary(book);
+        if (end < 0) result.warnings.push("설정집 링크 구역의 끝을 확인하지 못했습니다.");
+        else {
+          for (const token of lines.slice(book + 1, end)) {
+            if (token.kind !== "link" || !token.href) continue;
+            let url;
+            try { url = new URL(token.href, identity.sourceUrl); } catch { continue; }
+            const linked = pageIdentity(url.href);
+            if (linked?.kind === "lorebook" && linked.origin === identity.origin && !result.lorebookUrls.includes(linked.sourceUrl)) {
+              result.lorebookUrls.push(linked.sourceUrl);
+            }
+          }
+          if (!result.lorebookUrls.length) result.warnings.push("설정집 본문을 확인하지 못했습니다. 프로필의 카드 정보는 설정집 내용으로 사용하지 않습니다.");
+          if (result.lorebookUrls.length > 3) result.warnings.push("연결된 설정집이 3개를 초과했습니다. 내용을 임의로 제외하지 않고 읽기를 보류합니다.");
+        }
+      }
+    } else {
+      const tabs = lines.map((token, index) => ({ ...token, index })).filter(token => token.kind === "control" && token.text === "설정집 정보");
+      if (tabs.length !== 1) return failure(identity.kind, identity.sourceUrl, "설정집 정보 구역을 하나로 확인하지 못했습니다. 로딩이 끝난 설정집 정보 탭에서 다시 실행해 주세요.");
+      const connectedTab = lines.findIndex((token, index) => index > tabs[0].index && token.kind === "control" && token.text === "연결 플롯");
+      const start = connectedTab >= 0 ? connectedTab : tabs[0].index;
+      const ends = lines.map((token, index) => ({ ...token, index })).filter(token => token.index > start
+        && /^출시일\s+\d{4}[./-]\d{1,2}[./-]\d{1,2}(?:\s*\/\s*수정일.*)?$/.test(token.text));
+      if (ends.length !== 1) return failure(identity.kind, identity.sourceUrl, "설정집 본문의 끝을 확인하지 못했습니다. 로딩이 끝난 설정집 정보 탭에서 다시 실행해 주세요.");
+      const body = lines.slice(start + 1, ends[0].index);
+      if (body.some(token => token.kind === "link" && /\/plots\//.test(token.href))) {
+        return failure(identity.kind, identity.sourceUrl, "설정집 본문과 연결 플롯 목록을 구분하지 못해 읽기를 보류했습니다.");
+      }
+      result.fields.worldbook = sectionText(start, ends[0].index);
+      if (!result.fields.worldbook) result.warnings.push("표시된 설정집 본문이 없습니다. 비공개 내용이나 아직 로드되지 않은 내용은 읽지 않습니다.");
+    }
+    if (Object.values(result.fields).reduce((count, text) => count + text.length, 0) > MAX_SOURCE_CHARS) {
+      throw new RangeError("읽은 설정이 40,000자를 초과했습니다. 내용을 잘라내거나 자동 요약하지 않았습니다.");
+    }
+    return result;
+  }
+
+  function readDocument(doc, value) {
+    const identity = pageIdentity(value);
+    if (!identity) return parseVisibleSections([], value);
+    if (!doc?.querySelectorAll) throw new TypeError("설정 화면 문서를 읽을 수 없습니다.");
+    const excludedCache = new WeakMap();
+    function excluded(node) {
+      if (!node || node.nodeType !== 1) return false;
+      if (excludedCache.has(node)) return excludedCache.get(node);
+      const style = doc.defaultView?.getComputedStyle?.(node);
+      const closedDetails = node.tagName === "DETAILS" && !node.hasAttribute("open");
+      const skip = node.matches?.(OMIT) || node.hasAttribute?.("hidden") || node.getAttribute?.("aria-hidden") === "true"
+        || node.hasAttribute?.("inert") || style?.display === "none" || ["hidden", "collapse"].includes(style?.visibility)
+        || style?.contentVisibility === "hidden" || style?.opacity === "0" || closedDetails || excluded(node.parentElement);
+      excludedCache.set(node, !!skip); return !!skip;
+    }
+    const roots = [...doc.querySelectorAll("#contents")].filter(node => !excluded(node) && node.getClientRects().length > 0);
+    if (roots.length !== 1) return failure(identity.kind, identity.sourceUrl, "설정 본문 영역을 하나로 확인하지 못했습니다. 공개 프로필·설정집을 연 뒤 다시 실행해 주세요.");
+    const root = roots[0], tokens = [], profileImages = new Map(), imageNumbers = new Map();
+    let pending = "", nodes = 0, scanned = 0, stop = false, foundProfileSection = false;
+    let imageSection = "cover", imageOverflow = false, skippedImage = false;
+    function updateImageSection(text) {
+      if (INTRO.includes(text)) imageSection = "intro";
+      else if (CHARACTER.includes(text)) imageSection = "character";
+      else if (["설정집", ...END].includes(text)) imageSection = "other";
+    }
+    function collectProfileImage(node) {
+      // Only the real cover before the introduction and named character images in
+      // the character section are candidates; never avatars, blur layers or dialogs.
+      if (identity.kind !== "profile" || node.tagName !== "IMG" || !node.getClientRects?.().length) return;
+      const alt = clean(node.getAttribute?.("alt"));
+      const cover = imageSection === "cover" && alt.toLowerCase() === "cover image";
+      const named = imageSection === "character" ? /^Profile image of\s+(.+)$/i.exec(alt) : null;
+      if (!cover && !named) return;
+      const source = node.currentSrc || node.getAttribute?.("src") || "";
+      if (typeof source !== "string" || !source || source.length > 2048 || /[\u0000-\u0020\\]/.test(source)) { skippedImage = true; return; }
+      try {
+        const url = new URL(source, identity.sourceUrl);
+        if (url.protocol !== "https:" || url.username || url.password || url.port || url.href.length > 2048
+          || url.hostname !== PROFILE_IMAGE_HOST || !PROFILE_IMAGE_PATH.test(url.pathname)) { skippedImage = true; return; }
+        url.hash = "";
+        const key = `${url.origin}${url.pathname}`;
+        if (profileImages.has(key)) return; // The same photo may have several responsive sizes.
+        if (profileImages.size >= MAX_PROFILE_IMAGES) { imageOverflow = true; return; }
+        const name = named ? clean(named[1]).slice(0, 75) : "";
+        const number = (imageNumbers.get(name) || 0) + 1;
+        imageNumbers.set(name, number);
+        profileImages.set(key, { url: url.href, sourceUrl: identity.sourceUrl,
+          label: cover ? `캐릭터 프로필 이미지 ${number}` : `${name} · 프로필 이미지 ${number}`, cover });
+      } catch { skippedImage = true; /* An unusable image must not discard readable settings. */ }
+    }
+    function append(text) {
+      scanned += text.length;
+      if (scanned > MAX_SCAN_CHARS) throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 내용을 잘라내지 않습니다.");
+      pending += text;
+    }
+    function flush() {
+      for (const line of pending.split("\n")) if (clean(line)) {
+        const text = clean(line);
+        tokens.push({ kind: "text", text });
+        updateImageSection(text);
+      }
+      pending = "";
+    }
+    function subtreeText(element) {
+      let text = "";
+      function visit(node) {
+        if (++nodes > MAX_WALK_NODES) throw new RangeError("설정 화면의 요소가 너무 많아 읽기를 중단했습니다.");
+        if (node.nodeType === 3) { text += node.nodeValue || ""; return; }
+        if (node.nodeType !== 1 || excluded(node)) return;
+        collectProfileImage(node);
+        const block = BLOCKS.has(node.tagName) || /^H[1-6]$/.test(node.tagName);
+        if (block || node.tagName === "BR") text += "\n";
+        for (const child of node.childNodes || []) visit(child);
+        if (block) text += "\n";
+      }
+      visit(element);
+      scanned += text.length;
+      if (scanned > MAX_SCAN_CHARS) throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 내용을 잘라내지 않습니다.");
+      return text.split("\n").map(line => line.trim()).filter(Boolean).join("\n");
+    }
+    function walk(node) {
+      if (stop) return;
+      if (++nodes > MAX_WALK_NODES) throw new RangeError("설정 화면의 요소가 너무 많아 읽기를 중단했습니다.");
+      if (node.nodeType === 3) { append(node.nodeValue || ""); return; }
+      if (node.nodeType !== 1 || excluded(node)) return;
+      collectProfileImage(node);
+      const role = node.getAttribute?.("role");
+      const kind = /^H[1-6]$/.test(node.tagName) || role === "heading" ? "heading"
+        : node.tagName === "BUTTON" || role === "button" || role === "tab" ? "control"
+        : node.tagName === "A" ? "link" : null;
+      if (kind) {
+        flush();
+        const text = subtreeText(node);
+        if (text) tokens.push({ kind, text, ...(kind === "link" ? { href: node.getAttribute("href") || "" } : {}) });
+        if (identity.kind === "profile" && kind === "heading") {
+          updateImageSection(text);
+          if (INTRO.includes(text) || CHARACTER.includes(text)) foundProfileSection = true;
+          if (foundProfileSection && END.includes(text)) stop = true;
+        }
+        return;
+      }
+      const block = BLOCKS.has(node.tagName);
+      if (block || node.tagName === "BR") flush();
+      for (const child of node.childNodes || []) walk(child);
+      if (block) flush();
+    }
+    walk(root); flush();
+    const result = parseVisibleSections(tokens, identity.sourceUrl);
+    if (identity.kind === "profile") {
+      if (profileImages.size) {
+        result.profileImages = [...profileImages.values()].sort((a, b) => Number(b.cover) - Number(a.cover))
+          .map(({ cover, ...image }) => image);
+        result.profileImage = { ...result.profileImages[0] };
+        if (imageOverflow) result.warnings.push("프로필 이미지가 40개를 초과해 처음 40개 후보만 불러왔습니다. 필요한 이미지를 확인해 주세요.");
+      } else {
+        result.warnings.push("공개 프로필의 대표·캐릭터 이미지를 확인하지 못했습니다. 설정 정보만 불러옵니다.");
+      }
+      if (skippedImage) result.warnings.push("지원하는 제타 이미지 주소가 아닌 일부 후보를 제외했습니다. 설정 정보와 확인된 이미지 후보는 유지합니다.");
+    }
+    return result;
+  }
+
+  return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument });
+});

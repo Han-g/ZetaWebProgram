@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "Zeta Web Probe · 1단계 진단",
+  "version": "0.13.0",
+  "description": "제타 설정을 불러와 원하는 캐릭터의 프롬프트·이미지를 만들고, 대화 관찰과 기억 관리를 제공합니다.",
+  "minimum_chrome_version": "102",
+  "permissions": ["storage", "downloads"],
+  "optional_host_permissions": ["https://api.openai.com/*", "https://generativelanguage.googleapis.com/*"],
+  "background": { "service_worker": "src/background.js" },
+  "action": { "default_title": "제타 진단 안내", "default_popup": "popup.html" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "content_scripts": [{
+    "matches": ["https://zeta-ai.io/*", "https://*.zeta-ai.io/*", "https://frame.pingpong.ai/*"],
+    "js": ["src/core.js", "src/message-dom.js", "src/export-core.js", "src/review-core.js", "src/memory-core.js", "src/memory-store.js", "src/character-prompt-core.js", "src/character-screen-reader.js", "src/character-screen-prompt.js", "src/panel.js", "src/adapter.js"],
+    "run_at": "document_idle",
+    "all_frames": true
+  }]
+}

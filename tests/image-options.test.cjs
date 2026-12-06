@@ -1,0 +1,613 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const Core = require("../extension/src/image-settings-core.js");
+const Api = require("../extension/src/image-api-core.js");
+const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
+const script = fs.readFileSync(path.join(__dirname, "../extension/options.js"), "utf8");
+const clone = value => JSON.parse(JSON.stringify(value));
+const settle = async () => { for (let i = 0; i < 4; i++) await new Promise(resolve => setImmediate(resolve)); };
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+const pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/amkAAAAASUVORK5CYII=";
+
+// A small DOM harness exercises the real controller, not a duplicate implementation.
+class Element {
+  constructor(id = "") {
+    this.id = id; this.value = ""; this.textContent = ""; this.type = "password";
+    this.disabled = false; this.hidden = false; this.children = []; this.attributes = {};
+    this.listeners = {}; this.classes = new Set();
+    this.classList = { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name) };
+  }
+  addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
+  replaceChildren(...values) { this.children = values; }
+  append(...values) { this.children.push(...values); }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; delete this[name]; }
+  focus() { this.focused = true; }
+}
+
+function setup(overrides = {}) {
+  const core = overrides.core || Core;
+  const elements = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element(id)]));
+  for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden\b[^>]*>/g)) elements[id].hidden = true;
+  const state = {
+    settings: clone(core.DEFAULT_SETTINGS), credentials: { google: { hasKey: false }, openai: { hasKey: false } },
+    messages: [], permissions: new Set(), permissionCalls: [], gesture: false, saveError: null, keyError: null,
+    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: []
+  };
+  const chrome = {
+    runtime: { async sendMessage(message) {
+      state.messages.push(clone(message));
+      if (message.type === "ZETA_IMAGE_SETTINGS_GET") return overrides.getSettings ? overrides.getSettings(state)
+        : { ok: true, settings: clone(state.settings), credentials: clone(state.credentials) };
+      if (message.type === "ZETA_IMAGE_SETTINGS_SAVE") {
+        if (state.saveError) return { ok: false, error: state.saveError };
+        if (message.expectedRevision !== state.settings.revision) return { ok: false, error: "다른 창에서 설정을 변경했습니다." };
+        try { state.settings = { ...core.normalizeSettings(message.settings), revision: state.settings.revision + 1 }; }
+        catch (error) { return { ok: false, error: error.message }; }
+        return { ok: true, settings: clone(state.settings), credentials: clone(state.credentials) };
+      }
+      if (message.type === "ZETA_IMAGE_KEY_SET") {
+        if (state.keyError) return { ok: false, error: state.keyError };
+        state.keyValues[message.providerId] = message.apiKey;
+        state.credentials[message.providerId].hasKey = true;
+      } else if (message.type === "ZETA_IMAGE_KEY_DELETE") {
+        delete state.keyValues[message.providerId];
+        state.credentials[message.providerId].hasKey = false;
+      } else throw new Error("Unexpected message type");
+      return { ok: true, credentials: clone(state.credentials) };
+    } },
+    storage: { onChanged: { addListener: callback => state.storageListeners.push(callback) } },
+    permissions: {
+      contains: args => overrides.contains ? overrides.contains(args, state) : Promise.resolve(state.permissions.has(args.origins[0])),
+      request: args => {
+        state.permissionCalls.push({ origins: [...args.origins], gesture: state.gesture });
+        if (overrides.permissionRequest) return overrides.permissionRequest(args, state);
+        state.permissions.add(args.origins[0]);
+        return Promise.resolve(true);
+      },
+      onAdded: { addListener: callback => state.permissionListeners.added.push(callback) },
+      onRemoved: { addListener: callback => state.permissionListeners.removed.push(callback) }
+    }
+  };
+  const imageService = {
+    async verify(payload) {
+      state.networkRequests.push({ kind: "verify", payload });
+      if (overrides.verify) return overrides.verify(payload, state);
+      return { providerId: payload.providerId, modelId: payload.modelId, verifiedAt: 123, scope: "model_metadata" };
+    },
+    async generate(payload) {
+      state.networkRequests.push({ kind: "generate", payload });
+      if (overrides.generate) return overrides.generate(payload, state);
+      return { providerId: payload.providerId, modelId: payload.modelId, operation: payload.operation, mimeType: "image/png", dataBase64: pngBase64 };
+    }
+  };
+  const context = { ZetaImageSettingsCore: core,
+    ZetaProfileImageLoader: overrides.missingProfileLoader ? undefined : {
+      load: (meta, options) => {
+        state.profileReads.push({ meta: clone(meta), signal: options.signal });
+        return overrides.loadProfile ? overrides.loadProfile(meta, options, state)
+          : Promise.resolve({ mimeType: "image/png", dataBase64: pngBase64, name: meta.label, sourceUrl: meta.sourceUrl });
+      },
+      safeError: () => ({ code: "NETWORK", message: "프로필 이미지를 불러오지 못했습니다." })
+    },
+    ZetaImageApiCore: { ...Api, createClient: () => ({}) },
+    ZetaImageRequestService: { createService: () => imageService, safeError: () => ({ code: "NETWORK", message: "요청을 처리하지 못했습니다." }) },
+    chrome, Blob, Uint8Array, AbortController, atob, btoa,
+    URL: { createObjectURL: blob => { const url = `blob:test-${state.objectUrls.length + 1}`; state.objectUrls.push({ url, blob }); return url; },
+      revokeObjectURL: url => state.revokedUrls.push(url) },
+    addEventListener: (type, callback) => { (state.pageListeners[type] ??= []).push(callback); }, document: {
+    getElementById: id => elements[id], createElement: () => new Element()
+  }, fetch() { throw new Error("Settings must never call an external API"); } };
+  vm.runInNewContext(script, context, { filename: "options.js" });
+  function fire(id, type, value) {
+    if (value !== undefined) elements[id].value = value;
+    state.gesture = true;
+    try { for (const callback of elements[id].listeners[type] || []) callback({ preventDefault() {} }); }
+    finally { state.gesture = false; }
+  }
+  return { elements, state, fire,
+    importProfileImages: (images, defaultUrl) => context.ZetaImageReferenceUI.importProfileImages(images, defaultUrl) };
+}
+
+async function readyForRequests(harness) {
+  const { state, fire } = harness;
+  state.credentials.google.hasKey = true;
+  state.permissions.add(Core.getProvider("google").origin);
+  fire("reload-settings", "click");
+  await settle();
+  fire("image-prompt", "input", "은빛 머리의 캐릭터, 차분한 표정");
+}
+
+function referenceFile(harness, { type = "image/png", size, name = "reference.png", bytes = Buffer.from(pngBase64, "base64") } = {}) {
+  harness.elements["reference-file"].files = [{ type, size: size ?? bytes.length, name,
+    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }];
+  harness.fire("reference-file", "change");
+}
+
+test("options loads provider/model/operation choices and keeps provider-specific drafts", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  assert.equal(el.provider.children.length, 2);
+  assert.equal(el.provider.value, "google");
+  assert.equal(el.model.children.length, 1);
+  assert.equal(el.operation.children.length, 3);
+  fire("provider", "change", "openai"); await settle();
+  assert.equal(el.model.children.length, 2);
+  fire("model", "change", "gpt-image-2.6-sunburst");
+  fire("operation", "change", "edit");
+  fire("provider", "change", "google"); await settle();
+  assert.equal(el.operation.value, "generate");
+  fire("provider", "change", "openai"); await settle();
+  assert.equal(el.model.value, "gpt-image-2.6-sunburst");
+  assert.equal(el.operation.value, "edit");
+  assert.equal(state.messages.filter(message => message.type.endsWith("SAVE")).length, 0);
+  assert.equal(el["save-settings"].disabled, false);
+});
+
+test("options saves complete choices and reloads them without submitting an API key", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  fire("provider", "change", "openai"); await settle();
+  fire("operation", "change", "reference");
+  fire("settings-form", "submit"); await settle();
+  assert.equal(state.settings.revision, 1);
+  assert.equal(state.settings.profiles.openai.operation, "reference");
+  const save = state.messages.find(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE");
+  assert.equal(save.expectedRevision, 0);
+  assert.equal(JSON.stringify(save).includes("apiKey"), false);
+  assert.equal(el["save-settings"].disabled, true);
+  fire("operation", "change", "edit");
+  fire("reload-settings", "click");
+  assert.equal(el["discard-controls"].hidden, false);
+  assert.equal(el.operation.value, "edit");
+  fire("confirm-reload", "click"); await settle();
+  assert.equal(el.operation.value, "reference");
+  assert.equal(el["discard-controls"].hidden, true);
+});
+
+test("key registration clears the input, preserves choices, and does not imply authentication", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  fire("operation", "change", "edit");
+  fire("api-key", "input", "test-only-key-no-real-credential");
+  fire("toggle-key", "click");
+  assert.equal(el["api-key"].type, "text");
+  fire("key-form", "submit"); await settle();
+  assert.equal(el["api-key"].value, "");
+  assert.equal(el["api-key"].type, "password");
+  assert.match(el["key-state"].textContent, /인증 미검증/);
+  assert.equal(el.operation.value, "edit");
+  assert.equal(el["save-settings"].disabled, false);
+  assert.equal(state.settings.revision, 0);
+  assert.equal(Object.values(el).some(element => element.textContent.includes("test-only-key-no-real-credential")), false);
+});
+
+test("failed key registration retains input and does not echo key-related errors", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  const key = "test-only-invalid-key-sentinel";
+  state.keyError = `Rejected credential: ${key}`;
+  fire("api-key", "input", key);
+  fire("key-form", "submit"); await settle();
+  assert.equal(el["api-key"].value, key);
+  assert.equal(el.status.textContent.includes(key), false);
+  assert.equal(el.status.classes.has("error"), true);
+  assert.equal(el["key-state"].textContent, "등록된 키 없음");
+});
+
+test("provider switch clears an unsubmitted key; delete only targets the selected provider", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  state.credentials.google.hasKey = true;
+  state.credentials.openai.hasKey = true;
+  state.keyValues.google = "test-google-key";
+  state.keyValues.openai = "test-openai-key";
+  fire("reload-settings", "click"); await settle();
+  fire("api-key", "input", "test-google-unsubmitted-key");
+  fire("provider", "change", "openai"); await settle();
+  assert.equal(el["api-key"].value, "");
+  fire("delete-key", "click"); await settle();
+  assert.equal(state.credentials.openai.hasKey, false);
+  assert.equal(state.credentials.google.hasKey, true);
+  assert.equal(state.keyValues.google, "test-google-key");
+});
+
+test("permission request begins synchronously inside the click and targets only selected origin", async () => {
+  const waiting = deferred();
+  const { elements: el, state, fire } = setup({ permissionRequest: () => waiting.promise });
+  await settle();
+  fire("provider", "change", "openai"); await settle();
+  fire("grant-permission", "click");
+  assert.equal(state.permissionCalls.length, 1);
+  assert.equal(state.permissionCalls[0].gesture, true);
+  assert.deepEqual(state.permissionCalls[0].origins, ["https://api.openai.com/*"]);
+  assert.equal(el.provider.disabled, true);
+  waiting.resolve(false); await settle();
+  assert.equal(el.provider.disabled, false);
+  assert.match(el.status.textContent, /허용되지 않았습니다/);
+  assert.equal(state.messages.length, 1);
+});
+
+test("outdated permission responses cannot override another provider's permission status", async () => {
+  const delayed = deferred(); let googleReads = 0;
+  const { elements: el, fire } = setup({ contains: args => {
+    if (args.origins[0].includes("google") && ++googleReads > 1) return delayed.promise;
+    return Promise.resolve(!args.origins[0].includes("google"));
+  } });
+  await settle();
+  fire("provider", "change", "openai"); await settle();
+  fire("provider", "change", "google");
+  fire("provider", "change", "openai"); await settle();
+  assert.match(el["permission-state"].textContent, /허용되어 있습니다/);
+  delayed.resolve(false); await settle();
+  assert.equal(el.provider.value, "openai");
+  assert.match(el["permission-state"].textContent, /허용되어 있습니다/);
+  assert.equal(el["grant-permission"].disabled, true);
+});
+
+test("save conflicts preserve the draft until the user chooses to reload", async () => {
+  const { elements: el, state, fire } = setup();
+  await settle();
+  fire("operation", "change", "edit");
+  state.settings.revision = 1;
+  fire("settings-form", "submit"); await settle();
+  assert.equal(el.operation.value, "edit");
+  assert.match(el.status.textContent, /다른 창에서 설정을 변경/);
+  assert.equal(el["save-settings"].disabled, false);
+  fire("reload-settings", "click");
+  fire("cancel-reload", "click");
+  assert.equal(el.operation.value, "edit");
+  fire("reload-settings", "click");
+  fire("confirm-reload", "click"); await settle();
+  assert.equal(el.operation.value, "generate");
+});
+
+test("model changes filter unsupported operations and reset a now-incompatible selection", async () => {
+  const providers = clone(Core.PROVIDERS);
+  providers[1].models[1].operations = ["generate"];
+  const core = {
+    ...Core, PROVIDERS: providers,
+    getProvider: id => providers.find(provider => provider.id === id),
+    getModel: (providerId, modelId) => providers.find(provider => provider.id === providerId).models.find(model => model.id === modelId)
+  };
+  const { elements: el, fire } = setup({ core });
+  await settle();
+  fire("provider", "change", "openai"); await settle();
+  fire("operation", "change", "edit");
+  fire("model", "change", "gpt-image-2.6-sunburst");
+  assert.equal(el.operation.children.length, 1);
+  assert.equal(el.operation.value, "generate");
+});
+
+test("metadata verification is explicit, scoped to the selected model, and cleared after a model change", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle();
+  assert.equal(el["verify-key"].disabled, true);
+  await readyForRequests(h);
+  assert.equal(state.networkRequests.length, 0);
+  assert.equal(el["verify-key"].disabled, false);
+  fire("verify-key", "click"); await settle();
+  assert.equal(state.networkRequests.length, 1);
+  assert.equal(state.networkRequests[0].kind, "verify");
+  assert.equal(state.networkRequests[0].payload.modelId, "gemini-nano-banana-2.1");
+  assert.match(el["verification-state"].textContent, /정보 조회에 성공/);
+  assert.match(el["verification-state"].textContent, /생성 권한이나 결제/);
+  fire("provider", "change", "openai"); await settle();
+  assert.equal(el["verification-state"].textContent.includes("조회에 성공"), false);
+});
+
+test("generation only runs on the paid submit action with saved choices and a prompt", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle();
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 0);
+  await readyForRequests(h);
+  assert.equal(state.networkRequests.length, 0);
+  assert.match(el["generation-summary"].textContent, /Google Gemini.*이미지 1장.*1:1/);
+  assert.equal(el["generate-image"].disabled, false);
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 1);
+  const payload = state.networkRequests[0].payload;
+  assert.equal(payload.operation, "generate");
+  assert.equal(payload.expectedRevision, 0);
+  assert.equal(payload.referenceImage, undefined);
+  assert.equal(payload.apiKey, undefined);
+  assert.equal(el["image-result"].hidden, false);
+  assert.equal(el["result-image"].src, el["download-image"].href);
+  assert.match(el["download-image"].download, /^zeta-image-google-\d+\.png$/);
+});
+
+test("an unsaved selection or newly typed key blocks a paid request", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("operation", "change", "reference");
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 0);
+  assert.match(el.status.textContent, /먼저 저장/);
+  fire("operation", "change", "generate");
+  fire("api-key", "input", "test-key-not-yet-registered");
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 0);
+  assert.match(el.status.textContent, /먼저 등록/);
+});
+
+test("reference and edit require a valid bounded image; new generation never sends it", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("operation", "change", "reference");
+  fire("settings-form", "submit"); await settle();
+  assert.equal(el["reference-field"].hidden, false);
+  assert.equal(el["generate-image"].disabled, true);
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 0);
+  referenceFile(h, { size: 5 * 1024 * 1024 + 1 }); await settle();
+  assert.equal(el["generate-image"].disabled, true);
+  referenceFile(h, { type: "image/svg+xml" }); await settle();
+  assert.equal(el["generate-image"].disabled, true);
+  referenceFile(h); await settle();
+  assert.equal(el["generate-image"].disabled, false);
+  assert.equal(state.networkRequests.length, 0);
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests[0].payload.referenceImage.mimeType, "image/png");
+  assert.equal(state.networkRequests[0].payload.referenceImage.dataBase64, pngBase64);
+  fire("operation", "change", "generate");
+  fire("settings-form", "submit"); await settle();
+  assert.equal(el["reference-field"].hidden, true);
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests[1].payload.referenceImage, undefined);
+});
+
+test("a pending generation locks inputs, cancellation aborts once and ignores late results", async () => {
+  const pending = deferred();
+  const h = setup({ generate: () => pending.promise }), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("generation-form", "submit");
+  assert.equal(el.provider.disabled, true);
+  assert.equal(el["api-key"].disabled, true);
+  assert.equal(el["image-prompt"].disabled, true);
+  assert.equal(el["reference-file"].disabled, true);
+  assert.equal(el["cancel-request"].disabled, false);
+  fire("generation-form", "submit");
+  assert.equal(state.networkRequests.length, 1);
+  fire("cancel-request", "click");
+  assert.equal(state.networkRequests[0].payload.signal.aborted, true);
+  pending.resolve({ providerId: "google", modelId: "gemini-nano-banana-2.1", operation: "generate", mimeType: "image/png", dataBase64: pngBase64 });
+  await settle();
+  assert.notEqual(el["image-result"].hidden, false);
+  assert.equal(state.objectUrls.length, 0);
+  assert.equal(el.provider.disabled, false);
+  assert.match(el.status.textContent, /요금 취소는 보장되지 않습니다/);
+  assert.equal(state.networkRequests.length, 1);
+});
+
+test("failed generation does not echo request errors or remove the preceding result", async () => {
+  let calls = 0;
+  const h = setup({ generate: payload => {
+    if (++calls > 1) throw new Error("credential-sentinel must never reach UI");
+    return { providerId: payload.providerId, modelId: payload.modelId, operation: payload.operation, mimeType: "image/png", dataBase64: pngBase64 };
+  } }), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("generation-form", "submit"); await settle();
+  const previous = el["result-image"].src;
+  fire("generation-form", "submit"); await settle();
+  assert.equal(el["result-image"].src, previous);
+  assert.equal(state.revokedUrls.includes(previous), false);
+  assert.equal(el.status.textContent.includes("credential-sentinel"), false);
+  assert.equal(state.networkRequests.length, 2);
+});
+
+test("replacement results revoke old blobs and pagehide aborts a request and releases previews", async () => {
+  const pending = deferred(); let calls = 0;
+  const h = setup({ generate: payload => {
+    if (++calls > 2) return pending.promise;
+    return { providerId: payload.providerId, modelId: payload.modelId, operation: payload.operation, mimeType: "image/png", dataBase64: pngBase64 };
+  } }), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  referenceFile(h); await settle();
+  const referenceUrl = el["reference-preview"].src;
+  fire("generation-form", "submit"); await settle();
+  const firstResult = el["result-image"].src;
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.revokedUrls.includes(firstResult), true);
+  const lastResult = el["result-image"].src;
+  fire("generation-form", "submit");
+  for (const callback of state.pageListeners.pagehide || []) callback();
+  assert.equal(state.networkRequests[2].payload.signal.aborted, true);
+  assert.equal(state.revokedUrls.includes(referenceUrl), true);
+  assert.equal(state.revokedUrls.includes(lastResult), true);
+  pending.resolve({}); await settle();
+});
+
+test("a session-key change invalidates metadata verification without displaying storage values", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("verify-key", "click"); await settle();
+  assert.match(el["verification-state"].textContent, /조회에 성공/);
+  for (const callback of state.storageListeners) callback({ [Core.keyStorageKey("google")]: { newValue: "private-key-sentinel" } }, "session");
+  await settle();
+  assert.equal(el["verification-state"].textContent.includes("조회에 성공"), false);
+  assert.equal(Object.values(el).some(element => element.textContent.includes("private-key-sentinel")), false);
+});
+
+const profileMeta = (name = "luna", source = "fantasy-world") => ({ label: `${name} · 사진 1`,
+  url: `https://image.zeta-ai.io/profile-image/${name}.webp`, sourceUrl: `https://zeta-ai.io/ko/plots/${source}/profile` });
+const anotherPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=";
+
+test("imported profile image is previewed and attached on paid generation with only the operation auto-saved", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(state.profileReads.length, 1);
+  assert.equal(el["profile-image-preview-wrap"].hidden, false);
+  assert.equal(el.operation.value, "reference");
+  assert.equal(state.settings.profiles.google.operation, "reference");
+  assert.equal(state.settings.providerId, "google");
+  assert.equal(state.settings.profiles.google.modelId, Core.DEFAULT_SETTINGS.profiles.google.modelId);
+  assert.equal(state.messages.filter(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE").length, 1);
+  assert.equal(state.networkRequests.length, 0);
+  assert.equal(el["generate-image"].disabled, false);
+  fire("generation-form", "submit"); await settle();
+  assert.equal(state.networkRequests.length, 1);
+  assert.equal(state.networkRequests[0].payload.operation, "reference");
+  assert.equal(state.networkRequests[0].payload.referenceImage.dataBase64, pngBase64);
+  assert.equal(state.networkRequests[0].payload.expectedRevision, state.settings.revision);
+});
+
+test("initial settings loading delays attachment selection without losing an already loaded profile image", async () => {
+  const initial = deferred(); let reads = 0;
+  const h = setup({ getSettings: state => ++reads === 1 ? initial.promise
+    : Promise.resolve({ ok: true, settings: clone(state.settings), credentials: clone(state.credentials) }) });
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, false);
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+  initial.resolve({ ok: true, settings: clone(h.state.settings), credentials: clone(h.state.credentials) }); await settle();
+  assert.equal(h.elements.operation.value, "reference");
+  assert.equal(h.state.settings.profiles.google.operation, "reference");
+  assert.equal(h.elements["reference-preview-wrap"].hidden, false);
+});
+
+test("multiple profile photos load only the selected one and late results cannot replace a newer selection", async () => {
+  const first = deferred();
+  const h = setup({ loadProfile: meta => meta.url.includes("luna") ? first.promise
+    : Promise.resolve({ mimeType: "image/png", dataBase64: anotherPng }) });
+  await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta("luna"), profileMeta("silvara")]); await settle();
+  assert.equal(h.state.profileReads.length, 1);
+  assert.equal(h.elements["profile-image-choice"].children.length, 2);
+  h.fire("profile-image-choice", "change", "1"); await settle();
+  assert.equal(h.state.profileReads[0].signal.aborted, true);
+  assert.equal(h.state.profileReads.length, 2);
+  first.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage.dataBase64, anotherPng);
+  assert.match(h.elements["reference-state"].textContent, /silvara/);
+});
+
+test("changing the applied profile clears the old automatic reference before the replacement finishes", async () => {
+  const next = deferred(); let read = 0;
+  const h = setup({ loadProfile: () => ++read === 1 ? Promise.resolve({ mimeType: "image/png", dataBase64: pngBase64 }) : next.promise });
+  await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta()]); await settle();
+  const oldUrl = h.elements["reference-preview"].src;
+  h.importProfileImages([profileMeta("other", "another-world")]); await settle();
+  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
+  assert.equal(h.state.revokedUrls.includes(oldUrl), true);
+  assert.equal(h.elements["generate-image"].disabled, true);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests.length, 0);
+  next.resolve({ mimeType: "image/png", dataBase64: anotherPng }); await settle();
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage.dataBase64, anotherPng);
+});
+
+test("manual attachments are preserved until the explicit profile replacement action", async () => {
+  const h = setup({ loadProfile: async () => ({ mimeType: "image/png", dataBase64: anotherPng }) });
+  await settle(); await readyForRequests(h);
+  h.fire("operation", "change", "reference"); h.fire("settings-form", "submit"); await settle();
+  referenceFile(h); await settle();
+  const manualUrl = h.elements["reference-preview"].src;
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements["reference-preview"].src, manualUrl);
+  assert.match(h.elements["use-profile-image"].textContent, /첨부 파일 대신/);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage.dataBase64, pngBase64);
+  h.fire("use-profile-image", "click"); await settle();
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[1].payload.referenceImage.dataBase64, anotherPng);
+});
+
+test("selecting a file during a profile download cancels the read and keeps the file", async () => {
+  const pending = deferred();
+  const h = setup({ loadProfile: () => pending.promise });
+  await settle(); await readyForRequests(h);
+  h.fire("operation", "change", "reference"); h.fire("settings-form", "submit"); await settle();
+  h.importProfileImages([profileMeta()]);
+  referenceFile(h); await settle();
+  assert.equal(h.state.profileReads[0].signal.aborted, true);
+  pending.resolve({ mimeType: "image/png", dataBase64: anotherPng }); await settle();
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage.dataBase64, pngBase64);
+  assert.match(h.elements["reference-state"].textContent, /reference.png/);
+});
+
+test("clearing an automatic reference restores the preceding operation and does not send the preview", async () => {
+  const h = setup(); await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta()]); await settle();
+  h.fire("clear-profile-image", "click"); await settle();
+  assert.equal(h.elements.operation.value, "generate");
+  assert.equal(h.state.settings.profiles.google.operation, "generate");
+  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage, undefined);
+  h.importProfileImages([]); await settle();
+  assert.equal(h.elements["profile-image-card"].hidden, true);
+});
+
+test("profile load errors block automatic reference generation and a retry can recover", async () => {
+  let reads = 0;
+  const h = setup({ loadProfile: async () => {
+    if (++reads === 1) throw new Error("private-url-sentinel");
+    return { mimeType: "image/png", dataBase64: pngBase64 };
+  } });
+  await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
+  assert.equal(h.elements["generate-image"].disabled, true);
+  assert.match(h.elements["profile-image-status"].textContent, /불러오지 못했습니다/);
+  assert.ok(!h.elements["profile-image-status"].textContent.includes("private-url-sentinel"));
+  h.fire("use-profile-image", "click"); await settle();
+  assert.equal(h.elements["generate-image"].disabled, false);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("profile imports never auto-save unrelated provider or model drafts", async () => {
+  const h = setup(); await settle();
+  h.fire("provider", "change", "openai"); await settle();
+  h.fire("model", "change", "gpt-image-2.6-sunburst");
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements.provider.value, "openai");
+  assert.equal(h.elements.model.value, "gpt-image-2.6-sunburst");
+  assert.equal(h.elements.operation.value, "reference");
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+  assert.equal(h.state.settings.providerId, "google");
+  h.fire("settings-form", "submit"); await settle();
+  assert.equal(h.state.settings.profiles.openai.operation, "reference");
+});
+
+test("operation auto-save failure retains the draft and reports failure instead of silently using text-only generation", async () => {
+  const h = setup(); await settle(); await readyForRequests(h);
+  h.state.saveError = "conflict";
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements.operation.value, "reference");
+  assert.equal(h.state.settings.profiles.google.operation, "generate");
+  assert.equal(h.elements["generate-image"].disabled, true);
+  assert.match(h.elements["profile-image-status"].textContent, /저장하지 못했습니다/);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("an explicit operation choice made during download is preserved", async () => {
+  const pending = deferred();
+  const h = setup({ loadProfile: () => pending.promise }); await settle(); await readyForRequests(h);
+  h.importProfileImages([profileMeta()]);
+  h.fire("operation", "change", "generate");
+  pending.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
+  assert.equal(h.elements.operation.value, "generate");
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests[0].payload.referenceImage, undefined);
+});
+
+test("page close aborts a pending image read and ignores its late result", async () => {
+  const pending = deferred();
+  const h = setup({ loadProfile: () => pending.promise }); await settle();
+  h.importProfileImages([profileMeta()]);
+  for (const callback of h.state.pageListeners.pagehide || []) callback();
+  assert.equal(h.state.profileReads[0].signal.aborted, true);
+  pending.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
+  assert.equal(h.state.objectUrls.length, 0);
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+});
