@@ -6,6 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const Core = require("../extension/src/character-prompt-core.js");
 const Recommendation = require("../extension/src/character-recommendation-core.js");
+const Design = require("../extension/src/character-design-core.js");
 const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
 const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-ui.js"), "utf8");
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -13,33 +14,41 @@ const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resol
 class Element {
   constructor(id) {
     this.id = id; this.value = ""; this.textContent = ""; this.disabled = false; this.hidden = false;
-    this.listeners = {}; this.attributes = {}; this.classes = new Set(); this.children = [];
+    this.listeners = {}; this.attributes = {}; this.classes = new Set(); this.children = []; this.dataset = {};
     this.classList = { toggle: (name, enabled) => enabled ? this.classes.add(name) : this.classes.delete(name) };
   }
   addEventListener(type, callback) { (this.listeners[type] ??= []).push(callback); }
   dispatchEvent(event) { for (const callback of this.listeners[event.type] || []) callback(event); return true; }
   getAttribute(name) { return this.attributes[name] ?? null; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
   replaceChildren(...children) { this.children = children; }
   focus() { this.focused = true; }
   select() { this.selected = true; }
   set innerHTML(_) { throw new Error("User input must never be interpreted as HTML"); }
 }
 
-function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation } = {}) {
+function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService } = {}) {
   const el = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element(id)]));
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden\b[^>]*>/g)) el[id].hidden = true;
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bdisabled\b[^>]*>/g)) el[id].disabled = true;
   el["image-prompt"].disabled = false; // Normal tests model options.js after its settings load.
   el["workflow-mode"].value = "image";
+  if (el["design-count"]) el["design-count"].value = "3";
+  if (designService) for (const id of ["recommend-design-api", "cancel-design-api", "design-api-status", "design-api-fallback"]) el[id] ??= new Element(id);
+  const windowListeners = {};
   const state = { copied: [], paidSubmissions: 0, inputEvents: 0, imageImports: [] };
   el["generation-form"].addEventListener("submit", () => { state.paidSubmissions++; });
   el["image-prompt"].addEventListener("input", () => { state.inputEvents++; });
   const context = {
     ZetaCharacterPromptCore: core,
     ZetaCharacterRecommendationCore: recommendation,
+    ZetaCharacterDesignCore: design,
+    ZetaCharacterDesignService: designService,
     ZetaImageReferenceUI: { importProfileImages: (images, selectedUrl) => state.imageImports.push({ images, selectedUrl }) },
     document: { getElementById: id => el[id], createElement: tag => new Element(tag) },
     URL,
+    AbortController,
+    addEventListener(type, listener) { (windowListeners[type] ??= []).push(listener); },
     navigator: { clipboard: { async writeText(text) {
       if (clipboardFailure) throw new Error("Clipboard not permitted");
       state.copied.push(text);
@@ -59,7 +68,8 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     fire("prompt-target", "input", "별빛을 연구하는 기록관. 차분하고 책임감이 강하다.");
     fire("local-prompt-form", "submit");
   }
-  return { el, state, fire, build, importContext: value => context.ZetaCharacterPromptUI.importContext(value) };
+  return { el, state, fire, build, importContext: value => context.ZetaCharacterPromptUI.importContext(value),
+    pagehide: () => { for (const listener of windowListeners.pagehide || []) listener(); } };
 }
 
 test("local prompt generation works without Chrome, credentials or provider permission", () => {
@@ -205,6 +215,75 @@ test("settings import fills reference fields and opens prompt mode without gener
   assert.match(el["character-import-warnings"].textContent, /공개 설정/);
   assert.equal(state.paidSubmissions, 0);
   assert.deepEqual(state.copied, []);
+});
+
+test("five lorebook texts stay local while all six source links survive final generation and image application", () => {
+  const { el, state, fire, importContext } = setup();
+  const sources = [...importedContext().sources, ...Array.from({ length: 5 }, (_, index) => ({
+    label: `연결된 설정집 ${index + 1}`, url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}`
+  }))];
+  const worldbook = sources.slice(1).map((source, index) =>
+    `[연결 설정집 ${index + 1}]\n출처: ${source.url}\n도시 규칙 ${index + 1}`).join("\n\n");
+  const data = importedContext({ sources, fields: { ...importedContext().fields, worldbook } });
+  assert.equal(importContext(data), true);
+  assert.equal(el["prompt-worldbook"].value, worldbook);
+  assert.equal(el["character-import-sources"].children.length, 6);
+  for (const [index, source] of sources.entries()) assert.equal(el["character-import-sources"].children[index].href, source.url);
+  fire("prompt-target", "input", "차분한 성인 기록관");
+  fire("local-prompt-form", "submit");
+  const output = el["local-prompt-output"].value;
+  assert.equal(output.includes(worldbook), false);
+  assert.equal(output.includes("도시 규칙 1"), false);
+  assert.equal(el["prompt-worldbook"].value, worldbook);
+  assert.match(el["prompt-worldbook-count"].textContent, /설정집 5개 링크만/);
+  const references = output.slice(output.indexOf("[참고 설정 링크]\n"));
+  for (const source of sources) assert.ok(references.includes(source.url));
+  fire("apply-local-prompt", "click");
+  assert.equal(el["image-prompt"].value, output);
+  assert.equal(state.paidSubmissions, 0);
+});
+
+for (const length of [13048, 40000]) test(`linked ${length}-character lorebook body stays local while all five URLs can be generated, copied and applied`, async () => {
+  const { el, state, fire, importContext } = setup();
+  const sources = [...importedContext().sources, ...Array.from({ length: 5 }, (_, index) => ({
+    label: `연결된 설정집 ${index + 1}`, url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}`
+  }))];
+  const prefix = "기계 없는 세계\r\n마법은 없다. 🦊\n";
+  const worldbook = prefix + "원".repeat(length - prefix.length);
+  importContext(importedContext({ fields: { concept: "", character: "", worldbook }, sources }));
+  assert.equal(el["prompt-worldbook"].value, worldbook);
+  assert.match(el["prompt-worldbook-count"].textContent, /원문은 이 화면과 로컬 추천에 유지/);
+  assert.equal(el["prompt-worldbook-count"].textContent.includes("한도 초과"), false);
+  fire("prompt-target", "input", "차분한 성인 기록관");
+  fire("local-prompt-form", "submit");
+  const output = el["local-prompt-output"].value;
+  assert.ok(output.length > 0 && output.length <= 6000);
+  assert.equal(output.includes(prefix), false);
+  assert.equal(output.includes(worldbook), false);
+  assert.equal(el["prompt-worldbook"].value, worldbook);
+  assert.equal(el["recommendation-result"].hidden, false);
+  for (const source of sources) assert.ok(output.includes(source.url));
+  assert.match(el["local-prompt-status"].textContent, /원문은 이 화면에 보존/);
+  fire("copy-local-prompt", "click");
+  await settle();
+  assert.deepEqual(state.copied, [output]);
+  fire("apply-local-prompt", "click");
+  assert.equal(el["image-prompt"].value, output);
+  assert.equal(state.paidSubmissions, 0);
+});
+
+test("source overflow rejects the entire import instead of truncating links or overwriting drafts", () => {
+  const { el, state, fire, importContext } = setup();
+  fire("prompt-concept", "input", "보존할 세계관");
+  fire("prompt-target", "input", "보존할 내 캐릭터");
+  const sources = [...importedContext().sources, ...Array.from({ length: 6 }, (_, index) => ({
+    label: `설정집 ${index + 1}`, url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}`
+  }))];
+  assert.throws(() => importContext(importedContext({ sources })), /최대 6개/);
+  assert.equal(el["prompt-concept"].value, "보존할 세계관");
+  assert.equal(el["prompt-target"].value, "보존할 내 캐릭터");
+  assert.equal(el["character-import-pending"].hidden, true);
+  assert.equal(state.imageImports.length, 0);
 });
 
 test("import adds only blank writing templates and preserves every existing target draft", () => {
@@ -476,4 +555,341 @@ test("the profile image bridge accepts canonical plot covers and rejects lookali
     { ...cover, url: "https://image.zeta-ai.io.example/plot-cover-image/story/cover.webp" }] }));
   assert.equal(h.state.imageImports[0].images.length, 1);
   assert.equal(h.state.imageImports[0].selectedUrl, cover.url);
+});
+
+const designFieldNames = ["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+function currentDesignFields(h) { return Object.fromEntries(designFieldNames.map(key => [key, h.el[`prompt-${key}`].value])); }
+function recommendationResponse(request) {
+  return { schemaVersion: 1, requestId: request.requestId,
+    worldSummary: "마법이 없는 항구 도시. 증기 기관을 사용한다.", castSummary: "서윤은 시민을 보호하는 경비대장이다.",
+    unknowns: ["설정집 링크 열람 여부는 별도 확인이 필요하다."],
+    candidates: Array.from({ length: request.count }, (_, index) => ({ id: `candidate-${index + 1}`, title: `항구 기록관 ${index + 1}`,
+      target: `이름: 하린 ${index + 1}\n역할·직업: 항구 기록관\n대화 상대와의 관계: 경비대의 협력자 제안`,
+      appearance: "검은 단발과 남색 코트, 작은 기록 수첩", personality: "실패를 숨기지 않고 먼저 인정하는 성격",
+      ability: "잉크와 필체를 비교한다. 가까이에서 관찰해야 하며 초능력은 없다.",
+      scene: "항구 기록실의 상반신 초상", constraints: "현대 전자 기기와 마법 효과 제외",
+      rationale: "기존 경비대장과 역할이 겹치지 않는 정보 협력자다.", sourceIds: request.sourceIds.filter(id => id === "concept"),
+      uncertainties: ["경비대와의 관계는 창작 제안이다."] })) };
+}
+function prepareDesign(h, data = importedContext(), count = 3) {
+  h.importContext(data);
+  h.fire("design-count", "change", String(count));
+  h.fire("build-design-request", "click");
+  const request = Design.buildRequest(currentDesignFields(h), { sources: data.sources, count });
+  const response = recommendationResponse(request);
+  return { request, response };
+}
+function parseDesign(h, response) {
+  h.fire("design-response-input", "input", JSON.stringify(response));
+  h.fire("parse-design-response", "click");
+}
+function chooseDesign(h, id = "candidate-1") {
+  const button = h.el["design-candidates"].children.flatMap(card => card.children)
+    .find(node => node.dataset.designCandidateId === id);
+  assert.ok(button, "expected candidate selection button");
+  button.dispatchEvent({ type: "click" });
+  return button;
+}
+
+test("type recommendation request is local, permits blank target templates and retains every lorebook link", async () => {
+  const h = setup(), data = importedContext({ fields: { concept: "항구 도시", worldbook: "PRIVATE-LOREBOOK-BODY".repeat(1000), character: "기존 경비대장" },
+    sources: [...importedContext().sources, ...Array.from({ length: 5 }, (_, index) => ({ label: "설정집", url: `https://zeta-ai.io/ko/lorebooks/design-${index}` }))] });
+  const { request } = prepareDesign(h, data, 5);
+  assert.equal(h.el["design-request-output"].value, request.text);
+  assert.equal(h.el["design-request-result"].hidden, false);
+  assert.equal(h.el["design-request-output"].value.includes("PRIVATE-LOREBOOK-BODY"), false);
+  assert.equal(h.el["prompt-worldbook"].value, data.fields.worldbook);
+  for (const source of data.sources) assert.ok(request.text.includes(source.url));
+  assert.deepEqual(h.state.copied, []);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [request.text]);
+  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.el["prompt-target"].value, Core.CHARACTER_TEMPLATES.target);
+});
+
+test("review and selection preserve drafts until explicit apply; exact AI recommendation reaches image prompt with compact summaries", () => {
+  const h = setup(), data = importedContext({ fields: { concept: "긴 소개 ".repeat(900), worldbook: "원본 설정집 ".repeat(1500), character: "긴 등장인물 설정 ".repeat(850) },
+    sources: [...importedContext().sources, { label: "설정집", url: "https://zeta-ai.io/ko/lorebooks/long-book" }] });
+  h.fire("prompt-target", "input", "보존 중인 나의 캐릭터");
+  const { response } = prepareDesign(h, data);
+  const before = currentDesignFields(h), imageImportCount = h.state.imageImports.length;
+  parseDesign(h, response);
+  assert.equal(h.el["design-results"].hidden, false);
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  assert.deepEqual(currentDesignFields(h), before);
+  const choose = chooseDesign(h);
+  assert.equal(choose.getAttribute("aria-pressed"), "true");
+  assert.match(h.el["design-selected-preview"].textContent, /원문|자동 검증 결과가 아닙니다/);
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.match(h.el["apply-design-candidate"].textContent, /기존 캐릭터 내용을 교체/);
+  const changed = [];
+  for (const key of ["target", "appearance", "scene", "constraints"]) h.el[`prompt-${key}`].addEventListener("input", () => changed.push(key));
+  h.fire("apply-design-candidate", "click");
+  assert.deepEqual(changed, ["target", "appearance", "scene", "constraints"]);
+  for (const key of ["concept", "worldbook", "character"]) assert.equal(h.el[`prompt-${key}`].value, before[key]);
+  for (const key of ["concept", "character"]) {
+    assert.match(h.el[`prompt-${key}-count`].textContent, /원문 보존 · 최종 요청문에는 선택한 요약 사용/);
+    assert.equal(h.el[`prompt-${key}-count`].textContent.includes("한도 초과"), false);
+  }
+  assert.match(h.el["prompt-worldbook-count"].textContent, /설정집 1개 링크만/);
+  assert.equal(h.state.imageImports.length, imageImportCount);
+  h.fire("local-prompt-form", "submit");
+  const output = h.el["local-prompt-output"].value, selected = response.candidates[0];
+  assert.ok(output.length > 0 && output.length <= 6000, h.el["local-prompt-status"].textContent);
+  for (const key of ["appearance", "personality", "ability"]) {
+    assert.equal(h.el[`recommendation-${key}`].value, selected[key]);
+    assert.ok(output.includes(selected[key]));
+  }
+  assert.ok(output.includes(response.worldSummary)); assert.ok(output.includes(response.castSummary));
+  assert.equal(output.includes(data.fields.character), false);
+  assert.equal(output.includes(data.fields.worldbook), false);
+  assert.ok(output.includes(data.sources[1].url));
+  assert.equal(h.state.paidSubmissions, 0); assert.deepEqual(h.state.copied, []);
+  h.fire("apply-local-prompt", "click");
+  assert.equal(h.el["image-prompt"].value, output);
+  assert.equal(h.state.paidSubmissions, 0);
+});
+
+test("changed request inputs and edited response text cannot apply stale type recommendations", async () => {
+  for (const change of [
+    h => h.fire("prompt-target", "input", "새로 원하는 주인공"),
+    h => h.fire("prompt-worldbook", "input", "바뀐 세계관"),
+    h => h.fire("design-count", "change", "5"),
+    h => h.fire("design-response-input", "input", "수정 중인 결과")
+  ]) {
+    const h = setup(), { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+    change(h); const before = currentDesignFields(h), pasted = h.el["design-response-input"].value;
+    assert.equal(h.el["apply-design-candidate"].disabled, true);
+    h.fire("apply-design-candidate", "click");
+    assert.deepEqual(currentDesignFields(h), before);
+    assert.equal(h.el["design-response-input"].value, pasted);
+    if (pasted !== "수정 중인 결과") {
+      assert.equal(h.el["copy-design-request"].disabled, true);
+      h.fire("copy-design-request", "click"); await settle(); assert.deepEqual(h.state.copied, []);
+      h.fire("parse-design-response", "click"); assert.equal(h.el["design-results"].hidden, true);
+    }
+  }
+});
+
+test("invalid or wrong-request JSON never changes the character draft or enables apply", () => {
+  for (const invalid of ["이 결과는 JSON이 아닙니다.", "{", JSON.stringify({ requestId: "wrong" })]) {
+    const h = setup(); prepareDesign(h); const before = currentDesignFields(h);
+    h.fire("design-response-input", "input", invalid); h.fire("parse-design-response", "click");
+    assert.equal(h.el["design-results"].hidden, true);
+    assert.equal(h.el["apply-design-candidate"].disabled, true);
+    assert.deepEqual(currentDesignFields(h), before);
+    assert.equal(h.el["design-response-input"].value, invalid);
+    assert.ok(h.el["design-status"].classes.has("error"));
+  }
+});
+
+test("one reviewed response can switch applied candidates without another AI request while manual edits block reuse", () => {
+  const h = setup(), { request, response } = prepareDesign(h);
+  response.candidates[1].personality = "판단 근거를 설명하고 신중히 협상하는 성격";
+  response.candidates[1].ability = "서로 다른 문서의 거래 조건을 비교한다. 기록이 없으면 판단을 보류한다.";
+  parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  h.fire("local-prompt-form", "submit"); h.fire("apply-local-prompt", "click");
+  const firstImagePrompt = h.el["image-prompt"].value;
+  assert.ok(firstImagePrompt.includes(response.candidates[0].target));
+  h.fire("workflow-mode", "change", "prompt");
+  const second = chooseDesign(h, "candidate-2");
+  assert.equal(second.getAttribute("aria-pressed"), "true");
+  assert.equal(h.el["apply-design-candidate"].disabled, false);
+  assert.equal(h.el["copy-design-request"].disabled, true);
+  assert.equal(h.el["parse-design-response"].disabled, true);
+  h.fire("apply-design-candidate", "click");
+  assert.equal(h.el["prompt-target"].value, response.candidates[1].target);
+  assert.equal(h.el["copy-local-prompt"].disabled, true);
+  assert.equal(h.el["apply-local-prompt"].disabled, true);
+  assert.equal(h.el["image-prompt"].value, firstImagePrompt);
+  h.fire("local-prompt-form", "submit");
+  assert.ok(h.el["local-prompt-output"].value.includes(response.candidates[1].personality));
+  assert.ok(h.el["local-prompt-output"].value.includes(response.candidates[1].ability));
+  assert.equal(h.el["local-prompt-output"].value.includes(response.candidates[0].target), false);
+  assert.equal(h.el["design-request-output"].value, request.text);
+  assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
+  assert.equal(h.state.paidSubmissions, 0); assert.deepEqual(h.state.copied, []);
+  h.fire("prompt-target", "input", "선택 이후 사용자가 직접 편집한 인물");
+  chooseDesign(h, "candidate-1"); h.fire("apply-design-candidate", "click");
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  assert.equal(h.el["prompt-target"].value, "선택 이후 사용자가 직접 편집한 인물");
+  assert.ok(h.el["design-status"].classes.has("error"));
+});
+
+test("applied type recommendations survive target edits only by explicit keep and never reuse a changed source summary", () => {
+  const h = setup(), { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  h.fire("local-prompt-form", "submit"); const output = h.el["local-prompt-output"].value;
+  h.fire("prompt-target", "input", "사용자가 직접 고친 캐릭터"); h.fire("local-prompt-form", "submit");
+  assert.equal(h.el["local-prompt-output"].value, output);
+  assert.equal(h.el["apply-local-prompt"].disabled, true);
+  h.fire("keep-recommendation", "click"); h.fire("local-prompt-form", "submit");
+  assert.ok(h.el["local-prompt-output"].value.includes(response.candidates[0].ability));
+  assert.ok(h.el["local-prompt-output"].value.includes("사용자가 직접 고친 캐릭터"));
+  h.fire("prompt-concept", "input", "완전히 바뀐 세계관");
+  assert.equal(h.el["keep-recommendation"].disabled, true);
+  h.fire("keep-recommendation", "click"); h.fire("local-prompt-form", "submit");
+  assert.match(h.el["local-prompt-status"].textContent, /이전 추천의 세계관 요약/);
+  assert.equal(h.el["copy-local-prompt"].disabled, true);
+  h.fire("refresh-recommendation", "click"); h.fire("local-prompt-form", "submit");
+  assert.ok(h.el["local-prompt-output"].value.includes("완전히 바뀐 세계관"));
+  assert.equal(h.el["local-prompt-output"].value.includes(response.worldSummary), false);
+});
+
+test("candidate apply waits for active image requests and pending imports leave the current request intact", () => {
+  const h = setup(), { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  const before = currentDesignFields(h);
+  h.el["generation-form"].attributes["aria-busy"] = "true"; h.el["cancel-request"].disabled = false;
+  h.fire("apply-design-candidate", "click"); assert.deepEqual(currentDesignFields(h), before);
+  assert.match(h.el["design-status"].textContent, /진행 중/);
+  h.el["generation-form"].attributes["aria-busy"] = "false";
+  h.importContext(importedContext({ fields: { concept: "아직 적용하지 않은 새 세계관", worldbook: "", character: "" } }));
+  assert.equal(h.el["copy-design-request"].disabled, false);
+  assert.equal(h.el["apply-design-candidate"].disabled, false);
+  h.fire("apply-imported-context", "click");
+  assert.equal(h.el["copy-design-request"].disabled, true);
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
+});
+
+test("type request clipboard fallback preserves the request and missing design module leaves existing workflow usable", async () => {
+  const h = setup({ clipboardFailure: true }); prepareDesign(h);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.equal(h.el["design-request-output"].selected, true);
+  assert.match(h.el["design-status"].textContent, /Ctrl\+C/);
+  const missing = setup({ design: null });
+  assert.equal(missing.el["build-design-request"].disabled, true);
+  missing.build(); assert.ok(missing.el["local-prompt-output"].value);
+});
+
+function fakeDesignService(recommend) {
+  const calls = [];
+  return { calls, createService: () => ({ recommend(value) { calls.push(value); return recommend(value); } }),
+    safeError: error => ({ code: error?.code || "NETWORK", message: error?.code === "KEY_REQUIRED"
+      ? "Google API 키를 먼저 등록해 주세요." : "추천 요청을 처리하지 못했습니다." }) };
+}
+function apiResult(value) {
+  const request = Design.buildRequest(value.fields, { sources: value.sources, count: value.count });
+  const response = recommendationResponse(request);
+  return { requestId: request.requestId, text: JSON.stringify(response), response };
+}
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return { promise, resolve, reject };
+}
+
+test("Gemini recommendation loads 3 or 5 candidates for explicit review and apply without auto-generating images", async () => {
+  for (const count of [3, 5]) {
+    const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service });
+    h.importContext(importedContext()); h.fire("prompt-target", "input", "기존에 작성한 새 인물");
+    h.fire("design-count", "change", String(count));
+    const before = currentDesignFields(h);
+    h.fire("recommend-design-api", "click");
+    assert.equal(h.el["design-request-result"].hidden, false);
+    assert.equal(h.el["copy-design-request"].disabled, false);
+    assert.equal(h.el["recommend-design-api"].disabled, true);
+    h.fire("recommend-design-api", "click");
+    await settle();
+    assert.equal(service.calls.length, 1);
+    assert.equal(service.calls[0].count, count);
+    assert.equal(h.el["recommend-design-api"].disabled, false);
+    assert.equal(h.el["cancel-design-api"].disabled, true);
+    assert.equal(h.el["design-results"].hidden, false);
+    assert.equal(h.el["design-candidates"].children.length, count);
+    assert.deepEqual(currentDesignFields(h), before);
+    assert.equal(h.el["apply-design-candidate"].disabled, true);
+    chooseDesign(h); h.fire("apply-design-candidate", "click");
+    const response = JSON.parse(h.el["design-response-input"].value);
+    assert.equal(h.el["prompt-target"].value, response.candidates[0].target);
+    h.fire("local-prompt-form", "submit");
+    assert.ok(h.el["local-prompt-output"].value.includes(response.candidates[0].personality));
+    assert.equal(h.state.paidSubmissions, 0);
+    assert.deepEqual(h.state.copied, []);
+  }
+});
+
+test("quota failure keeps a copyable prompt and manual JSON route with no retry or automatic clipboard action", async () => {
+  const service = fakeDesignService(async () => { throw Object.assign(new Error("secret-key response"), { code: "RATE_LIMIT" }); });
+  const h = setup({ designService: service }); h.importContext(importedContext());
+  const before = currentDesignFields(h);
+  h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls.length, 1);
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.equal(h.el["design-api-fallback"].hidden, false);
+  assert.match(h.el["design-api-status"].textContent, /요청 한도.*자동 재시도.*추천 요청문 복사/);
+  assert.equal(h.el["design-api-status"].textContent.includes("secret-key"), false);
+  assert.deepEqual(h.state.copied, []);
+  assert.equal(h.el["copy-design-request"].disabled, false);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [h.el["design-request-output"].value]);
+  parseDesign(h, apiResult(service.calls[0]).response);
+  chooseDesign(h); h.fire("apply-design-candidate", "click");
+  assert.match(h.el["prompt-target"].value, /항구 기록관/);
+  assert.equal(service.calls.length, 1);
+});
+
+test("missing key and unsanitized exceptions never expose raw errors and still leave manual handoff usable", async () => {
+  for (const code of ["KEY_REQUIRED", undefined]) {
+    const service = fakeDesignService(async () => { throw Object.assign(new Error("private-api-key-and-request"), { code }); });
+    const h = setup({ designService: service }); h.importContext(importedContext());
+    h.fire("recommend-design-api", "click"); await settle();
+    assert.equal(h.el["design-api-fallback"].hidden, false);
+    assert.equal(h.el["copy-design-request"].disabled, false);
+    assert.equal(h.el["design-api-status"].textContent.includes("private-api-key"), false);
+    if (code) assert.match(h.el["design-api-status"].textContent, /키를 먼저 등록/);
+  }
+});
+
+test("edits and replaced imports cancel recommendation requests and discard late replies even after reverting inputs", async () => {
+  for (const edit of [
+    h => h.fire("prompt-target", "input", "새로 원하는 인물"),
+    h => h.fire("prompt-worldbook", "input", "변경된 세계관"),
+    h => { const old = h.el["prompt-concept"].value; h.fire("prompt-concept", "input", "변경"); h.fire("prompt-concept", "input", old); },
+    h => h.fire("design-count", "change", "5"),
+    h => h.fire("design-response-input", "input", "직접 편집 중인 JSON"),
+    h => { h.importContext(importedContext({ fields: { concept: "다른 설정", worldbook: "", character: "" } })); h.fire("apply-imported-context", "click"); }
+  ]) {
+    const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
+    h.importContext(importedContext()); h.fire("recommend-design-api", "click");
+    edit(h);
+    const before = currentDesignFields(h), pasted = h.el["design-response-input"].value;
+    assert.equal(service.calls[0].signal.aborted, true);
+    pending.resolve(apiResult(service.calls[0])); await settle();
+    assert.deepEqual(currentDesignFields(h), before);
+    assert.equal(h.el["design-response-input"].value, pasted);
+    assert.equal(h.el["design-results"].hidden, true);
+    assert.match(h.el["design-api-status"].textContent, /늦게 도착하는 결과는 적용하지 않습니다/);
+  }
+});
+
+test("cancel and pagehide abort pending recommendations, suppress late errors, and keep the request text", async () => {
+  for (const close of [false, true]) {
+    const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
+    h.importContext(importedContext()); h.fire("recommend-design-api", "click");
+    const request = h.el["design-request-output"].value;
+    h.fire("workflow-mode", "change", "image");
+    assert.equal(h.el["workflow-mode"].value, "prompt");
+    assert.equal(h.el["prompt-workflow"].hidden, false);
+    if (close) h.pagehide(); else h.fire("cancel-design-api", "click");
+    const status = h.el["design-api-status"].textContent;
+    assert.equal(service.calls[0].signal.aborted, true);
+    pending.reject(new Error("late secret response")); await settle();
+    assert.equal(h.el["design-api-status"].textContent, status);
+    assert.equal(h.el["design-request-output"].value, request);
+    assert.equal(h.el["design-results"].hidden, true);
+    assert.equal(h.el["recommend-design-api"].disabled, close);
+  }
+});
+
+test("invalid and wrong-request service replies preserve editable JSON and enable manual fallback", async () => {
+  for (const invalid of ["{", JSON.stringify({ requestId: "wrong" })]) {
+    const service = fakeDesignService(async value => ({ ...apiResult(value), text: invalid }));
+    const h = setup({ designService: service }); h.importContext(importedContext());
+    h.fire("design-response-input", "input", "사용자가 보존한 JSON");
+    h.fire("recommend-design-api", "click"); await settle();
+    assert.equal(h.el["design-response-input"].value, "사용자가 보존한 JSON");
+    assert.equal(h.el["design-results"].hidden, true);
+    assert.equal(h.el["design-api-fallback"].hidden, false);
+    assert.equal(h.el["copy-design-request"].disabled, false);
+  }
 });

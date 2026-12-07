@@ -10,6 +10,14 @@
     ["correctionSelector", "수정창 입력 요소 선택자", "textarea"],
     ["generatingSelector", "생성 중일 때 보이는 요소 선택자", "button[aria-label='생성 중지']"],
   ];
+  const PROFILE_HELP = {
+    messageSelector: "메시지 한 행 전체를 지정합니다. 문단 하나만 선택하면 한 답변이 여러 메시지로 나뉠 수 있습니다.",
+    messageTextSelector: "행 안에서 실제 대사·서술문이 있는 블록을 지정합니다. 일치하는 블록을 모두 합쳐 읽으며, 비우면 제타 구조에서 자동 탐지합니다.",
+    messageIdAttribute: "data-key처럼 같은 메시지를 추적할 속성 이름입니다. CSS 선택자가 아니라 속성 이름만 입력하며, 비우면 자동 탐지합니다.",
+    composerSelector: "새 대사를 작성하는 입력창을 지정합니다. 기존 답변을 고치는 수정창과 구분하세요.",
+    correctionSelector: "제타에서 답변 수정을 먼저 연 뒤, 수정 내용 입력칸을 지정합니다. 이 설정 자체가 답변을 수정하지는 않습니다.",
+    generatingSelector: "생성 중에만 보이는 중지 버튼 등의 요소를 지정합니다. 항상 보이는 버튼을 선택하면 생성 중으로 잘못 판단할 수 있습니다."
+  };
   const STATES = {
     unknown: "미확인",
     baseline: "최초 관찰",
@@ -85,14 +93,14 @@
     return Object.fromEntries(PROFILE_FIELDS.map(([name]) => [name, String(value?.[name] ?? "")]));
   }
 
-  function mount(callbacks = {}) {
+  function mount(callbacks = {}, options = {}) {
     const previous = document.getElementById("zeta-probe-root");
     if (previous) throw new Error("Zeta 진단 패널이 이미 표시되어 있습니다.");
 
     const host = el("div");
     host.id = "zeta-probe-root";
     host.dataset.zetaProbeOwned = "true";
-    host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646;pointer-events:none;visibility:hidden;";
+    host.style.cssText = "position:fixed;right:16px;bottom:16px;z-index:2147483646;pointer-events:none;visibility:hidden;display:flex;flex-direction:column;align-items:flex-end;gap:8px;";
     const shadow = host.attachShadow({ mode: "open" });
     const style = el("style");
     style.textContent = `
@@ -162,6 +170,7 @@
     shadow.append(style);
 
     let open = true;
+    let launcherVisible = options.launcherVisible !== false;
     let paused = false;
     let destroyed = false;
     let profileDirty = false;
@@ -184,17 +193,19 @@
 
     const launcher = el("button", "launcher", "제타 진단 열기");
     launcher.type = "button";
+    launcher.title = "누를 때마다 진단 패널을 열거나 접습니다.";
+    launcher.setAttribute("aria-label", "제타 진단 열기 또는 접기");
     const shell = el("section", "shell");
     shell.setAttribute("aria-label", "제타 웹 1단계 진단");
     const header = el("header", "header");
     const titleBox = el("div");
-    titleBox.append(el("h2", "title", "Zeta Web · 연결 진단"), el("div", "subtitle", "1단계 · 관찰 결과는 후보로 구분합니다"));
+    titleBox.append(el("h2", "title", "Zeta Web · 캐릭터와 기억"), el("div", "subtitle", "캐릭터 준비와 대화 기억 관리"));
     const collapse = el("button", "collapse", "접기");
     collapse.type = "button";
     header.append(titleBox, collapse);
     const body = el("div", "body");
     shell.append(header, body);
-    shadow.append(launcher, shell);
+    shadow.append(shell, launcher);
 
     // Keep both the launcher and the expanded panel above the site's editor and answer controls.
     // This runs independently of message observation, including while paused.
@@ -254,9 +265,12 @@
       const boundary = Math.min(viewBottom, ...[...visibleInputs.values()].map(rect => rect.top));
       const bottom = Math.max(16, window.innerHeight - boundary + 12);
       const available = Math.max(0, window.innerHeight - bottom - viewTop - 12);
-      const maxHeight = Math.min(viewHeight * 0.8, available);
+      // Keep the same external button reachable below a local expanded panel.
+      const launcherSpace = open && launcherVisible ? (launcher.getBoundingClientRect?.().height || 40) + 8 : 0;
+      const panelAvailable = Math.max(0, available - launcherSpace);
+      const maxHeight = Math.min(viewHeight * 0.8, panelAvailable);
       host.style.bottom = `${bottom}px`;
-      host.style.visibility = available >= 80 ? "visible" : "hidden";
+      host.style.visibility = panelAvailable >= 80 ? "visible" : "hidden";
       shell.style.maxHeight = `${maxHeight}px`;
       shell.style.minHeight = `${Math.min(150, maxHeight)}px`;
     }
@@ -274,6 +288,15 @@
       const node = el("section", "section");
       node.append(el("h3", "heading", title));
       body.append(node);
+      return node;
+    }
+    function detailsSection(title, name) {
+      const node = el("details", "section");
+      node.dataset.panelSection = name;
+      node.open = false;
+      node.append(el("summary", "", title));
+      body.append(node);
+      node.addEventListener("toggle", schedulePlacement);
       return node;
     }
 
@@ -303,7 +326,15 @@
       return node;
     }
 
-    const context = section("방과 프레임");
+    const context = section("연결 상태");
+    context.dataset.panelSection = "connection";
+    const connectionSummary = el("p", "", "채팅방 연결을 확인하고 있습니다.");
+    connectionSummary.dataset.connectionSummary = "true";
+    const candidateSummary = el("div", "muted");
+    const connectionDetails = el("details");
+    connectionDetails.open = false;
+    connectionDetails.append(el("summary", "", "연결 상세·요소 선택"));
+    connectionDetails.addEventListener("toggle", schedulePlacement);
     const meta = el("dl", "meta");
     const metaNodes = {};
     for (const [key, label] of [["room", "방 ID"], ["source", "ID 근거"], ["frame", "프레임"], ["origin", "호스트"], ["path", "경로"], ["updated", "최근 갱신"]]) {
@@ -311,7 +342,8 @@
       metaNodes[key] = value;
       meta.append(el("dt", "", label), value);
     }
-    context.append(meta);
+    connectionDetails.append(meta);
+    context.append(connectionSummary, candidateSummary);
     const controlRow = el("div", "row");
     controlRow.style.marginTop = "9px";
     const pauseButton = button("관찰 일시정지", async () => {
@@ -320,22 +352,30 @@
     controlRow.append(button("다시 확인", () => invoke("onRefresh")), pauseButton);
     context.append(controlRow);
 
-    const candidateSection = section("찾은 요소 후보");
-    const candidateSummary = el("div", "muted");
+    const candidateSection = el("div");
     const candidateList = el("div");
-    candidateSection.append(candidateSummary, candidateList);
+    candidateSection.append(candidateList);
     const pickRow = el("div", "row");
     pickRow.style.marginTop = "9px";
     for (const [kind, label] of [["message", "메시지 선택"], ["composer", "입력창 선택"], ["correction", "수정창 선택"], ["generating", "생성 신호 선택"]]) {
       pickRow.append(button(label, () => invoke("onPick", kind)));
     }
     candidateSection.append(pickRow, el("p", "muted", "버튼을 누른 뒤 페이지의 요소를 선택합니다. 제타 수정창은 말풍선 안에도 나타납니다. 직접 연 뒤 대화 입력창과 구분해 선택하세요."));
+    connectionDetails.append(candidateSection);
+    context.append(connectionDetails);
 
-    const messageSection = section("메시지 관찰 · 최근 8개");
+    const messageSection = detailsSection("메시지 관찰", "messages");
+    const messageSummary = messageSection.children[0];
+    let showAllMessages = false;
+    const messageRangeButton = button("읽힌 메시지 전체 보기", () => {
+      showAllMessages = !showAllMessages; renderMessages(latestSnapshot?.messages); schedulePlacement();
+    });
+    messageRangeButton.dataset.messageRangeAction = "toggle";
     const messageList = el("div", "list");
-    messageSection.append(messageList, el("p", "muted", "본문 대신 ID·길이·버전을 표시합니다. ‘변경 멈춤’은 생성 완료를 보장하지 않습니다."));
+    messageList.dataset.messageObservationList = "true";
+    messageSection.append(messageRangeButton, messageList, el("p", "muted", "기본은 최근 8개이며 전체 보기는 현재 화면에서 읽힌 범위만 펼칩니다. 과거 대화를 서버에서 추가로 가져오지 않습니다. 본문 대신 ID·길이·버전을 표시하며 ‘변경 멈춤’은 생성 완료를 보장하지 않습니다."));
 
-    const actionSection = section("교체 동작 관찰");
+    const actionSection = detailsSection("교체 동작 관찰", "actions");
     const actionRow = el("div", "row");
     actionRow.append(
       button("재생성 관찰 표시", () => invoke("onMarkAction", "regenerate")),
@@ -344,6 +384,7 @@
     actionSection.append(actionRow, el("p", "muted", "관찰 시점만 남깁니다. 실제 재생성·수정 버튼을 누르거나 대화를 전송하지 않습니다."));
 
     const imageSettingsSection = section("캐릭터 이미지 설정");
+    imageSettingsSection.dataset.panelSection = "character";
     imageSettingsSection.append(button("프롬프트·이미지 생성", () => invoke("onOpenImageSettings")),
       el("p", "muted", "공개 프로필의 소개·캐릭터와 연결된 설정집을 읽어 새 생성 화면으로 전달합니다. 그 아래에 만들 캐릭터의 원하는 특성을 입력하세요."));
     let characterPromptEpoch = 0, characterImportBusy = false;
@@ -395,7 +436,626 @@
     updateCharacterPromptControls();
 
     const reviewSection = section("기억과 수정 제안");
+    reviewSection.dataset.panelSection = "memory";
     reviewSection.append(el("p", "muted", "자동 모순 검사는 아직 연결하지 않았습니다. 어긋난 부분을 직접 적으면 저장한 기억을 포함한 수정 요청문을 만듭니다."));
+    const extractionStatus = el("p", "notice", "자동 추출은 설정에서 켠 뒤 사용할 수 있습니다.");
+    extractionStatus.dataset.memoryExtractionStatus = "true";
+    extractionStatus.setAttribute("role", "status");
+    const extractMemoryButton = button("현재 읽힌 대화에서 추출", () => invoke("onExtractMemory").catch(() => {}));
+    extractMemoryButton.dataset.memoryExtractionAction = "extract";
+    extractMemoryButton.disabled = true;
+    const extractionSettingsButton = button("기억 자동 추출 설정", () => invoke("onOpenMemoryExtractionSettings").catch(() => {}));
+    extractionSettingsButton.dataset.memoryExtractionAction = "settings";
+    const extractionActions = el("div", "row");
+    extractionActions.append(extractMemoryButton, extractionSettingsButton);
+    let memoryPrompt = null, memoryPromptEpoch = 0, memoryPromptBusy = false, memoryPromptCopyBusy = false;
+    let canCreateMemoryPrompt = false;
+    let memoryPromptReadinessReason = "";
+    const memoryPromptButton = button("API 없이 프롬프트 만들기", () => createMemoryPrompt());
+    memoryPromptButton.dataset.memoryExtractionAction = "prompt";
+    memoryPromptButton.disabled = true;
+    extractionActions.append(memoryPromptButton);
+    const memoryPromptStatus = el("p", "muted", "API 없이도 대화와 저장된 기억을 프롬프트로 준비할 수 있습니다.");
+    memoryPromptStatus.dataset.memoryPromptStatus = "true";
+    const memoryPromptPreview = el("details");
+    memoryPromptPreview.hidden = true;
+    memoryPromptPreview.dataset.memoryPromptPreview = "true";
+    memoryPromptPreview.append(el("summary", "", "준비한 프롬프트 확인"));
+    const memoryPromptScope = el("p", "muted");
+    const memoryPromptInput = el("textarea", "review-proposal");
+    memoryPromptInput.name = "memoryExtractionPrompt";
+    memoryPromptInput.readOnly = true;
+    memoryPromptInput.rows = 9;
+    memoryPromptInput.setAttribute("aria-label", "대화 분석용 프롬프트");
+    memoryPromptInput.style.width = "100%";
+    const copyMemoryPromptButton = button("프롬프트 복사", () => copyMemoryPrompt());
+    copyMemoryPromptButton.dataset.memoryExtractionAction = "copy-prompt";
+    copyMemoryPromptButton.disabled = true;
+    memoryPromptPreview.append(memoryPromptScope, memoryPromptInput, copyMemoryPromptButton,
+      el("p", "muted", "복사한 자료를 원하는 AI에 직접 붙여 넣어 분석을 요청하세요. 붙여 넣는 곳에는 대화와 기억이 전달됩니다. 이 버튼은 외부 전송이나 기억 저장을 실행하지 않습니다. 분석 결과는 검토 후 기억 항목으로 직접 추가하세요."));
+    memoryPromptPreview.addEventListener("toggle", schedulePlacement);
+    reviewSection.append(extractionStatus, extractionActions,
+      el("p", "muted", "API 추출은 설정에서 켠 뒤 최근 최대 12개 메시지·12,000자를 분석하고 결과를 검토 대기로 저장합니다. API가 없으면 아래 프롬프트 방식으로 자료를 직접 전달할 수 있습니다. 기존 고정 기억은 바뀌지 않습니다."),
+      memoryPromptStatus, memoryPromptPreview);
+    function updateMemoryPromptControls() {
+      memoryPromptButton.disabled = memoryPromptBusy || !canCreateMemoryPrompt || typeof callbacks.onCreateMemoryPrompt !== "function";
+      copyMemoryPromptButton.disabled = !memoryPrompt || memoryPromptBusy || memoryPromptCopyBusy
+        || typeof callbacks.onValidateMemoryPrompt !== "function";
+    }
+    function clearMemoryPrompt(message = "") {
+      memoryPromptEpoch++; memoryPrompt = null;
+      memoryPromptInput.value = ""; memoryPromptPreview.hidden = true;
+      if (message) memoryPromptStatus.textContent = message;
+      updateMemoryPromptControls();
+    }
+    async function createMemoryPrompt() {
+      if (destroyed || memoryPromptBusy || !canCreateMemoryPrompt || typeof callbacks.onCreateMemoryPrompt !== "function") return;
+      clearMemoryPrompt(); const epoch = memoryPromptEpoch;
+      memoryPromptBusy = true; updateMemoryPromptControls();
+      memoryPromptStatus.textContent = "읽힌 대화와 기억으로 프롬프트를 준비하고 있습니다.";
+      try {
+        const result = await callbacks.onCreateMemoryPrompt();
+        if (destroyed || epoch !== memoryPromptEpoch) return;
+        if (!result || typeof result.text !== "string" || !result.text.trim() || result.roomKey !== latestReview.roomKey) {
+          throw new Error("프롬프트를 만들 자료를 확인하지 못했습니다. 현재 방에서 다시 만들어 주세요.");
+        }
+        if (typeof callbacks.onValidateMemoryPrompt !== "function" || await callbacks.onValidateMemoryPrompt(result) !== true) {
+          throw new Error("자료를 읽는 동안 대화나 기억이 바뀌었습니다. 다시 만들어 주세요.");
+        }
+        if (destroyed || epoch !== memoryPromptEpoch) return;
+        memoryPrompt = result; memoryPromptInput.value = result.text;
+        memoryPromptScope.textContent = `읽힌 메시지 ${result.totalMessages ?? result.messageCount}개 중 ${result.messageCount}개 · 대화 ${Number(result.messageChars || 0).toLocaleString()}자 · 기억 ${result.memoryCount || 0}개`;
+        memoryPromptPreview.hidden = false; memoryPromptPreview.open = true;
+        memoryPromptStatus.textContent = "프롬프트를 준비했습니다. 내용을 확인한 뒤 복사하세요. API 호출·자동 기억 저장은 하지 않았습니다.";
+      } catch (error) {
+        if (!destroyed && epoch === memoryPromptEpoch) {
+          memoryPromptStatus.textContent = typeof error?.message === "string" && error.message.length <= 500
+            ? error.message : "프롬프트를 만들지 못했습니다. 현재 대화를 다시 확인해 주세요.";
+        }
+      } finally {
+        memoryPromptBusy = false; if (!destroyed) { updateMemoryPromptControls(); schedulePlacement(); }
+      }
+    }
+    async function copyMemoryPrompt() {
+      if (destroyed || !memoryPrompt || memoryPromptBusy || memoryPromptCopyBusy || typeof callbacks.onValidateMemoryPrompt !== "function") return;
+      const result = memoryPrompt, epoch = memoryPromptEpoch;
+      memoryPromptCopyBusy = true; updateMemoryPromptControls();
+      try {
+        const valid = await callbacks.onValidateMemoryPrompt(result);
+        if (destroyed || epoch !== memoryPromptEpoch) return;
+        if (valid !== true) { clearMemoryPrompt("대화나 기억이 바뀌었습니다. 프롬프트를 다시 만들어 주세요."); return; }
+        try {
+          if (!global.navigator?.clipboard?.writeText) throw new Error("Clipboard unavailable");
+          await global.navigator.clipboard.writeText(result.text);
+          if (!destroyed && epoch === memoryPromptEpoch) memoryPromptStatus.textContent = "프롬프트를 복사했습니다. 원하는 AI에 직접 붙여 넣어 사용하세요.";
+        } catch {
+          if (!destroyed && epoch === memoryPromptEpoch) {
+            memoryPromptInput.focus(); memoryPromptInput.select();
+            memoryPromptStatus.textContent = "자동 복사가 차단되어 프롬프트를 선택했습니다. Ctrl+C로 복사하세요.";
+          }
+        }
+      } catch {
+        if (!destroyed && epoch === memoryPromptEpoch) clearMemoryPrompt("현재 자료를 확인하지 못했습니다. 프롬프트를 다시 만들어 주세요.");
+      } finally {
+        memoryPromptCopyBusy = false; if (!destroyed) updateMemoryPromptControls();
+      }
+    }
+    function updateExtraction(value = {}) {
+      if (destroyed) return;
+      extractionStatus.textContent = String(value.status || "자동 추출 설정을 확인해 주세요.")
+        + (!value.busy && value.enabled && value.reason ? `\n${value.reason}` : "");
+      extractMemoryButton.disabled = value.canExtract !== true || value.busy === true;
+      extractMemoryButton.textContent = value.busy ? "핵심 내용 추출 중…" : "현재 읽힌 대화에서 추출";
+      canCreateMemoryPrompt = value.canCreatePrompt === true;
+      const readinessReason = typeof value.promptReason === "string" ? value.promptReason : "";
+      if (!memoryPrompt && !memoryPromptBusy) {
+        if (readinessReason) memoryPromptStatus.textContent = readinessReason;
+        else if (canCreateMemoryPrompt && memoryPromptReadinessReason
+          && memoryPromptStatus.textContent === memoryPromptReadinessReason) {
+          memoryPromptStatus.textContent = "API 없이도 대화와 저장된 기억을 프롬프트로 준비할 수 있습니다.";
+        }
+      }
+      memoryPromptReadinessReason = readinessReason;
+      updateMemoryPromptControls();
+      schedulePlacement();
+    }
+    // Archive prompts are file-only. Saved-memory transfers below remain a separate
+    // path: neither reading an archive nor preparing a prompt imports memories.
+    const transferDetails = el("details", "profile");
+    transferDetails.dataset.memoryTransferSection = "true";
+    transferDetails.open = false;
+    transferDetails.append(el("summary", "", "기억 JSON · 외부 AI 전달"));
+    const archiveCore = global.ZetaArchivePromptCore;
+    const archiveSection = el("div", "profile"); archiveSection.dataset.archivePromptSection = "true";
+    const archiveFileLabel = el("label", "field", "대화 원문 JSON 선택");
+    const archiveFile = el("input"); archiveFile.type = "file"; archiveFile.accept = ".json,application/json";
+    archiveFile.name = "archivePromptFile"; archiveFile.dataset.archivePromptAction = "file";
+    archiveFileLabel.append(archiveFile);
+    const archiveStatus = el("p", "notice", "저장한 원문 JSON을 선택하세요. 부분 수집 파일도 사용할 수 있습니다.");
+    archiveStatus.dataset.archivePromptStatus = "true"; archiveStatus.setAttribute("role", "status");
+    const archivePreview = el("div"); archivePreview.hidden = true; archivePreview.dataset.archivePromptPreview = "true";
+    const archiveSource = el("p", "memory-text"); archiveSource.dataset.archivePromptSource = "true";
+    const archiveCounts = el("p", "muted"); archiveCounts.dataset.archivePromptCounts = "true";
+    const archiveScope = el("p", "notice"); archiveScope.dataset.archivePromptScope = "true";
+    archivePreview.append(archiveSource, archiveCounts, archiveScope);
+    const archiveAction = (name, label, run) => {
+      const node = button(label, run); node.dataset.archivePromptAction = name; return node;
+    };
+    const archiveBuild = archiveAction("build", "원문으로 프롬프트 만들기", () => buildArchivePrompt());
+    const archiveCopy = archiveAction("copy", "원문 프롬프트 복사", () => copyArchivePrompt());
+    const archiveClear = archiveAction("clear", "선택한 원문 비우기", () => {
+      if (destroyed) return;
+      archiveFile.value = "";
+      clearArchivePrompt("선택한 원문과 프롬프트를 비웠습니다. 저장된 기억은 그대로 유지됩니다.");
+    });
+    const archiveActions = el("div", "row"); archiveActions.append(archiveBuild, archiveCopy, archiveClear);
+    const archiveOutputLabel = el("label", "field", "파일 원문 전체를 포함한 외부 AI 요청문");
+    archiveOutputLabel.hidden = true;
+    const archiveOutput = el("textarea", "review-proposal"); archiveOutput.name = "archivePromptText";
+    archiveOutput.readOnly = true; archiveOutput.rows = 8; archiveOutputLabel.append(archiveOutput);
+    archiveSection.append(el("strong", "", "대화 원문 JSON → 외부 AI 프롬프트"),
+      el("p", "muted", "최대 16 MiB의 대화 원문 파일을 읽어 인물 설정·관계·사건·약속·현재 상황의 기억 후보를 요청하는 프롬프트를 만듭니다. API 키나 현재 방 연결은 필요하지 않습니다."),
+      archiveFileLabel, archiveStatus, archivePreview, archiveActions, archiveOutputLabel,
+      el("p", "muted", "선택한 파일만 사용하며 현재 방의 저장 기억은 포함하지 않습니다. 외부 전송·자동 기억 저장은 하지 않습니다. 프롬프트를 외부 AI에 직접 붙여 넣으세요. 파일이 크면 외부 AI의 입력 한도를 확인하세요."));
+    let archiveEpoch = 0, archiveReadBusy = false, archiveCopyJob = null, selectedArchive = null, archivePromptText = "";
+    function updateArchiveControls() {
+      const unavailable = destroyed || !archiveCore;
+      archiveFile.disabled = unavailable || !!archiveCopyJob;
+      archiveBuild.disabled = unavailable || archiveReadBusy || !!archiveCopyJob || !selectedArchive?.messages?.length;
+      archiveCopy.disabled = unavailable || archiveReadBusy || !!archiveCopyJob || !archivePromptText;
+      archiveClear.disabled = unavailable || !!archiveCopyJob || (!selectedArchive && !archiveReadBusy && !archivePromptText);
+      archiveSection.setAttribute("aria-busy", String(archiveReadBusy || !!archiveCopyJob));
+    }
+    function clearArchivePrompt(message) {
+      archiveEpoch++; archiveReadBusy = false; archiveCopyJob = null;
+      selectedArchive = null; archivePromptText = "";
+      archiveOutput.value = ""; archiveOutputLabel.hidden = true; archivePreview.hidden = true;
+      archiveSource.textContent = archiveCounts.textContent = archiveScope.textContent = "";
+      if (message) archiveStatus.textContent = message;
+      updateArchiveControls(); schedulePlacement();
+    }
+    function archiveError(error, fallback) {
+      archiveStatus.textContent = typeof error?.message === "string" && error.message.length <= 500 ? error.message : fallback;
+    }
+    async function readArchiveFile() {
+      if (destroyed) return;
+      const file = archiveFile.files?.[0];
+      clearArchivePrompt(file ? "대화 원문 파일과 수집 범위를 확인하고 있습니다." : "파일 선택을 취소했습니다. 저장된 기억은 그대로 유지됩니다.");
+      if (!file) return;
+      const epoch = archiveEpoch;
+      archiveReadBusy = true; updateArchiveControls();
+      try {
+        if (!archiveCore) throw new Error("원문 프롬프트 기능을 불러오지 못했습니다. 확장 프로그램을 다시 적용해 주세요.");
+        if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > archiveCore.MAX_FILE_BYTES) {
+          throw new Error("대화 원문 파일은 비어 있지 않은 16 MiB 이하의 JSON이어야 합니다. 본문을 일부만 읽지 않았습니다.");
+        }
+        const text = await file.text();
+        if (destroyed || epoch !== archiveEpoch) return;
+        const archive = archiveCore.parse(text);
+        selectedArchive = archive;
+        const roles = { user: 0, assistant: 0, unknown: 0 };
+        for (const message of archive.messages) roles[message.role]++;
+        archiveSource.textContent = `파일: ${String(file.name || "선택한 JSON")}\n파일의 방: ${archive.roomKey}\n수집 시각: ${archive.collectedAt}`;
+        archiveCounts.textContent = `메시지 ${archive.messages.length}개 · 사용자 ${roles.user}개 · AI ${roles.assistant}개 · 발화자 미확인 ${roles.unknown}개 · 본문 ${archive.counts.characters.toLocaleString("ko-KR")}자\n`
+          + `중복 관찰 제외 ${archive.counts.duplicates}건 · 구간 누락 ${archive.counts.gaps}건 · 변경 감지 ${archive.counts.changedMessages}건 · 읽지 못한 행 ${archive.counts.unreadableRows}건`;
+        const scope = archive.completeness;
+        const label = scope.status === "complete" ? "파일의 수집 당시 전체 수집으로 기록됨"
+          : scope.status === "cancelled" ? "수집 중단본 · 확보된 구간만 분석" : "부분 수집 · 확보된 구간만 분석";
+        archiveScope.textContent = `${label}\n${scope.reason}\n`
+          + (scope.status === "complete" ? "파일 저장 이후의 새 대화는 포함하지 않습니다." : "이 파일만으로 전체 대화의 처음과 끝을 모두 확인했다고 판단하지 않습니다.");
+        archivePreview.hidden = false;
+        archiveStatus.textContent = archive.messages.length
+          ? "파일을 확인했습니다. 수집 범위를 검토한 뒤 ‘원문으로 프롬프트 만들기’를 누르세요."
+          : "파일에 대화 원문이 0개여서 프롬프트를 만들 수 없습니다. 메시지가 포함된 원문 JSON을 선택하세요.";
+      } catch (error) {
+        if (!destroyed && epoch === archiveEpoch) archiveError(error, "대화 원문 파일을 읽지 못했습니다. 파일을 다시 선택해 주세요.");
+      } finally {
+        if (!destroyed && epoch === archiveEpoch) { archiveReadBusy = false; updateArchiveControls(); schedulePlacement(); }
+      }
+    }
+    function buildArchivePrompt() {
+      if (destroyed || archiveReadBusy || archiveCopyJob || !selectedArchive?.messages?.length || !archiveCore) return;
+      archivePromptText = ""; archiveOutput.value = ""; archiveOutputLabel.hidden = true;
+      try {
+        const result = archiveCore.build(selectedArchive);
+        if (typeof result?.text !== "string" || !result.text.trim()) throw new Error("원문 프롬프트를 만들지 못했습니다. 파일을 다시 확인해 주세요.");
+        archivePromptText = result.text; archiveOutput.value = result.text; archiveOutputLabel.hidden = false;
+        archiveStatus.textContent = `파일의 메시지 ${selectedArchive.messages.length}개를 포함한 프롬프트를 만들었습니다. 기존 고정 기억을 포함한 저장 내용은 변경하지 않았습니다.`;
+      } catch (error) { archiveError(error, "대화 원문 프롬프트를 만들지 못했습니다."); }
+      updateArchiveControls(); schedulePlacement();
+    }
+    async function copyArchivePrompt() {
+      if (destroyed || archiveReadBusy || archiveCopyJob || !archivePromptText) return;
+      const job = { epoch: archiveEpoch, text: archivePromptText }; archiveCopyJob = job; updateArchiveControls();
+      const current = () => !destroyed && archiveCopyJob === job && job.epoch === archiveEpoch && job.text === archivePromptText;
+      try {
+        if (!global.navigator?.clipboard?.writeText) throw new Error("Clipboard unavailable");
+        await global.navigator.clipboard.writeText(job.text);
+        if (current()) archiveStatus.textContent = "원문 프롬프트를 복사했습니다. 외부 AI에 직접 붙여 넣으세요. 기억은 자동 저장되지 않습니다.";
+      } catch {
+        if (current()) {
+          archiveOutput.focus(); archiveOutput.select();
+          archiveStatus.textContent = "자동 복사가 차단되어 원문 프롬프트를 선택했습니다. Ctrl+C로 복사하세요.";
+        }
+      } finally {
+        if (archiveCopyJob === job) archiveCopyJob = null;
+        if (!destroyed) updateArchiveControls();
+      }
+    }
+    archiveFile.addEventListener("click", () => {
+      if (destroyed || archiveCopyJob) return;
+      archiveFile.value = ""; clearArchivePrompt("대화 원문 JSON을 선택하세요.");
+    });
+    archiveFile.addEventListener("change", readArchiveFile);
+    archiveFile.addEventListener("cancel", () => {
+      if (!destroyed) clearArchivePrompt("파일 선택을 취소했습니다. 저장된 기억은 그대로 유지됩니다.");
+    });
+    if (!archiveCore) archiveStatus.textContent = "원문 프롬프트 기능을 불러오지 못했습니다. 확장 프로그램을 다시 적용해 주세요.";
+    updateArchiveControls();
+    const transferStatus = el("p", "notice", "현재 방에 저장한 기억을 백업하거나 외부 AI용 자료로 만들 수 있습니다.");
+    transferStatus.dataset.memoryTransferStatus = "true";
+    transferStatus.setAttribute("role", "status");
+    const transferAction = (label, name, run) => {
+      const node = button(label, run); node.dataset.memoryTransferAction = name; return node;
+    };
+    const backupButton = transferAction("현재 방 기억 JSON 저장", "backup", () => exportMemoryBackup());
+    const importLabel = el("label", "field", "기억 백업 JSON 불러오기");
+    const importFile = el("input");
+    importFile.type = "file"; importFile.accept = ".json,application/json";
+    importFile.name = "memoryBackupFile"; importFile.dataset.memoryTransferAction = "file";
+    importLabel.append(importFile);
+    const importPreview = el("div", "profile");
+    importPreview.dataset.memoryTransferImportPreview = "true"; importPreview.hidden = true;
+    const importSummary = el("p", "muted");
+    importSummary.dataset.memoryTransferImportSummary = "true";
+    const importItems = el("div", "events");
+    const importButton = transferAction("새 기억만 추가해 불러오기", "import", () => applyMemoryBackup());
+    importPreview.append(importSummary, importItems, importButton);
+    const pendingLabel = el("label", "check"), pendingOption = el("input");
+    pendingOption.type = "checkbox"; pendingOption.name = "memoryTransferIncludePending"; pendingOption.checked = false;
+    pendingLabel.append(pendingOption, el("span", "", "미확정 기억도 별도로 포함"));
+    const topicLabel = el("label", "check"), topicOption = el("input");
+    topicOption.type = "checkbox"; topicOption.name = "memoryTransferIncludeTopic"; topicOption.checked = true;
+    topicLabel.append(topicOption, el("span", "", "마지막 분석 주제 포함"));
+    const taskLabel = el("label", "field", "AI에게 검사·정리받을 내용 (선택)");
+    const taskInput = el("textarea"); taskInput.name = "memoryTransferTask"; taskInput.rows = 3; taskInput.maxLength = 6000;
+    taskInput.placeholder = "예: 다음 대사에 기억과 다른 부분이 있는지 확인해 줘. 또는 관계와 약속을 정리해 줘.";
+    taskLabel.append(taskInput);
+    const contextButton = transferAction("외부 AI 전달 자료 만들기", "build-context", () => buildMemoryContext());
+    const contextPreview = el("details", "profile");
+    contextPreview.dataset.memoryTransferContextPreview = "true"; contextPreview.hidden = true;
+    contextPreview.append(el("summary", "", "AI에 전달할 JSON·프롬프트 확인"));
+    function transferOutput(name, label) {
+      const field = el("label", "field", label), input = el("textarea", "review-proposal");
+      input.name = name; input.readOnly = true; input.rows = 7; field.append(input);
+      contextPreview.append(field); return input;
+    }
+    const contextJson = transferOutput("memoryTransferJson", "외부 AI용 JSON · 복원용 백업과 다릅니다");
+    const contextPrompt = transferOutput("memoryTransferPrompt", "JSON 자료를 포함한 AI 요청문");
+    const copyContextJson = transferAction("AI용 JSON 복사", "copy-json", () => copyMemoryContext("json"));
+    const copyContextPrompt = transferAction("AI용 프롬프트 복사", "copy-context-prompt", () => copyMemoryContext("prompt"));
+    const downloadContext = transferAction("AI용 JSON 저장", "download-context", () => downloadMemoryContext());
+    const contextActions = el("div", "row"); contextActions.append(copyContextJson, copyContextPrompt, downloadContext);
+    contextPreview.append(contextActions,
+      el("p", "muted", "파일은 외부 AI에 직접 첨부하거나 프롬프트를 붙여 넣으세요. 자료 생성·복사·저장은 외부 API를 호출하지 않습니다. AI의 답은 자동으로 기억에 저장되지 않습니다."));
+    transferDetails.append(archiveSection, backupButton, importLabel,
+      el("p", "muted", "현재 방의 기억 백업 JSON만 불러옵니다 (최대 1 MiB). 내용을 먼저 확인한 뒤 새 항목만 추가합니다. 기존 항목은 고정 여부와 관계없이 덮어쓰지 않습니다. 문장의 의미상 모순까지 자동 판별하는 기능은 아닙니다."),
+      importPreview, pendingLabel, topicLabel, taskLabel, contextButton,
+      el("p", "muted", "AI 자료는 채택한 기억을 기본으로 사용합니다. 고정은 변경 보호이며 채택을 뜻하지 않습니다. 거절한 기억은 제외하고 주제는 참고 정보로 구분합니다. 대화 전문은 포함하지 않습니다."),
+      transferStatus, contextPreview);
+    reviewSection.append(transferDetails);
+    transferDetails.addEventListener("toggle", schedulePlacement);
+    contextPreview.addEventListener("toggle", schedulePlacement);
+    let transferEpoch = 0, transferRoomEpoch = 0, transferJob = null, pendingImport = null, preparedContext = null;
+    const MAX_MEMORY_FILE_BYTES = 1024 * 1024;
+    function transferReady() { return !destroyed && !!latestReview.roomKey && !latestReview.memoryLoading && !reviewBusy; }
+    function transferMessage(text) { transferStatus.textContent = String(text || ""); }
+    function transferError(error, fallback) {
+      transferMessage(typeof error?.message === "string" && error.message.length <= 500 ? error.message : fallback);
+    }
+    function updateTransferControls() {
+      const unavailable = !transferReady() || !!transferJob;
+      backupButton.disabled = unavailable || typeof callbacks.onMemoryBackupExport !== "function";
+      importFile.disabled = unavailable || typeof callbacks.onMemoryImportPreview !== "function";
+      importButton.disabled = unavailable || !pendingImport || typeof callbacks.onMemoryImportApply !== "function";
+      contextButton.disabled = unavailable || typeof callbacks.onMemoryContextBuild !== "function";
+      const stale = unavailable || !preparedContext || typeof callbacks.onMemoryContextValidate !== "function";
+      copyContextJson.disabled = copyContextPrompt.disabled = stale;
+      downloadContext.disabled = stale || typeof callbacks.onMemoryContextDownload !== "function";
+      transferDetails.setAttribute("aria-busy", String(!!transferJob));
+    }
+    function clearTransfer(message = "", onlyContext = false) {
+      transferEpoch++;
+      if (!onlyContext) {
+        pendingImport = null; importPreview.hidden = true; importSummary.textContent = "";
+        importItems.replaceChildren(); importFile.value = "";
+      }
+      preparedContext = null; contextPreview.hidden = true;
+      contextJson.value = ""; contextPrompt.value = "";
+      if (message) transferMessage(message);
+      updateTransferControls();
+    }
+    function newTransferJob() {
+      const job = { epoch: transferEpoch, roomEpoch: transferRoomEpoch, roomKey: latestReview.roomKey };
+      transferJob = job; updateTransferControls(); return job;
+    }
+    function currentTransferJob(job, allowMemoryUpdate = false) {
+      return !destroyed && transferJob === job && latestReview.roomKey === job.roomKey && job.roomEpoch === transferRoomEpoch
+        && (allowMemoryUpdate || job.epoch === transferEpoch);
+    }
+    function finishTransferJob(job) {
+      if (transferJob === job) transferJob = null;
+      if (!destroyed) { updateTransferControls(); schedulePlacement(); }
+    }
+    function summaryText(summary) {
+      const count = key => Number.isSafeInteger(summary?.[key]) && summary[key] >= 0 ? summary[key] : 0;
+      return `추가 ${count("added")}개 · 중복 건너뜀 ${count("duplicates")}개 · ID 충돌 건너뜀 ${count("conflicts")}개 (고정 ${count("pinnedConflicts")}개)`
+        + (summary?.restoredTopic ? " · 비어 있던 마지막 분석 주제 복원" : "");
+    }
+    function downloadMessage(result) {
+      const value = result?.download || result;
+      if (value?.state === "complete") return `파일 저장 완료${value.filename ? ` · ${value.filename}` : ""}`;
+      if (value?.state === "interrupted") throw new Error("파일 저장이 중단되었습니다. 저장 위치를 확인해 다시 시도하세요.");
+      if (value?.state !== "in_progress") throw new Error("파일 저장 상태를 확인하지 못했습니다.");
+      return `파일 저장 시작${value.filename ? ` · ${value.filename}` : ""} · 완료 여부는 Chrome 다운로드에서 확인하세요.`;
+    }
+    async function exportMemoryBackup() {
+      if (!transferReady() || transferJob || typeof callbacks.onMemoryBackupExport !== "function") return;
+      const job = newTransferJob(); transferMessage("현재 방의 저장 기억을 JSON 파일로 준비하고 있습니다.");
+      try {
+        const result = await callbacks.onMemoryBackupExport();
+        if (currentTransferJob(job)) transferMessage(downloadMessage(result));
+      } catch (error) { if (currentTransferJob(job)) transferError(error, "기억 백업을 저장하지 못했습니다."); }
+      finally { finishTransferJob(job); }
+    }
+    async function previewMemoryBackup() {
+      if (!transferReady() || transferJob || typeof callbacks.onMemoryImportPreview !== "function") return;
+      const file = importFile.files?.[0];
+      clearTransfer();
+      if (!file) { transferMessage("파일 선택을 취소했습니다. 저장된 기억은 바뀌지 않았습니다."); return; }
+      const job = newTransferJob(); transferMessage("기억 백업 파일을 검사하고 추가할 항목을 확인하고 있습니다.");
+      try {
+        if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > MAX_MEMORY_FILE_BYTES) {
+          throw new Error("기억 백업 파일은 비어 있지 않은 1 MiB 이하의 JSON이어야 합니다. 일부만 읽거나 저장하지 않았습니다.");
+        }
+        const text = await file.text();
+        if (!currentTransferJob(job)) return;
+        if (typeof text !== "string" || !text.trim() || text.length > MAX_MEMORY_FILE_BYTES) throw new Error("기억 백업 파일 내용을 확인해 주세요.");
+        let fileKind;
+        try { fileKind = JSON.parse(text.replace(/^\uFEFF/, "")).kind; } catch { /* The backup validator reports malformed JSON. */ }
+        if (fileKind === "zeta-chat-archive") {
+          throw new Error("대화 원문 JSON입니다. 위의 ‘대화 원문 JSON 선택’에서 불러와 프롬프트를 만드세요. 기억 백업 복원은 실행하지 않았습니다.");
+        }
+        const result = await callbacks.onMemoryImportPreview(text);
+        if (!currentTransferJob(job)) return;
+        if (!result?.summary || typeof result.expectedSnapshot !== "string" || !result.expectedSnapshot) {
+          throw new Error("불러오기 미리보기를 확인하지 못했습니다. 저장된 기억은 유지됩니다.");
+        }
+        pendingImport = { text, expectedSnapshot: result.expectedSnapshot };
+        importSummary.textContent = summaryText(result.summary);
+        importItems.replaceChildren(...(Array.isArray(result.summary.items) ? result.summary.items : []).map(item =>
+          el("p", "memory-text", `${short(item?.reason || item?.status, 120)} · ${String(item?.text || "")}`)));
+        importPreview.hidden = false;
+        transferMessage("불러올 내용을 확인했습니다. 아래 적용 버튼을 눌러야 저장합니다. 기존 고정 기억은 덮어쓰지 않습니다.");
+      } catch (error) { if (currentTransferJob(job)) transferError(error, "기억 백업 파일을 읽지 못했습니다. 저장된 기억은 유지됩니다."); }
+      finally { finishTransferJob(job); }
+    }
+    importFile.addEventListener("change", previewMemoryBackup);
+    importFile.addEventListener("cancel", () => {
+      if (!transferReady() || transferJob) return;
+      clearTransfer("파일 선택을 취소했습니다. 저장된 기억은 바뀌지 않았습니다.");
+    });
+    async function applyMemoryBackup() {
+      if (!transferReady() || transferJob || !pendingImport || typeof callbacks.onMemoryImportApply !== "function") return;
+      const payload = { ...pendingImport }, job = newTransferJob();
+      transferMessage("기존 기억을 보호하면서 새 항목만 추가하고 있습니다.");
+      try {
+        const result = await callbacks.onMemoryImportApply(payload);
+        // The successful write can refresh the panel before the callback resolves.
+        if (!currentTransferJob(job, true)) return;
+        if (!result?.summary || result?.room?.roomKey !== job.roomKey) throw new Error("불러오기 결과의 방을 확인하지 못했습니다.");
+        clearTransfer();
+        transferMessage(`기억 불러오기 완료 · ${summaryText(result.summary)}. 기존 항목은 유지했습니다.`);
+      } catch (error) {
+        if (currentTransferJob(job, true)) {
+          clearTransfer(); transferError(error, "기억을 불러오지 못했습니다. 파일을 다시 선택해 미리보기를 확인하세요.");
+        }
+      } finally { finishTransferJob(job); }
+    }
+    for (const [node, event] of [[pendingOption, "change"], [topicOption, "change"], [taskInput, "input"]]) {
+      node.addEventListener(event, () => clearTransfer("전달 옵션이나 요청 내용이 바뀌었습니다. AI 자료를 다시 만들어 주세요.", true));
+    }
+    async function buildMemoryContext() {
+      if (!transferReady() || transferJob || typeof callbacks.onMemoryContextBuild !== "function") return;
+      clearTransfer("", true); const job = newTransferJob();
+      transferMessage("저장된 기억으로 외부 AI 전달 자료를 만들고 있습니다.");
+      try {
+        const result = await callbacks.onMemoryContextBuild({ includePending: pendingOption.checked === true,
+          includeTopic: topicOption.checked === true, taskText: taskInput.value });
+        if (!currentTransferJob(job)) return;
+        if (!result || typeof result.json !== "string" || !result.json.trim() || typeof result.prompt !== "string"
+          || !result.prompt.trim() || typeof result.sourceSignature !== "string" || !result.sourceSignature) {
+          throw new Error("AI 전달 자료의 형식을 확인하지 못했습니다. 다시 만들어 주세요.");
+        }
+        preparedContext = { json: result.json, prompt: result.prompt, sourceSignature: result.sourceSignature };
+        contextJson.value = result.json; contextPrompt.value = result.prompt;
+        contextPreview.hidden = false; contextPreview.open = true;
+        transferMessage("AI 전달 자료를 만들었습니다. 내용을 확인한 뒤 복사하거나 JSON으로 저장하세요. 외부 전송은 하지 않았습니다.");
+      } catch (error) { if (currentTransferJob(job)) transferError(error, "AI 전달 자료를 만들지 못했습니다."); }
+      finally { finishTransferJob(job); }
+    }
+    async function validatePreparedContext(job, value) {
+      if (typeof callbacks.onMemoryContextValidate !== "function") return false;
+      const valid = await callbacks.onMemoryContextValidate({ sourceSignature: value.sourceSignature });
+      if (!currentTransferJob(job)) return false;
+      if (valid !== true) { clearTransfer("방의 기억이나 주제가 바뀌었습니다. AI 자료를 다시 만들어 주세요.", true); return false; }
+      return true;
+    }
+    async function copyMemoryContext(kind) {
+      if (!transferReady() || transferJob || !preparedContext) return;
+      const value = preparedContext, job = newTransferJob(), output = kind === "json" ? contextJson : contextPrompt;
+      try {
+        if (!await validatePreparedContext(job, value)) return;
+        try {
+          if (!global.navigator?.clipboard?.writeText) throw new Error("Clipboard unavailable");
+          await global.navigator.clipboard.writeText(value[kind]);
+          if (currentTransferJob(job)) transferMessage(`AI용 ${kind === "json" ? "JSON" : "프롬프트"}을 복사했습니다. 외부 AI에 직접 전달하세요.`);
+        } catch {
+          if (currentTransferJob(job)) {
+            output.focus(); output.select();
+            transferMessage("자동 복사가 차단되어 내용을 선택했습니다. Ctrl+C로 복사하세요.");
+          }
+        }
+      } catch { if (currentTransferJob(job)) clearTransfer("최신 기억을 확인하지 못했습니다. AI 자료를 다시 만들어 주세요.", true); }
+      finally { finishTransferJob(job); }
+    }
+    async function downloadMemoryContext() {
+      if (!transferReady() || transferJob || !preparedContext || typeof callbacks.onMemoryContextDownload !== "function") return;
+      const value = preparedContext, job = newTransferJob();
+      try {
+        if (!await validatePreparedContext(job, value)) return;
+        const result = await callbacks.onMemoryContextDownload({ json: value.json, sourceSignature: value.sourceSignature });
+        if (currentTransferJob(job)) transferMessage(downloadMessage(result));
+      } catch (error) { if (currentTransferJob(job)) transferError(error, "AI 전달 JSON을 저장하지 못했습니다."); }
+      finally { finishTransferJob(job); }
+    }
+    const historyDetails = el("details", "profile");
+    historyDetails.dataset.historySection = "true";
+    historyDetails.open = false;
+    historyDetails.append(el("summary", "", "대화 원문 · 구간별 기억 추출"));
+    const historyStatus = el("p", "notice"); historyStatus.dataset.historyStatus = "true";
+    historyStatus.setAttribute("role", "status");
+    const historyScope = el("p", "muted"); historyScope.dataset.historyScope = "true";
+    const historyCompleteness = el("p", "muted"); historyCompleteness.dataset.historyCompleteness = "true";
+    const historyExtractionHint = el("p", "muted"); historyExtractionHint.dataset.historyExtractionHint = "true";
+    const historyAction = (name, label, action) => {
+      const node = button(label, action); node.dataset.historyAction = name; return node;
+    };
+    const historyCollect = historyAction("collect", "이전 대화 불러오기", () => runHistory("collect"));
+    const historyCancel = historyAction("cancel", "수집·추출 중지", () => cancelHistory());
+    const historyExport = historyAction("export", "수집한 원문 JSON 저장", () => runHistory("export"));
+    const historyExtract = historyAction("extract", "구간별 기억 추출 (API)", () => runHistory("extract"));
+    const historyActions = el("div", "row"); historyActions.append(historyCollect, historyCancel, historyExport);
+    const historyConfirmLabel = el("label", "field");
+    const historyBeginning = el("input"); historyBeginning.type = "checkbox";
+    historyBeginning.name = "historyBeginningConfirmed"; historyBeginning.checked = false;
+    historyConfirmLabel.append(historyBeginning, el("span", "", "현재 화면이 이 방 대화의 시작인지 직접 확인했습니다."));
+    const historyConfirm = historyAction("confirm", "처음 도달 확인", () => runHistory("confirm"));
+    const historyConfirmArea = el("div"); historyConfirmArea.dataset.historyConfirmArea = "true";
+    historyConfirmArea.append(el("p", "muted", "제타 화면에서 더 이전 대화가 없는지 확인한 뒤 체크하세요. 잠시 새 메시지가 나타나지 않는 것만으로는 전체 수집을 확정하지 않습니다."),
+      historyConfirmLabel, historyConfirm);
+    historyDetails.append(el("p", "muted", "버튼을 누르면 이전 대화를 불러오며 화면이 위로 이동합니다. 메시지 ID로 중복을 제외하고 원문을 모읍니다. 수집과 JSON 저장에는 AI API를 사용하지 않습니다."),
+      historyActions, historyStatus, historyScope, historyCompleteness, historyConfirmArea,
+      historyExtractionHint, historyExtract,
+      el("p", "muted", "구간별 추출을 누르면 설정한 텍스트 AI에 원문을 순서대로 보내며 API 한도·요금이 적용될 수 있습니다. 처리 이력이 남은 같은 구간은 건너뛰고 새 기억을 검토 대기로 저장합니다. 기존 고정 기억은 자동으로 변경하지 않습니다."));
+    reviewSection.append(historyDetails);
+    historyDetails.addEventListener("toggle", schedulePlacement);
+    historyBeginning.addEventListener("change", updateHistoryControls);
+    let historyEpoch = 0, historyJob = null, historyCancelBusy = false;
+    const emptyHistory = roomKey => ({ roomKey, phase: "idle", messageCount: 0, duplicateCount: 0, chunkCount: 0,
+      complete: false, reason: "", completedChunks: 0, addedMemories: 0, skippedChunks: 0,
+      canCollect: true, canExport: false, canExtract: false, canConfirmBeginning: false, extractionReason: "", status: "" });
+    let historyView = emptyHistory("");
+    const historyCallbacks = { collect: "onHistoryCollect", export: "onHistoryExport", extract: "onHistoryExtract", confirm: "onHistoryConfirmBeginning" };
+    const historyCount = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+    function historyRunning() { return ["collecting", "extracting"].includes(historyView.phase); }
+    function historyAvailable() { return !destroyed && !!latestReview.roomKey && !latestReview.memoryLoading && !reviewBusy; }
+    function updateHistoryControls() {
+      const blocked = !historyAvailable() || !!historyJob || historyRunning() || historyCancelBusy;
+      historyCollect.disabled = blocked || !historyView.canCollect || typeof callbacks.onHistoryCollect !== "function";
+      historyExport.disabled = blocked || !historyView.canExport || typeof callbacks.onHistoryExport !== "function";
+      historyExtract.disabled = blocked || !historyView.complete || !historyView.canExtract || typeof callbacks.onHistoryExtract !== "function";
+      historyBeginning.disabled = blocked || !historyView.canConfirmBeginning;
+      historyConfirm.disabled = historyBeginning.disabled || !historyBeginning.checked || typeof callbacks.onHistoryConfirmBeginning !== "function";
+      historyCancel.disabled = destroyed || historyCancelBusy || !historyRunning() || typeof callbacks.onHistoryCancel !== "function";
+      historyDetails.setAttribute("aria-busy", String(!!historyJob || historyRunning() || historyCancelBusy));
+    }
+    function renderHistory() {
+      historyStatus.textContent = historyView.status || (historyView.roomKey
+        ? "필요할 때 이전 대화를 불러오세요. 수집만으로 기억 추출이나 외부 전송은 시작하지 않습니다."
+        : "제타 채팅방을 확인한 뒤 사용할 수 있습니다.");
+      historyScope.textContent = `수집 ${historyView.messageCount.toLocaleString()}개 · 중복 관측 제외 ${historyView.duplicateCount.toLocaleString()}회 · 분석 구간 ${historyView.chunkCount.toLocaleString()}개`
+        + (historyView.completedChunks || historyView.addedMemories || historyView.skippedChunks
+          ? ` · 처리 ${historyView.completedChunks}구간 (기처리 ${historyView.skippedChunks}) · 검토 대기 추가 ${historyView.addedMemories}개` : "");
+      historyCompleteness.textContent = `${historyView.complete ? "처음부터 현재까지 수집 확인" : "전체 수집 미확정"}${historyView.reason ? ` · ${historyView.reason}` : ""}`;
+      historyCompleteness.className = historyView.complete ? "muted" : "notice warning";
+      historyExport.textContent = historyView.complete ? "대화 원문 JSON 저장" : "수집한 부분 원문 JSON 저장";
+      historyExtract.textContent = `구간별 기억 추출 (API 최대 ${historyView.chunkCount}회)`;
+      historyExtractionHint.textContent = historyView.extractionReason || (historyView.complete
+        ? "추출 버튼을 눌러야 설정한 텍스트 AI로 원문을 전송합니다."
+        : "처음부터 현재까지 수집 여부를 확인한 뒤 구간별 기억 추출을 사용할 수 있습니다. 부분 원문은 JSON으로 저장할 수 있습니다.");
+      historyConfirmArea.hidden = !historyView.canConfirmBeginning;
+      if (!historyView.canConfirmBeginning) historyBeginning.checked = false;
+      updateHistoryControls(); schedulePlacement();
+    }
+    function resetHistory(roomKey) {
+      historyEpoch++; historyJob = null; historyCancelBusy = false;
+      historyView = emptyHistory(roomKey); historyBeginning.checked = false;
+    }
+    function updateHistory(value = {}) {
+      if (destroyed || typeof value.roomKey !== "string" || value.roomKey !== latestReview.roomKey) return false;
+      const next = { ...emptyHistory(value.roomKey), ...value };
+      next.phase = ["idle", "collecting", "ready", "extracting", "cancelled", "error"].includes(next.phase) ? next.phase : "error";
+      for (const key of ["messageCount", "duplicateCount", "chunkCount", "completedChunks", "addedMemories", "skippedChunks"]) next[key] = historyCount(next[key]);
+      for (const key of ["complete", "canCollect", "canExport", "canExtract", "canConfirmBeginning"]) next[key] = next[key] === true;
+      for (const key of ["status", "reason", "extractionReason"]) next[key] = typeof next[key] === "string" ? next[key] : "";
+      historyView = next; renderHistory(); return true;
+    }
+    function currentHistoryJob(job) {
+      return !destroyed && historyJob === job && job.epoch === historyEpoch && job.roomKey === latestReview.roomKey;
+    }
+    async function runHistory(kind) {
+      if (!historyAvailable() || historyJob || historyRunning() || historyCancelBusy || typeof callbacks[historyCallbacks[kind]] !== "function") return;
+      if (kind === "collect" && !historyView.canCollect) return;
+      if (kind === "export" && !historyView.canExport) return;
+      if (kind === "extract" && (!historyView.complete || !historyView.canExtract)) return;
+      if (kind === "confirm" && (!historyView.canConfirmBeginning || !historyBeginning.checked)) return;
+      const job = { epoch: historyEpoch, roomKey: latestReview.roomKey, kind }; historyJob = job;
+      if (kind === "collect") { historyBeginning.checked = false; historyView = { ...emptyHistory(job.roomKey), phase: "collecting" }; }
+      if (kind === "extract") historyView.phase = "extracting";
+      historyView.status = { collect: "이전 대화를 불러오고 있습니다. 수집 중에는 대화 전송·수정·방 이동을 피하세요.",
+        export: "수집한 원문 JSON 파일을 준비하고 있습니다.", extract: "수집한 원문에서 구간별 핵심 기억을 추출하고 있습니다.",
+        confirm: "대화 시작 여부와 수집한 범위를 다시 확인하고 있습니다." }[kind];
+      renderHistory();
+      try {
+        const result = await callbacks[historyCallbacks[kind]]();
+        if (!currentHistoryJob(job)) return;
+        if (job.cancelled) return;
+        if (kind === "export") historyView.status = downloadMessage(result);
+        else if (result && typeof result.roomKey === "string") {
+          if (!updateHistory(result)) throw new Error("다른 방의 대화 결과를 사용하지 않았습니다. 현재 방에서 다시 수집해 주세요.");
+        }
+      } catch (error) {
+        if (currentHistoryJob(job)) {
+          if (kind === "collect" || kind === "extract") historyView.phase = "error";
+          historyView.status = typeof error?.message === "string" && error.message.length <= 500
+            ? error.message : "대화 원문 작업을 완료하지 못했습니다. 현재 방과 설정을 확인해 주세요.";
+        }
+      } finally {
+        if (currentHistoryJob(job)) { historyJob = null; renderHistory(); }
+      }
+    }
+    async function cancelHistory() {
+      if (destroyed || historyCancelBusy || !historyRunning() || typeof callbacks.onHistoryCancel !== "function") return;
+      const epoch = historyEpoch, roomKey = latestReview.roomKey;
+      const job = historyJob;
+      if (job) job.cancelled = true;
+      historyCancelBusy = true; updateHistoryControls();
+      historyView.status = "중지를 요청했습니다. 진행 중인 작업을 정리하고 있습니다."; renderHistory();
+      try {
+        const result = await callbacks.onHistoryCancel();
+        if (destroyed || epoch !== historyEpoch || roomKey !== latestReview.roomKey) return;
+        if (result && typeof result.roomKey === "string") updateHistory(result);
+      } catch {
+        if (!destroyed && epoch === historyEpoch) {
+          if (job && historyJob === job) job.cancelled = false;
+          historyView.status = "중지 결과를 확인하지 못했습니다. 진행 상태를 다시 확인해 주세요.";
+        }
+      } finally {
+        if (!destroyed && epoch === historyEpoch) { historyCancelBusy = false; renderHistory(); }
+      }
+    }
+
     const reviewTarget = el("p", "message-meta", "수정 제안을 만들 AI 답변을 확인 중입니다.");
     const reviewFields = el("div", "review-fields");
     const memoryCount = el("p", "muted");
@@ -525,6 +1185,8 @@
       issueInput.disabled = blocked;
       for (const control of memoryList.querySelectorAll("button")) control.disabled = blocked || control.dataset.currentReview === "true";
       reviewSection.setAttribute("aria-busy", String(reviewBusy));
+      updateTransferControls();
+      updateHistoryControls();
     }
 
     function selectedSourceIsCurrent() {
@@ -597,7 +1259,7 @@
       const counts = MEMORY_REVIEW_STATUSES.map(value =>
         `${REVIEW_STATUS_LABELS[value]} ${latestReview.memories.filter(item => item.reviewStatus === value).length}개`).join(" · ");
       memoryCount.textContent = latestReview.memoryLoading ? "기억을 불러오는 중입니다."
-        : `저장된 기억 ${latestReview.memories.length}개 · 표시 ${visible.length}개 · 고정 ${latestReview.memories.filter(item => item.pinned).length}개\n${counts}`;
+        : `저장된 기억 ${latestReview.memories.length}개 · 표시 ${visible.length}개 · 고정 ${latestReview.memories.filter(item => item.pinned).length}개\n내용 ${[...latestReview.memories.map(item => item.text).join("\n\n")].length.toLocaleString()} / 12,000자 · 최대 100개\n${counts}`;
       const key = JSON.stringify([latestReview.roomKey, latestReview.memoryRevision, categoryFilter.input.value, reviewFilter.input.value]);
       if (key === memoryListKey) return;
       memoryListKey = key;
@@ -647,6 +1309,16 @@
       if (destroyed) return;
       const roomKey = String(value.roomKey || "");
       const changedRoom = roomKey !== latestReview.roomKey;
+      if (changedRoom) resetHistory(roomKey);
+      if (changedRoom) transferRoomEpoch++;
+      const changedMemories = changedRoom || (value.memoryRevision ?? 0) !== latestReview.memoryRevision
+        || JSON.stringify(Array.isArray(value.memories) ? value.memories : []) !== JSON.stringify(latestReview.memories)
+        || Boolean(value.memoryLoading) !== latestReview.memoryLoading;
+      if (changedMemories) clearTransfer(pendingImport || preparedContext || transferJob
+        ? "방이나 저장된 기억이 바뀌었습니다. 파일 미리보기와 AI 자료를 다시 준비해 주세요." : "");
+      if (changedRoom || (value.memoryRevision ?? 0) !== latestReview.memoryRevision) {
+        clearMemoryPrompt(memoryPrompt || memoryPromptBusy ? "방이나 저장된 기억이 바뀌었습니다. 프롬프트를 다시 만들어 주세요." : "");
+      }
       latestReview = { roomKey, memory: String(value.memory || ""),
         memories: Array.isArray(value.memories) ? value.memories : [],
         memoryRevision: Number.isSafeInteger(value.memoryRevision) ? value.memoryRevision : 0,
@@ -678,6 +1350,7 @@
         setReviewStatus(latestReview.status);
       }
       renderReviewProposal();
+      renderHistory();
       schedulePlacement();
     }
 
@@ -743,13 +1416,18 @@
     updateReview({});
 
     const eventDetails = el("details", "section");
+    eventDetails.dataset.panelSection = "events";
+    eventDetails.open = false;
     const eventSummary = el("summary", "", "이벤트 기록");
     const eventList = el("div", "events");
     eventDetails.append(eventSummary, eventList);
     body.append(eventDetails);
 
     const profileDetails = el("details", "section");
+    profileDetails.dataset.panelSection = "selectors";
+    profileDetails.open = false;
     profileDetails.append(el("summary", "", "선택자 설정"));
+    profileDetails.append(el("p", "muted", "메시지가 0개로 나오거나 본문·입력창을 잘못 읽을 때만 조정하세요. CSS 선택자는 화면 요소를 찾는 규칙입니다. 위 ‘연결 상세·요소 선택’에서 실제 요소를 집어 지정할 수도 있습니다. 편집 후 ‘설정 저장’을 눌러 적용하고, 문제가 생기면 ‘자동 탐지로 초기화’로 되돌리세요."));
     const profileHint = el("p", "muted", "제타에서는 활성 답변의 본문 블록들을 자동으로 합칩니다. 다른 선택자는 일치하는 모든 본문 블록을 읽습니다.");
     const profileForm = el("form", "profile");
     const profileInputs = {};
@@ -766,7 +1444,7 @@
         profileHint.textContent = "편집 중 · 저장 버튼을 눌러 적용하세요.";
       });
       profileInputs[name] = input;
-      field.append(input);
+      field.append(input, el("span", "muted", PROFILE_HELP[name]));
       profileForm.append(field);
     }
     const profileActions = el("div", "row");
@@ -786,7 +1464,8 @@
     profileDetails.append(profileHint, profileForm);
     body.append(profileDetails);
 
-    const exportSection = section("진단 보고서");
+    const exportSection = detailsSection("진단 보고서", "report");
+    exportSection.append(el("p", "muted", "연결·메시지 인식 문제가 있을 때 현재 관찰 결과와 이벤트를 JSON 파일로 저장합니다. 이 보고서는 기억 목록의 백업·복원 파일이 아니며, 내보내기가 기억을 추가하거나 대화를 분석하지는 않습니다."));
     const exportSettingsForm = el("form", "profile");
     const folderLabel = el("label", "field", "다운로드 폴더 안의 하위 폴더");
     const exportFolder = el("input");
@@ -798,6 +1477,7 @@
     exportFolder.spellcheck = false;
     exportFolder.maxLength = 180;
     folderLabel.append(exportFolder);
+    folderLabel.append(el("span", "muted", "예: ZetaWebProgram/reports. Chrome 다운로드 폴더 아래의 하위 폴더만 입력합니다. D:\\ 같은 절대 경로를 직접 지정하는 칸이 아닙니다."));
     const saveAsLabel = el("label", "check");
     const saveAs = el("input");
     saveAs.type = "checkbox";
@@ -827,7 +1507,7 @@
     includeText.type = "checkbox";
     includeText.checked = false;
     includeLabel.append(includeText, el("span", "", "보고서에 읽힌 메시지 본문 포함 (기본 꺼짐)"));
-    exportSection.append(includeLabel, el("p", "muted", "내보내기를 누르면 로컬 JSON 파일로 저장됩니다. 본문을 포함한 파일은 공유 전에 확인하세요."));
+    exportSection.append(includeLabel, el("p", "muted", "기본 보고서는 메시지 ID·길이·관찰 상태 중심입니다. 본문 포함을 켜면 현재 읽힌 대화 내용도 파일에 들어갑니다. 전체 과거 대화가 자동 수집되지는 않으며, 공유 전 개인적인 내용이 포함됐는지 확인하세요."));
     const exportButton = button("JSON 보고서 내보내기", async () => {
       if (exportBusy) return;
       if (exportSettingsDirty) {
@@ -844,7 +1524,11 @@
     exportStatus.style.whiteSpace = "pre-wrap";
     exportStatus.hidden = true;
     exportSection.append(exportButton, exportStatus);
-    body.append(el("div", "footer", "이 패널은 대화를 전송하거나 답변을 수정하지 않습니다. 이미지 API는 별도 설정 화면에서 직접 실행합니다."));
+    const footer = el("div", "footer", "이 패널은 제타 대화를 자동 전송하거나 답변을 직접 수정하지 않습니다. API 없이 만든 프롬프트는 확인 후 직접 복사해 사용하세요.");
+    // Keep the everyday workflow above diagnostic tools, without remounting any fields or losing drafts.
+    body.replaceChildren(notice, warning, pickNotice, context, imageSettingsSection, reviewSection,
+      messageSection, actionSection, eventDetails, profileDetails, exportSection, footer);
+    for (const node of [eventDetails, profileDetails]) node.addEventListener("toggle", schedulePlacement);
 
     function setExportStatus(message, busy = false) {
       if (destroyed) return;
@@ -928,8 +1612,13 @@
     }
 
     function renderMessages(messages = []) {
+      messages = Array.isArray(messages) ? messages : [];
       const fragment = document.createDocumentFragment();
-      for (const message of messages.slice(-8)) {
+      const visible = showAllMessages ? messages : messages.slice(-8);
+      messageSummary.textContent = `메시지 관찰 · ${visible.length}/${messages.length}개`;
+      messageRangeButton.textContent = showAllMessages ? "최근 8개만 보기" : `읽힌 메시지 전체 보기 (${messages.length}개)`;
+      messageRangeButton.hidden = messages.length <= 8;
+      for (const message of visible) {
         const row = el("div", "message");
         const role = ROLES[message.role] || "발화자 미확인";
         row.append(el("div", "message-title", `${role} · ${message.chars ?? 0}자 · v${message.version ?? "?"}`));
@@ -970,6 +1659,11 @@
       pauseButton.textContent = paused ? "관찰 다시 시작" : "관찰 일시정지";
       const frame = snapshot.frame || {};
       const room = snapshot.room || {};
+      const messageCount = snapshot.candidates?.messages ?? snapshot.messages?.length ?? 0;
+      const shortRoom = room.id ? String(room.id).slice(0, 8) : "미확인";
+      connectionSummary.textContent = paused ? `관찰 일시정지 · 방 ${shortRoom}`
+        : room.id && messageCount ? `대화 연결됨 · 방 ${shortRoom}`
+          : room.id ? `방 ${shortRoom} · 메시지 확인 중` : "채팅방 연결 확인 중 · 프로필 화면에서는 캐릭터 설정을 불러올 수 있습니다.";
       metaNodes.room.textContent = room.id ? `${short(room.id, 140)} · ${room.confidence === "unknown" ? "미확인" : "후보"}` : "찾지 못함";
       metaNodes.source.textContent = short(room.source, 180);
       metaNodes.frame.textContent = frame.isTop ? "최상위 문서" : "하위 프레임 (iframe)";
@@ -989,13 +1683,24 @@
 
     function setOpen(value) {
       open = Boolean(value);
-      launcher.hidden = open;
+      launcher.hidden = !launcherVisible;
       shell.hidden = !open;
-      launcher.setAttribute("aria-expanded", String(open));
+      // A delegated launcher controls a different frame; this panel's local
+      // visibility must not masquerade as the remote panel's expanded state.
+      if (typeof callbacks.onRequestOpen !== "function") launcher.setAttribute("aria-expanded", String(open));
       schedulePlacement();
     }
 
-    launcher.addEventListener("click", () => setOpen(true));
+    function setLauncherVisible(value) {
+      launcherVisible = Boolean(value);
+      launcher.hidden = !launcherVisible;
+      schedulePlacement();
+    }
+
+    launcher.addEventListener("click", () => {
+      if (typeof callbacks.onRequestOpen === "function") invoke("onRequestOpen").catch(() => {});
+      else setOpen(!open);
+    });
     collapse.addEventListener("click", () => setOpen(false));
     (document.body || document.documentElement).append(host);
     window.addEventListener("resize", schedulePlacement);
@@ -1005,21 +1710,25 @@
     document.addEventListener("keyup", schedulePlacement, true);
     window.visualViewport?.addEventListener("resize", schedulePlacement);
     window.visualViewport?.addEventListener("scroll", schedulePlacement);
-    setOpen(true);
+    setOpen(options.initialOpen !== false);
     update({});
     positionPanel();
 
     return {
       update,
       setOpen,
+      setLauncherVisible,
       isOpen: () => open,
       notify,
       setExportSettings,
       setExportStatus,
       updateReview,
+      updateExtraction,
+      updateHistory,
       clearCharacterPrompt,
       destroy() {
         destroyed = true;
+        clearArchivePrompt();
         cancelAnimationFrame(placementFrame);
         inputResize.disconnect();
         watchedInputs.clear();

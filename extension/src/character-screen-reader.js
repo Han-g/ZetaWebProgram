@@ -7,6 +7,7 @@
   "use strict";
 
   const MAX_SOURCE_CHARS = 40000;
+  const MAX_LINKED_LOREBOOKS = 5;
   const MAX_PROFILE_IMAGES = 40;
   const PROFILE_IMAGE_HOST = "image.zeta-ai.io";
   const PROFILE_IMAGE_PATH = /^\/(?:profile-image|plot-cover-image)\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+){1,3}\.(?:png|jpe?g|webp)$/i;
@@ -29,7 +30,7 @@
       const profile = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?plots\/([A-Za-z0-9_-]{1,128})\/profile\/?$/.exec(url.pathname);
       const lorebook = /^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?lorebooks\/([A-Za-z0-9_-]{1,128})\/?$/.exec(url.pathname);
       if (!profile && !lorebook) return null;
-      url.search = ""; url.hash = "";
+      url.search = ""; url.hash = ""; url.pathname = url.pathname.replace(/\/$/, "");
       return { kind: profile ? "profile" : "lorebook", id: (profile || lorebook)[1], sourceUrl: url.href, origin: url.origin };
     } catch { return null; }
   }
@@ -91,7 +92,7 @@
             }
           }
           if (!result.lorebookUrls.length) result.warnings.push("설정집 본문을 확인하지 못했습니다. 프로필의 카드 정보는 설정집 내용으로 사용하지 않습니다.");
-          if (result.lorebookUrls.length > 3) result.warnings.push("연결된 설정집이 3개를 초과했습니다. 내용을 임의로 제외하지 않고 읽기를 보류합니다.");
+          if (result.lorebookUrls.length > MAX_LINKED_LOREBOOKS) result.warnings.push(`연결된 설정집이 ${MAX_LINKED_LOREBOOKS}개를 초과했습니다. 내용을 임의로 제외하지 않고 읽기를 보류합니다.`);
         }
       }
     } else {

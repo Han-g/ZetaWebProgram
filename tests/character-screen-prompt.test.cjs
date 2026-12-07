@@ -17,14 +17,31 @@ function fixture(overrides = {}) {
     } });
   return { state, service };
 }
-test("screen prompt combines public profile and its one linked lorebook, preserving all characters", async () => {
+test("screen prompt keeps characters and the linked lorebook URL while preserving its body only in source fields", async () => {
   const { state, service } = fixture();
   const result = await service.read();
   assert.deepEqual(state.calls, [loreUrl]);
-  for (const value of Object.values(result.fields)) assert.ok(result.prompt.includes(value));
+  for (const key of ["concept", "character"]) assert.ok(result.prompt.includes(result.fields[key]));
+  assert.equal(result.prompt.includes(result.fields.worldbook), false);
+  assert.ok(result.prompt.includes(loreUrl));
+  assert.match(result.prompt, /본문은 포함되지 않았습니다/);
   assert.deepEqual(result.sources.map(item => item.url), [profileUrl, loreUrl]);
+  assert.equal(result.fields.worldbook, `[연결 설정집 1]\n출처: ${loreUrl}\n초능력은 없고 항해술이 발달했다.`);
   assert.deepEqual(result.warnings, []);
   assert.equal(service.isCurrent(result), true);
+});
+
+test("screen prompt replaces a large linked body with all five URLs but keeps manual unlinked text", () => {
+  const worldbook = "읽어온 설정집의 본문" + "원".repeat(13048);
+  const sources = Array.from({ length: 5 }, (_, index) => ({ url: loreUrl + (index + 1) }));
+  const result = PromptCore.buildScreenPrompt({ worldbook }, { sources });
+  assert.ok(result.length <= 6000);
+  assert.equal(result.includes(worldbook), false);
+  for (const source of sources) assert.ok(result.includes(source.url));
+  const manual = "직접 입력한 내용\r\n줄바꿈 유지";
+  assert.ok(PromptCore.buildScreenPrompt({ worldbook: manual }).includes(manual));
+  assert.throws(() => PromptCore.buildScreenPrompt({ worldbook }), /6,000/);
+  assert.throws(() => PromptCore.buildScreenPrompt({ worldbook }, { sources: [{ url: "https://example.com/lorebooks/a" }] }), /공개/);
 });
 test("missing visible categories are reported instead of filled from conversations", async () => {
   const { state, service } = fixture();
@@ -54,13 +71,18 @@ test("changed page or edited visible settings invalidates pending and completed 
   assert.equal(service.isCurrent({ ...result }), false);
 });
 test("too many links, mismatched lorebook and unsupported chat pages cannot be copied", async () => {
-  const a = fixture(); a.state.snapshot.lorebookUrls.push(loreUrl + "2", loreUrl + "3", loreUrl + "4");
-  await assert.rejects(a.service.read(), /3개를 초과/);
+  const a = fixture(); a.state.snapshot.lorebookUrls.push(...[2, 3, 4, 5, 6].map(index => loreUrl + index));
+  await assert.rejects(a.service.read(), /5개를 초과/);
   assert.equal(a.state.calls.length, 0);
   const b = fixture({ readLorebook: async () => ({ sourceUrl: loreUrl + "2", fields: { worldbook: "다른 설정" } }) });
   await assert.rejects(b.service.read(), /공개 본문/);
   const c = fixture(); c.state.snapshot.kind = "unsupported";
-  await assert.rejects(c.service.read(), /캐릭터 프로필/);
+  await assert.rejects(c.service.read(), error => {
+    assert.match(error.message, /공개 프로필/);
+    assert.match(error.message, /채팅방에서는/);
+    assert.equal(/펼친|새로고침/.test(error.message), false);
+    return true;
+  });
   assert.equal(c.state.calls.length, 0);
 });
 test("screen prompt accepts a longer complete section within 6000 chars but never truncates overflow", () => {
@@ -107,19 +129,42 @@ test("collect transfers one or many profile image candidates and invalidates cha
   const legacy = fixture(); assert.equal((await legacy.service.collect()).profileImage, undefined);
 });
 
-test("collect reads up to three lorebooks sequentially and keeps each source with its complete text", async () => {
+for (const count of [4, 5]) test(`collect reads ${count} lorebooks sequentially and keeps each source with its complete text`, async () => {
   let reading = false;
   const { state, service } = fixture({ readLorebook: async url => {
     assert.equal(reading, false); reading = true;
     await new Promise(resolve => setImmediate(resolve)); reading = false;
     return { sourceUrl: url, fields: { worldbook: `본문: ${url}` }, warnings: [] };
   } });
-  state.snapshot.lorebookUrls.push(loreUrl + "2", loreUrl + "3");
+  state.snapshot.lorebookUrls = Array.from({ length: count }, (_, index) => loreUrl + (index + 1));
+  const expectedLinks = [...state.snapshot.lorebookUrls];
+  state.snapshot.lorebookUrls.push(expectedLinks[0]); // Duplicate cards do not consume another slot.
   const result = await service.collect();
-  assert.deepEqual(state.calls, state.snapshot.lorebookUrls);
-  assert.equal(result.sources.length, 4);
+  assert.deepEqual(state.calls, expectedLinks);
+  assert.deepEqual(result.sources.map(source => source.url), [profileUrl, ...expectedLinks]);
   for (const url of state.calls) assert.ok(result.fields.worldbook.includes(`출처: ${url}\n본문: ${url}`));
-  assert.ok(result.fields.worldbook.includes("[연결 설정집 3]"));
+  assert.ok(result.fields.worldbook.includes(`[연결 설정집 ${count}]`));
+});
+
+test("direct lorebook import includes its own source beside the complete text", async () => {
+  const { state, service } = fixture();
+  state.identity = loreUrl;
+  state.snapshot = { kind: "lorebook", sourceUrl: loreUrl, fields: { concept: "", character: "", worldbook: "밤에는 등불을 켠다." }, lorebookUrls: [], warnings: [] };
+  const result = await service.collect();
+  assert.equal(result.fields.worldbook, `[설정집]\n출처: ${loreUrl}\n밤에는 등불을 켠다.`);
+  assert.equal(state.calls.length, 0);
+  state.snapshot.fields.worldbook = "가".repeat(40000);
+  await assert.rejects(service.collect(), /합계 40,000자/);
+});
+
+test("a failed fifth lorebook never transfers only the first four books", async () => {
+  const { state, service } = fixture({ readLorebook: async url => {
+    if (url.endsWith("5")) throw new Error("다섯 번째 설정집 읽기 실패");
+    return { sourceUrl: url, fields: { worldbook: "설정집 본문" } };
+  } });
+  state.snapshot.lorebookUrls = Array.from({ length: 5 }, (_, index) => loreUrl + (index + 1));
+  await assert.rejects(service.collect(), /다섯 번째 설정집/);
+  assert.equal(state.calls.length, 5);
 });
 
 test("a failed second lorebook or combined source overflow never returns partial settings", async () => {

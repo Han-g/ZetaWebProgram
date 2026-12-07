@@ -62,6 +62,19 @@ a { color: #c7d2fe; text-underline-offset: 3px; }
 #recommendation-rationale, #recommendation-warnings { white-space: pre-wrap; }
 #recommendation-warnings { color: #fde4b4; }
 #recommendation-status.error { color: #fecdd3; }
+.design-settings { margin-top: 24px; padding: 22px; border: 1px solid #514773; border-radius: 12px; background: #191d32; }
+.design-settings h3 { margin: 0 0 10px; font-size: 17px; }
+.design-settings h4 { margin: 22px 0 8px; font-size: 14px; color: #ddd6fe; }
+.design-guide { padding-left: 22px; color: #d1d9e8; font-size: 14px; }
+.design-guide li + li { margin-top: 6px; }
+#design-count { max-width: 360px; }
+.design-candidates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; margin-top: 20px; }
+.design-candidate { min-width: 0; padding: 17px; border: 1px solid #4b5971; border-radius: 10px; background: #111b2b; overflow-wrap: anywhere; }
+.design-candidate h4 { margin-top: 0; }
+.design-candidate.selected, .design-candidate:has(button[aria-pressed="true"]) { border-color: #c4b5fd; background: #25263e; }
+.design-summary, #design-unknowns, #design-source-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
+.design-selected-preview { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; padding: 16px; border: 1px solid #4b5971; border-radius: 8px; background: #0c1422; }
+#design-status.error { color: #fecdd3; }
 .context-sources { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; }
 #character-import-warnings { white-space: pre-wrap; color: #fde4b4; }
 #character-import-status.error { color: #fecdd3; }

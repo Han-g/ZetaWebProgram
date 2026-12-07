@@ -7,6 +7,7 @@
   "use strict";
 
   const MAX_PROMPT_CHARS = 6000;
+  const MAX_SOURCE_CHARS = 40000;
   const TARGET_LIMIT = 1200;
   const CHARACTER_TEMPLATES = Object.freeze({
     target: "이름: \n나이·성별: \n종족·소속: \n역할·직업: \n성격·말투: \n대화 상대와의 관계: \n능력·특기: \n목표·배경: ",
@@ -38,14 +39,26 @@
     "설정끼리 충돌하거나 확정되지 않은 항목은 어느 쪽도 사실로 단정하지 말고 해당 부분의 구체적인 묘사를 피하세요. 빈 항목을 새로운 캐릭터 설정으로 채우지 마세요.",
     "이미지에 요청하지 않은 글자나 로고를 넣지 마세요."
   ].join("\n");
+  const LINKED_LOREBOOK_RULE = "설정집·세계관에는 참고할 설정집 링크만 첨부되어 있으며 본문은 포함되지 않았습니다. 링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고, 제공된 나머지 설정과 실제 첨부 이미지만 참고하세요.";
 
-  function compose(value, limits) {
+  function validateSourceLength(fields) {
+    if (["concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > MAX_SOURCE_CHARS) {
+      throw new RangeError("참고 자료는 합계 40,000자 이내여야 합니다. 원문을 자동으로 자르지 않습니다.");
+    }
+  }
+  function numberedLorebooks(sources) {
+    return sources.map((source, index) => `설정집 ${index + 1}: ${source.url}`).join("\n");
+  }
+
+  function compose(value, limits, sources = []) {
     if (!value || typeof value !== "object" || Array.isArray(value)
       || Object.keys(value).some(field => !Object.prototype.hasOwnProperty.call(FIELD_LIMITS, field))) {
       throw new TypeError("프롬프트 입력 형식이 올바르지 않습니다. 화면에 표시된 설정 항목만 입력해 주세요.");
     }
+    const lorebooks = getLorebookSources(sources);
     const fields = {};
-    for (const [field, limit] of Object.entries(limits)) {
+    for (const [field, fieldLimit] of Object.entries(limits)) {
+      const limit = field === "worldbook" && lorebooks.length ? MAX_SOURCE_CHARS : fieldLimit;
       const text = value[field] === undefined ? "" : value[field];
       if (typeof text !== "string") throw new TypeError(`${LABELS[field]}은 글자로 입력해 주세요.`);
       const normalized = text.trim();
@@ -54,13 +67,17 @@
       }
       fields[field] = normalized;
     }
+    validateSourceLength(fields);
+    if (lorebooks.length) fields.worldbook = numberedLorebooks(lorebooks);
     if (!fields.concept && !fields.worldbook && !fields.character) {
       throw new Error("기본 컨셉, 설정집·세계관, 대화 상대 캐릭터 설정 중 하나 이상을 입력해 주세요.");
     }
     const sections = Object.keys(FIELD_LIMITS)
       .filter(field => fields[field])
       .map(field => `[${LABELS[field]}]\n${fields[field]}`);
-    const prompt = `${RULES}\n\n${sections.join("\n\n")}`;
+    if (sources.length) sections.push(`[참고 설정 링크]\n${sources.map(source => `${source.label}: ${source.url}`).join("\n")}`);
+    const rules = lorebooks.length ? `${RULES}\n${LINKED_LOREBOOK_RULE}` : RULES;
+    const prompt = `${rules}\n\n${sections.join("\n\n")}`;
     if (prompt.length > MAX_PROMPT_CHARS) {
       throw new RangeError("완성된 프롬프트는 6,000자 이내여야 합니다. 설정 내용을 줄여 주세요. 내용을 자동으로 잘라내지 않습니다.");
     }
@@ -68,9 +85,12 @@
   }
 
   function buildPrompt(value) { return compose(value, FIELD_LIMITS); }
-  // Screen sections vary in length; preserve them fully within the same total API budget.
-  function buildScreenPrompt(value) {
-    return compose(value, Object.fromEntries(Object.keys(FIELD_LIMITS).map(key => [key, MAX_PROMPT_CHARS])));
+  // Keep collected text local; linked lorebooks use URLs in the final prompt budget.
+  function buildScreenPrompt(value, options = {}) {
+    if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(key => key !== "sources")) {
+      throw new TypeError("참고 링크의 입력 형식이 올바르지 않습니다.");
+    }
+    return compose(value, Object.fromEntries(Object.keys(FIELD_LIMITS).map(key => [key, MAX_PROMPT_CHARS])), normalizeSources(options.sources));
   }
 
   const CHARACTER_FIELD_LIMITS = Object.freeze({
@@ -84,7 +104,7 @@
   });
   const RECOMMENDATION_LIMIT = 600;
   const RECOMMENDATION_LABELS = Object.freeze({ appearance: "외형", personality: "성격", ability: "능력" });
-  const MAX_SOURCE_LINKS = 4;
+  const MAX_SOURCE_LINKS = 6; // One public profile and up to five linked lorebooks.
   const SOURCE_PATH = /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:(plots)\/[a-z0-9_-]{1,128}\/profile|(lorebooks)\/[a-z0-9_-]{1,128})\/?$/i;
 
   function normalizeSources(value = []) {
@@ -105,9 +125,12 @@
       if (seen.has(url.href)) continue;
       seen.add(url.href);
       sources.push({ label: match[1] ? "캐릭터 설정" : "설정집", url: url.href });
-      if (sources.length > MAX_SOURCE_LINKS) throw new RangeError("참고 설정 링크는 중복을 제외하고 최대 4개까지 포함할 수 있습니다.");
+      if (sources.length > MAX_SOURCE_LINKS) throw new RangeError(`참고 설정 링크는 중복을 제외하고 최대 ${MAX_SOURCE_LINKS}개까지 포함할 수 있습니다.`);
     }
     return sources;
+  }
+  function getLorebookSources(value = []) {
+    return normalizeSources(value).filter(source => /\/lorebooks\//.test(new URL(source.url).pathname));
   }
 
   function normalizePromptOptions(value) {
@@ -139,18 +162,22 @@
       || Object.keys(value).some(key => !Object.prototype.hasOwnProperty.call(CHARACTER_FIELD_LIMITS, key))) {
       throw new TypeError("프롬프트 입력 형식이 올바르지 않습니다. 화면에 표시된 설정 항목만 입력해 주세요.");
     }
+    const { recommendation, sources } = normalizePromptOptions(options);
+    const lorebooks = getLorebookSources(sources);
     const input = {};
-    for (const [key, limit] of Object.entries(CHARACTER_FIELD_LIMITS)) {
+    for (const [key, fieldLimit] of Object.entries(CHARACTER_FIELD_LIMITS)) {
+      const limit = key === "worldbook" && lorebooks.length ? MAX_SOURCE_CHARS : fieldLimit;
       const text = value[key] === undefined ? "" : value[key];
       if (typeof text !== "string") throw new TypeError(`${CHARACTER_LABELS[key]}은 글자로 입력해 주세요.`);
       if (text.trim().length > limit) throw new RangeError(`${CHARACTER_LABELS[key]}은 ${limit.toLocaleString("ko-KR")}자 이내로 입력해 주세요. 내용을 자동으로 잘라내지 않습니다.`);
       input[key] = cleanCharacterField(key, text);
     }
+    validateSourceLength(input);
+    if (lorebooks.length) input.worldbook = numberedLorebooks(lorebooks);
     if (!input.concept && !input.worldbook && !input.character) {
       throw new Error("기본 컨셉, 설정집·세계관, 대화 상대·기존 등장인물 설정 중 하나 이상을 불러오거나 입력해 주세요.");
     }
     if (!input.target) throw new Error("만들 캐릭터의 역할·성격·관계를 입력해 주세요. 누구를 만들지 정해야 프롬프트를 생성할 수 있습니다.");
-    const { recommendation, sources } = normalizePromptOptions(options);
     const rules = [
       "아래 [만들 캐릭터]에 지정한 인물을 주인공으로 하는 이미지 1장을 만들어 주세요.",
       "[참고 자료]의 대화 상대·기존 등장인물은 세계관과 관계를 이해하기 위한 배경 정보입니다. 이들을 이미지의 주인공으로 대신 만들거나, 여러 인물의 외형을 하나로 섞지 마세요.",
@@ -165,6 +192,7 @@
     if (sources.length) rules.push(
       "[참고 설정 링크]는 설정과 그림을 확인할 수 있는 출처입니다. 링크 첨부는 이미지 파일 첨부나 자동 열람을 뜻하지 않습니다. 링크를 열 수 없으면 이미지를 확인했다고 가정하지 말고, 제공된 텍스트와 실제 첨부 이미지가 있는 경우 그 이미지를 참고하세요."
     );
+    if (lorebooks.length) rules.push(LINKED_LOREBOOK_RULE);
     const sections = Object.keys(CHARACTER_FIELD_LIMITS).filter(key => input[key])
       .map(key => `[${CHARACTER_LABELS[key]}]\n${input[key]}`);
     for (const [key, label] of Object.entries(RECOMMENDATION_LABELS)) {
@@ -178,7 +206,7 @@
     return prompt;
   }
 
-  return Object.freeze({ MAX_PROMPT_CHARS, FIELD_LIMITS, TARGET_LIMIT, CHARACTER_FIELD_LIMITS, CHARACTER_TEMPLATES, cleanCharacterField,
-    RECOMMENDATION_LIMIT, MAX_SOURCE_LINKS, normalizeSources,
+  return Object.freeze({ MAX_PROMPT_CHARS, MAX_SOURCE_CHARS, FIELD_LIMITS, TARGET_LIMIT, CHARACTER_FIELD_LIMITS, CHARACTER_TEMPLATES, cleanCharacterField,
+    RECOMMENDATION_LIMIT, MAX_SOURCE_LINKS, normalizeSources, getLorebookSources,
     buildPrompt, buildScreenPrompt, buildCharacterPrompt });
 });

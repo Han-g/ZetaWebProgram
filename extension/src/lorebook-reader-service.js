@@ -7,7 +7,9 @@
   "use strict";
   const MAX_SOURCE_CHARS = 40000;
   const messages = Object.freeze({
-    SOURCE: "현재 제타 프로필 화면에서 설정집 읽기를 다시 눌러 주세요.",
+    SENDER: "설정집 읽기 요청의 실행 위치를 확인하지 못해 중단했습니다.",
+    SOURCE: "현재 화면은 캐릭터 공개 프로필이 아닙니다. 설정을 가져올 캐릭터의 공개 프로필을 열어 주세요. 채팅방과 대화 프로필 편집 화면에서는 설정집을 읽을 수 없습니다.",
+    CONNECTION: "제타 화면과 확장의 연결을 확인하지 못했습니다. 제타 탭만 새로고침한 뒤 설정 정보 불러오기를 눌러 주세요.",
     LINK: "현재 프로필과 같은 제타 사이트의 설정집 링크만 읽을 수 있습니다.",
     BUSY: "이 탭에서 설정집을 읽고 있습니다. 완료된 뒤 다시 눌러 주세요.",
     UNAVAILABLE: "설정집 탭을 열거나 읽지 못했습니다. 확장을 새로고침한 뒤 다시 시도해 주세요.",
@@ -35,13 +37,13 @@
   }
   function profileUrl(value) {
     const url = zetaUrl(value);
-    if (!url || !/^\/(?:ko\/)?plots\/[a-zA-Z0-9_-]{1,128}\/profile\/?$/.test(url.pathname)) return null;
+    if (!url || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?plots\/[a-zA-Z0-9_-]{1,128}\/profile\/?$/.test(url.pathname)) return null;
     return `${url.origin}${url.pathname.replace(/\/$/, "")}`;
   }
   function lorebookUrl(value) {
     const url = zetaUrl(value);
-    if (!url || url.search || url.hash || !/^\/(?:ko\/)?lorebooks\/[a-zA-Z0-9_-]{1,128}$/.test(url.pathname)) return null;
-    return url.href;
+    if (!url || url.search || url.hash || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?lorebooks\/[a-zA-Z0-9_-]{1,128}\/?$/.test(url.pathname)) return null;
+    return `${url.origin}${url.pathname.replace(/\/$/, "")}`;
   }
   function createService({ chromeApi = globalThis.chrome, timeoutMs = 10000, pollMs = 250 } = {}) {
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || !Number.isFinite(pollMs) || pollMs <= 0) {
@@ -51,11 +53,17 @@
     async function read(value) {
       const sender = value?.sender;
       const sourceId = sender?.tab?.id;
-      const sourceUrl = profileUrl(sender?.url);
+      const senderSite = zetaUrl(sender?.url);
       if (!chromeApi?.runtime?.id || sender?.id !== chromeApi.runtime.id
-        || !Number.isSafeInteger(sourceId) || sourceId < 0 || (sender.frameId !== undefined && sender.frameId !== 0) || !sourceUrl) fail("SOURCE");
+        || !Number.isSafeInteger(sourceId) || sourceId < 0 || (sender.frameId !== undefined && sender.frameId !== 0)
+        || !senderSite || (sender.documentId !== undefined
+          && (typeof sender.documentId !== "string" || !sender.documentId || sender.documentId.length > 128))) fail("SENDER");
+      // A SPA can change its route without replacing the sender document. Validate its
+      // origin here, then ask that document for the current route before classifying it.
+      const sourceOptions = { frameId: 0, ...(sender.documentId ? { documentId: sender.documentId } : {}) };
+      let sourceUrl = null;
       const target = lorebookUrl(value?.url);
-      if (!target || new URL(target).origin !== new URL(sourceUrl).origin) fail("LINK");
+      if (!target || new URL(target).origin !== senderSite.origin) fail("LINK");
       const tabs = chromeApi.tabs;
       if (!tabs || !["create", "get", "sendMessage", "remove"].every(name => typeof tabs[name] === "function")) fail("UNAVAILABLE");
       if (activeSources.has(sourceId)) fail("BUSY");
@@ -86,7 +94,8 @@
       }
       async function contextUrl(id) {
         try {
-          const response = await within(tabs.sendMessage(id, { type: "ZETA_CHARACTER_SCREEN_CONTEXT" }, { frameId: 0 }));
+          const response = await within(tabs.sendMessage(id, { type: "ZETA_CHARACTER_SCREEN_CONTEXT" },
+            id === sourceId ? sourceOptions : { frameId: 0 }));
           return response?.ok === true && typeof response.sourceUrl === "string" ? response.sourceUrl : null;
         } catch (error) {
           if (error instanceof LorebookReadError) throw error;
@@ -98,10 +107,10 @@
         try { tab = await within(tabs.get(sourceId)); }
         catch (error) { if (error instanceof LorebookReadError) throw error; fail("CHANGED"); }
         if (!tab || (tab.pendingUrl && profileUrl(tab.pendingUrl) !== sourceUrl)) fail("CHANGED");
-        // content_scripts.matches alone need not expose tabs.Tab.url. Ask our isolated
-        // top-frame content script for its own URL instead of widening tab permissions.
-        const actual = tab.url || await contextUrl(sourceId);
-        if (profileUrl(actual) !== sourceUrl) fail("CHANGED");
+        if (tab.url && profileUrl(tab.url) !== sourceUrl) fail("CHANGED");
+        // Always recheck the source document, even if tabs.Tab.url is available, so a
+        // replacement document at the same URL cannot finish an older document's read.
+        if (profileUrl(await contextUrl(sourceId)) !== sourceUrl) fail("CHANGED");
       }
       async function targetReady() {
         let tab;
@@ -118,6 +127,11 @@
         return true;
       }
       try {
+        const actual = await contextUrl(sourceId);
+        if (!actual) fail("CONNECTION");
+        sourceUrl = profileUrl(actual);
+        if (!sourceUrl) fail("SOURCE");
+        if (new URL(sourceUrl).origin !== senderSite.origin) fail("CHANGED");
         await assertSource();
         // A late tabs.create response is still ours to close even after the public read timed out.
         const creation = Promise.resolve(tabs.create({ url: target, active: false })).then(async tab => {

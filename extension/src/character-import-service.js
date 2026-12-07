@@ -9,6 +9,7 @@
   const TTL_MS = 10 * 60 * 1000;
   const MAX_ENTRIES = 5;
   const MAX_SOURCE_CHARS = 40000;
+  const MAX_SOURCE_LINKS = 6; // One profile and up to five linked lorebooks.
   const MAX_IMAGE_URL_CHARS = 2048;
   const MAX_PROFILE_IMAGES = 40;
   const PROFILE_IMAGE_HOST = "image.zeta-ai.io";
@@ -16,8 +17,9 @@
   const TYPES = Object.freeze(["ZETA_CHARACTER_IMPORT_ACTIVE", "ZETA_CHARACTER_CONTEXT_OPEN", "ZETA_CHARACTER_CONTEXT_TAKE"]);
   const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const messages = Object.freeze({
-    SENDER: "현재 제타 프로필이나 확장의 전용 화면에서 다시 실행해 주세요.",
-    SOURCE: "제타의 캐릭터 프로필을 열고 새로고침한 뒤 설정 정보 불러오기를 눌러 주세요.",
+    SENDER: "설정을 가져오는 요청의 출처를 확인하지 못했습니다. 제타 공개 프로필의 진단 패널이나 확장 팝업에서 실행해 주세요.",
+    SOURCE: "현재 탭은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 정보 불러오기’를 누르세요.",
+    CONNECTION: "현재 탭의 확장 연결에 응답이 없습니다. 확장을 설치·업데이트한 직후라면 제타 탭을 한 번 새로고침해 연결해 주세요. 이후 제타 안에서 화면을 이동할 때는 새로고침할 필요가 없습니다.",
     CHANGED: "읽는 동안 원래 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.",
     DATA: "읽은 설정 정보의 형식이나 출처를 확인하지 못했습니다. 원래 프로필에서 다시 불러와 주세요.",
     LIMIT: "읽은 설정이 40,000자를 초과했습니다. 내용을 잘라내지 않았습니다.",
@@ -38,14 +40,18 @@
   const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const exact = (value, keys) => plain(value) && Object.keys(value).length === keys.length
     && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
-  function sourceIdentity(value) {
+  function zetaUrl(value) {
     try {
       const url = new URL(value);
       if (url.protocol !== "https:" || url.username || url.password || url.port
-        || !(url.hostname === "zeta-ai.io" || url.hostname.endsWith(".zeta-ai.io"))
-        || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:plots\/[A-Za-z0-9_-]{1,128}\/profile|lorebooks\/[A-Za-z0-9_-]{1,128})\/?$/.test(url.pathname)) return null;
-      return { identity: url.href, origin: url.origin, sourceUrl: `${url.origin}${url.pathname.replace(/\/$/, "")}` };
+        || !(url.hostname === "zeta-ai.io" || url.hostname.endsWith(".zeta-ai.io"))) return null;
+      return url;
     } catch { return null; }
+  }
+  function sourceIdentity(value) {
+    const url = zetaUrl(value);
+    if (!url || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:plots\/[A-Za-z0-9_-]{1,128}\/profile|lorebooks\/[A-Za-z0-9_-]{1,128})\/?$/.test(url.pathname)) return null;
+    return { identity: url.href, origin: url.origin, sourceUrl: `${url.origin}${url.pathname.replace(/\/$/, "")}` };
   }
   function ownPage(sender, extensionId, page) {
     if (!extensionId || sender?.id !== extensionId || (sender.frameId !== undefined && sender.frameId !== 0)) return null;
@@ -67,7 +73,7 @@
     }
     if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > MAX_SOURCE_CHARS) fail("LIMIT");
     if (!Object.values(fields).some(text => text.trim())) fail("DATA");
-    if (!Array.isArray(value.sources) || !value.sources.length || value.sources.length > 4) fail("DATA");
+    if (!Array.isArray(value.sources) || !value.sources.length || value.sources.length > MAX_SOURCE_LINKS) fail("DATA");
     let origin;
     const sources = value.sources.map((source, index) => {
       if (!exact(source, ["label", "url"]) || typeof source.label !== "string" || !source.label.trim() || source.label.length > 100) fail("DATA");
@@ -106,7 +112,7 @@
     return { fields, sources, warnings: [...value.warnings], ...(hasImage ? { profileImage } : {}), ...(hasImages ? { profileImages } : {}) };
   }
   function createService({ chromeApi = globalThis.chrome, now = Date.now,
-    randomUUID = () => globalThis.crypto.randomUUID(), collectTimeoutMs = 60000 } = {}) {
+    randomUUID = () => globalThis.crypto.randomUUID(), collectTimeoutMs = 60000, contextTimeoutMs = 3000 } = {}) {
     const extensionId = chromeApi?.runtime?.id;
     let tail = Promise.resolve();
     const busySources = new Set();
@@ -166,11 +172,18 @@
       }
       return { opened: true };
     }
-    async function pageContext(tabId) {
-      let reply;
-      try { reply = await chromeApi.tabs.sendMessage(tabId, { type: "ZETA_CHARACTER_SCREEN_CONTEXT" }, { frameId: 0 }); }
-      catch { fail("SOURCE"); }
-      const identity = reply?.ok === true ? sourceIdentity(reply.sourceUrl) : null;
+    async function pageContext(tabId, documentId) {
+      let reply, timer;
+      try {
+        reply = await Promise.race([
+          chromeApi.tabs.sendMessage(tabId, { type: "ZETA_CHARACTER_SCREEN_CONTEXT" },
+            { frameId: 0, ...(documentId ? { documentId } : {}) }),
+          new Promise((_, reject) => { timer = setTimeout(() => reject(new CharacterImportError("CONNECTION")), contextTimeoutMs); })
+        ]);
+      } catch { fail("CONNECTION"); }
+      finally { clearTimeout(timer); }
+      if (reply?.ok !== true || typeof reply.sourceUrl !== "string") fail("CONNECTION");
+      const identity = sourceIdentity(reply.sourceUrl);
       if (!identity) fail("SOURCE");
       return identity;
     }
@@ -207,13 +220,18 @@
         });
       }
       if (message?.type === "ZETA_CHARACTER_CONTEXT_OPEN") {
-        const identity = sourceIdentity(sender?.url), tabId = sender?.tab?.id;
-        if (sender?.id !== extensionId || !identity || !Number.isSafeInteger(tabId) || tabId < 0
+        const senderSite = zetaUrl(sender?.url), tabId = sender?.tab?.id;
+        if (!extensionId || sender?.id !== extensionId || !senderSite || !Number.isSafeInteger(tabId) || tabId < 0
           || (sender.frameId !== undefined && sender.frameId !== 0)) fail("SENDER");
-        const context = normalizeContext(message.context, identity.sourceUrl);
+        const documentId = typeof sender.documentId === "string" && sender.documentId ? sender.documentId : undefined;
         return withSource(tabId, async () => {
-          const current = await pageContext(tabId);
-          if (current.identity !== identity.identity) fail("CHANGED");
+          // sender.url can describe the document's original route after an SPA navigation.
+          // Validate the sender's site, then ask that top-frame document for its current URL.
+          const before = await pageContext(tabId, documentId);
+          if (before.origin !== senderSite.origin) fail("CHANGED");
+          const context = normalizeContext(message.context, before.sourceUrl);
+          const after = await pageContext(tabId, documentId);
+          if (after.identity !== before.identity) fail("CHANGED");
           return openContext(context);
         });
       }

@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8");
 const settle = async () => { for (let n = 0; n < 4; n++) await new Promise(resolve => setImmediate(resolve)); };
-function setup({ send = async () => ({ ok: true, opened: true }) } = {}) {
+function setup({ send = async () => ({ ok: true, opened: true }), panelReply = { ok: true } } = {}) {
   const elements = Object.fromEntries(["import-character", "image-settings", "open", "status"].map(id => [id, {
     disabled: false, textContent: "", listeners: {}, addEventListener(type, callback) { this.listeners[type] = callback; }
   }]));
@@ -16,7 +16,9 @@ function setup({ send = async () => ({ ok: true, opened: true }) } = {}) {
     chrome: {
       runtime: { async sendMessage(message) { state.messages.push(structuredClone(message)); return send(message); },
         async openOptionsPage() { state.options++; } },
-      tabs: { async query() { return [{ id: 12 }]; }, async sendMessage(tabId, message) { state.tabs.push({ tabId, message }); } }
+      tabs: { async query() { return [{ id: 12 }]; }, async sendMessage(tabId, message, options) {
+        state.tabs.push({ tabId, message, options }); return panelReply;
+      } }
     },
     navigator: { clipboard: { writeText() { throw new Error("Import must not copy"); } } },
     fetch() { throw new Error("Popup must not call image APIs"); }
@@ -30,6 +32,16 @@ test("popup delegates import to the worker with no raw source or clipboard paylo
   assert.equal(ui.state.options, 0);
   assert.match(ui.elements.status.textContent, /만들 캐릭터/);
   assert.equal(ui.elements["import-character"].disabled, false);
+});
+
+test("popup opens only the outer frame and does not claim success on a failed chat relay", async () => {
+  const ui = setup(); ui.click("open"); await settle();
+  assert.equal(ui.state.tabs.length, 1);
+  assert.equal(ui.state.tabs[0].options.frameId, 0);
+  assert.match(ui.elements.status.textContent, /패널을 열었습니다/);
+  const failed = setup({ panelReply: { ok: false, error: "채팅 연결 실패" } });
+  failed.click("open"); await settle();
+  assert.equal(failed.elements.status.textContent, "채팅 연결 실패");
 });
 test("popup serializes import and prevents other navigation while it is pending", async () => {
   let finish;
@@ -56,4 +68,14 @@ test("opening an empty generation screen remains independent from importing a pr
   assert.equal(ui.state.options, 1);
   assert.equal(ui.state.messages.length, 0);
   assert.match(ui.elements.status.textContent, /프롬프트·이미지 생성 화면/);
+});
+
+test("popup transport and unknown failures do not mislabel the profile or request a page refresh", async () => {
+  const unknown = setup({ send: async () => ({ ok: true }) });
+  unknown.click("import-character"); await settle();
+  assert.match(unknown.elements.status.textContent, /진단 패널/);
+  const disconnected = setup({ send: async () => { throw new Error("private transport error"); } });
+  disconnected.click("import-character"); await settle();
+  assert.match(disconnected.elements.status.textContent, /팝업을 닫았다가/);
+  for (const ui of [unknown, disconnected]) assert.equal(/펼친|새로고침|private/.test(ui.elements.status.textContent), false);
 });

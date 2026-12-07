@@ -8,6 +8,16 @@ const token = (text, kind = "text", href) => ({ text, kind, ...(href ? { href } 
 const heading = text => token(text, "heading");
 const control = text => token(text, "control");
 const link = (text, href) => token(text, "link", href);
+
+test("profile and discovered lorebook URLs are canonical across SPA routes and trailing slashes", () => {
+  const profile = "https://zeta-ai.io/en/plots/example/profile";
+  const lorebook = "https://zeta-ai.io/en/lorebooks/example";
+  const result = Reader.parseVisibleSections([heading("소개"), token("도시"), heading("캐릭터"), token("기록관"),
+    heading("설정집"), link("세계관", lorebook + "/"), heading("댓글")], profile + "/?fromRoom=true");
+  assert.equal(result.sourceUrl, profile);
+  assert.deepEqual(result.lorebookUrls, [lorebook]);
+  assert.equal(Reader.pageIdentity(lorebook + "/").sourceUrl, lorebook);
+});
 function profileTokens() {
   return [heading("소라"), control("설정집"), control("댓글 30"), token("제작자"),
     heading("소개"), token("별빛 항구의 기록관"), token("기계는 존재하지 않는다."),
@@ -52,7 +62,19 @@ test("only same-origin lorebook links in the settings section are returned", () 
   data.push(link("추천영역 설정집", "/ko/lorebooks/not-related"));
   const result = Reader.parseVisibleSections(data, profileUrl);
   assert.deepEqual(result.lorebookUrls, [bookUrl, "https://zeta-ai.io/ko/lorebooks/book-2"]);
-  assert.ok(!result.warnings.some(value => /3개를 초과/.test(value)));
+  assert.ok(!result.warnings.some(value => /5개를 초과/.test(value)));
+});
+
+test("profile accepts five unique lorebooks and reports six without discarding any link", () => {
+  const data = profileTokens();
+  data.splice(14, 0, ...[2, 3, 4, 5].map(index => link(`설정집 ${index}`, `/ko/lorebooks/book-${index}`)), link("중복 카드", bookUrl));
+  const result = Reader.parseVisibleSections(data, profileUrl);
+  assert.equal(result.lorebookUrls.length, 5);
+  assert.deepEqual(result.warnings, []);
+  data.splice(14, 0, link("설정집 6", "/ko/lorebooks/book-6"));
+  const overflow = Reader.parseVisibleSections(data, profileUrl);
+  assert.equal(overflow.lorebookUrls.length, 6);
+  assert.ok(overflow.warnings.some(value => /5개를 초과/.test(value)));
 });
 
 test("lorebook reads entries between tabs and publication metadata without recommended plots", () => {

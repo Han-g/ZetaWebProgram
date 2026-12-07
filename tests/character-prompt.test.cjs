@@ -145,8 +145,55 @@ test("unsafe or unsupported source URLs are rejected without echoing their value
   for (const sources of [null, {}, "secret", [null], [{ url: 1 }], [{ label: {}, url: "https://zeta-ai.io/ko/lorebooks/a" }]]) {
     assert.throws(() => Core.normalizeSources(sources), /공개/);
   }
-  assert.equal(Core.normalizeSources(Array.from({ length: 4 }, (_, i) => ({ url: `https://zeta-ai.io/ko/lorebooks/book${i}` }))).length, 4);
-  assert.throws(() => Core.normalizeSources(Array.from({ length: 5 }, (_, i) => ({ url: `https://zeta-ai.io/ko/lorebooks/book${i}` }))), /최대 4개/);
+  assert.equal(Core.normalizeSources(Array.from({ length: 6 }, (_, i) => ({ url: `https://zeta-ai.io/ko/lorebooks/book${i}` }))).length, 6);
+  assert.throws(() => Core.normalizeSources(Array.from({ length: 7 }, (_, i) => ({ url: `https://zeta-ai.io/ko/lorebooks/book${i}` }))), /최대 6개/);
+});
+
+test("a profile and five lorebook links replace only the worldbook body in the final character prompt", () => {
+  const sources = [{ url: "https://zeta-ai.io/ko/plots/example/profile" },
+    ...Array.from({ length: 5 }, (_, i) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${i + 1}` }))];
+  const worldbook = sources.slice(1).map((source, index) =>
+    `[연결 설정집 ${index + 1}]\n출처: ${source.url}\n설정 규칙 ${index + 1}`).join("\n\n");
+  const result = Core.buildCharacterPrompt({ worldbook, target: "성인 기록관" }, { sources });
+  assert.ok(result.includes(`[참고 자료 · 설정집·세계관]\n설정집 1: ${sources[1].url}`));
+  assert.equal(result.includes("설정 규칙 1"), false);
+  assert.equal(result.includes(worldbook), false);
+  assert.match(result, /본문은 포함되지 않았습니다/);
+  assert.match(result, /링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고/);
+  const references = result.slice(result.indexOf("[참고 설정 링크]\n"));
+  for (const source of sources) assert.ok(references.includes(source.url));
+  assert.ok(result.length <= Core.MAX_PROMPT_CHARS);
+});
+
+test("large linked worldbooks remain unmodified locally while complete canonical URLs fit within 6000 characters", () => {
+  const sources = [{ url: "https://zeta-ai.io/ko/plots/example/profile" },
+    ...Array.from({ length: 5 }, (_, index) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}?tracking=1#preview` }))];
+  for (const length of [13048, 40000]) {
+    const worldbook = "개행\r\n🦊 세계관\n" + "원".repeat(length - "개행\r\n🦊 세계관\n".length);
+    const input = { worldbook, target: "성인 기록관", appearance: "검은 머리", scene: "도서관", constraints: "안경 유지" };
+    const before = structuredClone(input);
+    const result = Core.buildCharacterPrompt(input, { sources, recommendation: { personality: "차분함" } });
+    assert.equal(input.worldbook.length, length);
+    assert.deepEqual(input, before);
+    assert.ok(result.length <= 6000);
+    assert.equal(result.includes(worldbook), false);
+    for (let index = 1; index <= 5; index++) assert.ok(result.includes(`설정집 ${index}: https://zeta-ai.io/ko/lorebooks/book-${index}`));
+    for (const text of [input.target, input.appearance, input.scene, input.constraints, "차분함"]) assert.ok(result.includes(text));
+    assert.equal(result.includes("tracking=1"), false);
+  }
+  assert.throws(() => Core.buildCharacterPrompt({ worldbook: "원".repeat(40000), concept: "기", target: "인물" }, { sources }), /합계 40,000자/);
+  assert.throws(() => Core.buildCharacterPrompt({ worldbook: "원".repeat(40001), target: "인물" }, { sources }), /40,000자 이내/);
+  assert.throws(() => Core.buildCharacterPrompt({ worldbook: "원", concept: "기".repeat(6001), target: "인물" }, { sources }), /6,000자 이내/);
+});
+
+test("manual worldbook text with no lorebook source is included verbatim and cannot bypass the final limit", () => {
+  const worldbook = "직접 입력한 법칙\r\n  들여쓰기와 🦊 기호\n마법은 없다.";
+  for (const sources of [[], [{ url: "https://zeta-ai.io/ko/plots/example/profile" }]]) {
+    const result = Core.buildCharacterPrompt({ worldbook, target: "기록관" }, { sources });
+    assert.ok(result.includes(`[참고 자료 · 설정집·세계관]\n${worldbook}`));
+    assert.equal(result.includes("본문은 포함되지 않았습니다"), false);
+    assert.throws(() => Core.buildCharacterPrompt({ worldbook: "원".repeat(6001), target: "인물" }, { sources }), /6,000자/);
+  }
 });
 
 test("recommendation fields are optional but malformed or oversized content cannot silently enter the prompt", () => {

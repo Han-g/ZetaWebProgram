@@ -14,7 +14,7 @@ function fixture(options = {}) {
     async sendMessage(id, value, settings) {
       state.messages.push({ id, value, settings });
       if (value.type === "ZETA_CHARACTER_SCREEN_CONTEXT") {
-        return options.context ? options.context(id, state) : { ok: true, sourceUrl: id === 4 ? state.source.url : state.target.url };
+        return options.context ? options.context(id, state, settings) : { ok: true, sourceUrl: id === 4 ? state.source.url : state.target.url };
       }
       state.reads++;
       if (options.message) return options.message(state);
@@ -33,21 +33,90 @@ test("linked lorebook opens inactive and reads the top frame twice before closin
   const { service, state, request } = fixture();
   const result = await service.read(request);
   assert.deepEqual(state.created, [{ url: lorebook, active: false }]);
-  assert.equal(state.messages.length, 2);
-  for (const call of state.messages) assert.deepEqual(call, { id: 12,
+  const reads = state.messages.filter(call => call.value.type === "ZETA_CHARACTER_SCREEN_READ");
+  assert.equal(reads.length, 2);
+  for (const call of reads) assert.deepEqual(call, { id: 12,
     value: { type: "ZETA_CHARACTER_SCREEN_READ", kind: "lorebook" }, settings: { frameId: 0 } });
   assert.deepEqual(result, { fields: { worldbook: "달빛 도시\n금속 장치 금지" }, sourceUrl: lorebook, warnings: [] });
   assert.deepEqual(state.removed, [12]);
 });
 test("foreign senders, chat frames and unrelated links never create a tab", async () => {
   for (const mutate of [r => r.sender.id = "foreign", r => r.sender.frameId = 2,
-    r => r.sender.url = "https://frame.pingpong.ai/rooms/1", r => r.sender.url = "https://zeta-ai.io/ko/rooms/1",
+    r => r.sender.url = "https://frame.pingpong.ai/rooms/1", r => r.sender.url = "https://zeta-ai.io.evil.example/ko/plots/one/profile",
+    r => r.sender.url = "http://zeta-ai.io/ko/plots/one/profile", r => r.sender.url = "https://user@zeta-ai.io/ko/plots/one/profile",
+    r => r.sender.url = "https://zeta-ai.io:8443/ko/plots/one/profile", r => r.sender.documentId = "",
     r => r.url = "https://evil.example/ko/lorebooks/book-1", r => r.url = "https://sub.zeta-ai.io/ko/lorebooks/book-1",
     r => r.url += "?token=secret", r => r.url += "#secret", r => r.url = "https://zeta-ai.io/ko/plots/other/profile"] ) {
     const f = fixture(); mutate(f.request);
     await assert.rejects(f.service.read(f.request));
     assert.equal(f.state.created.length, 0);
     assert.equal(f.state.removed.length, 0);
+  }
+});
+
+test("SPA navigation from a room uses the current profile instead of the sender's original route", async () => {
+  const f = fixture();
+  f.request.sender.url = "https://zeta-ai.io/ko/rooms/previous-room";
+  const result = await f.service.read(f.request);
+  assert.equal(result.fields.worldbook, "달빛 도시\n금속 장치 금지");
+  assert.deepEqual(f.state.messages[0], { id: 4, value: { type: "ZETA_CHARACTER_SCREEN_CONTEXT" }, settings: { frameId: 0 } });
+  assert.deepEqual(f.state.removed, [12]);
+});
+
+test("a current room or editor route is rejected even when the sender previously opened a profile", async () => {
+  for (const url of ["https://zeta-ai.io/ko/rooms/current", "https://zeta-ai.io/ko/plots/story-1/edit"]) {
+    const f = fixture();
+    f.state.source.url = url;
+    await assert.rejects(f.service.read(f.request), { code: "SOURCE" });
+    assert.equal(f.state.created.length, 0);
+    assert.equal(f.state.removed.length, 0);
+  }
+});
+
+test("a current profile on a different origin is rejected before any lorebook is opened", async () => {
+  const f = fixture();
+  f.state.source.url = "https://other.zeta-ai.io/ko/plots/story-1/profile";
+  await assert.rejects(f.service.read(f.request), { code: "CHANGED" });
+  assert.equal(f.state.created.length, 0);
+});
+
+test("source context requests bind to sender.documentId when Chrome provides one", async () => {
+  const f = fixture();
+  f.request.sender.documentId = "7ced7790-f6df-4b99-bc5d-643ef942ff14";
+  f.request.sender.url = "https://zeta-ai.io/ko/rooms/previous-room";
+  await f.service.read(f.request);
+  const sourceCalls = f.state.messages.filter(call => call.id === 4);
+  assert.ok(sourceCalls.length > 1);
+  assert.ok(sourceCalls.every(call => call.settings.documentId === f.request.sender.documentId && call.settings.frameId === 0));
+  assert.ok(f.state.messages.filter(call => call.id === 12).every(call => !Object.hasOwn(call.settings, "documentId")));
+});
+
+test("a replaced source document at the same URL aborts without retrying an unbound frame", async () => {
+  let sourceChecks = 0;
+  const f = fixture({ context(id, state, settings) {
+    if (id === 4) {
+      assert.equal(settings.documentId, "7ced7790-f6df-4b99-bc5d-643ef942ff14");
+      if (++sourceChecks >= 3) throw new Error("document no longer exists");
+    }
+    return { ok: true, sourceUrl: id === 4 ? state.source.url : state.target.url };
+  } });
+  f.request.sender.documentId = "7ced7790-f6df-4b99-bc5d-643ef942ff14";
+  await assert.rejects(f.service.read(f.request), { code: "CHANGED" });
+  assert.deepEqual(f.state.removed, [12]);
+  assert.equal(f.state.reads, 0);
+});
+
+test("supported locale variants and trailing slashes use canonical profile and lorebook URLs", async () => {
+  for (const locale of ["", "en/", "pt-BR/"]) {
+    const target = `https://zeta-ai.io/${locale}lorebooks/book-1`;
+    const f = fixture({ message() { return { ...reply(), sourceUrl: target + "/" }; } });
+    f.request.url = target + "/";
+    f.request.sender.url = `https://zeta-ai.io/${locale}rooms/previous-room`;
+    f.state.source.url = `https://zeta-ai.io/${locale}plots/story-1/profile/`;
+    f.state.target.url = target + "/";
+    const result = await f.service.read(f.request);
+    assert.equal(result.sourceUrl, target);
+    assert.deepEqual(f.state.created, [{ url: target, active: false }]);
   }
 });
 test("a loading receiver and changing content require a fresh pair of matching snapshots", async () => {
@@ -82,8 +151,21 @@ test("content-script context verifies tabs without URL metadata or extra host pe
 });
 test("a missing source context aborts before creating a new tab", async () => {
   const f = fixture({ get(id) { return { id }; }, context() { throw new Error("source was reloaded"); } });
-  await assert.rejects(f.service.read(f.request), { code: "CHANGED" });
+  await assert.rejects(f.service.read(f.request), { code: "CONNECTION" });
   assert.equal(f.state.created.length, 0);
+});
+
+test("a hanging initial source context times out without opening a tab and releases the busy source", async () => {
+  let hang = true;
+  const f = fixture({ timeoutMs: 25, context(id, state) {
+    if (hang) return new Promise(() => {});
+    return { ok: true, sourceUrl: id === 4 ? state.source.url : state.target.url };
+  } });
+  await assert.rejects(f.service.read(f.request), { code: "TIMEOUT" });
+  assert.equal(f.state.created.length, 0);
+  hang = false;
+  await f.service.read(f.request);
+  assert.deepEqual(f.state.removed, [12]);
 });
 test("a loading target context is retried, while a changed context URL is rejected", async () => {
   let targetPings = 0;

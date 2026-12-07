@@ -1,0 +1,142 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const Service = require("../extension/src/character-profile-service.js");
+const extensionId = "abcdefghijklmnopabcdefghijklmnop";
+const sender = { id: extensionId, url: `chrome-extension://${extensionId}/options.html#character-context=example`, frameId: 0, tab: { id: 10, windowId: 1 } };
+const draft = () => ({ name: "연우", description: "차분한 기록관\n외형: 은빛 머리" });
+const editor = () => ({ documentToken: "document-token-1", revisionToken: "revision-token-1", name: "기존 이름", descriptionChars: 123, nameMaxLength: 20, descriptionMaxLength: 1000 });
+function fixture(overrides = {}) {
+  const state = { now: 1000, queries: [], sends: [], gets: [], tabs: [{ id: 10, windowId: 1 }, { id: 20, windowId: 1 }, { id: 30, windowId: 1 }], serial: 0 };
+  const chromeApi = { runtime: { id: extensionId }, tabs: {
+    async query(query) { state.queries.push(structuredClone(query)); if (overrides.query) return overrides.query(state); return structuredClone(state.tabs); },
+    async get(tabId) { state.gets.push(tabId); return overrides.get ? overrides.get(tabId, state) : state.tabs.find(tab => tab.id === tabId); },
+    async sendMessage(tabId, message, options) {
+      state.sends.push({ tabId, message: structuredClone(message), options });
+      if (overrides.sendMessage) return overrides.sendMessage(tabId, message, state);
+      if (message.type === "ZETA_PROFILE_EDITOR_PROBE") {
+        if (tabId !== 20) throw new Error("no receiving end");
+        return { ok: true, editor: editor() };
+      }
+      return { ok: true, applied: true, saved: false };
+    }
+  } };
+  Object.defineProperty(chromeApi, "storage", { get() { throw new Error("Profile transfer must not touch storage or keys"); } });
+  const service = Service.createService({ chromeApi, now: () => state.now, randomUUID: () => `preview-token-${++state.serial}`,
+    probeTimeoutMs: overrides.probeTimeoutMs ?? 100, fillTimeoutMs: overrides.fillTimeoutMs ?? 100 });
+  const inspect = () => service.handle({ type: "ZETA_PROFILE_EDITOR_INSPECT" }, sender);
+  const apply = (token, value = draft(), who = sender) => service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token, draft: value }, who);
+  return { state, chromeApi, service, inspect, apply };
+}
+
+test("inspect discovers one editor without sending drafts and apply routes only to its captured document", async () => {
+  const { state, inspect, apply } = fixture();
+  const { target } = await inspect();
+  assert.deepEqual(state.queries, [{ currentWindow: true }]);
+  assert.deepEqual(state.sends.map(item => item.tabId), [20, 30]);
+  assert.ok(state.sends.every(item => Object.keys(item.message).join() === "type" && item.options === undefined));
+  assert.deepEqual(target, { token: "preview-token-1", tabId: 20, label: "열린 대화 프로필 · 기존 이름", name: "기존 이름", descriptionChars: 123, nameMaxLength: 20, descriptionMaxLength: 1000 });
+  const input = draft(), pending = apply(target.token, input);
+  input.description = "changed after submit";
+  assert.deepEqual(await pending, { applied: true, saved: false });
+  assert.deepEqual(state.sends.at(-1), { tabId: 20, options: undefined, message: { type: "ZETA_PROFILE_EDITOR_FILL",
+    documentToken: "document-token-1", revisionToken: "revision-token-1", draft: draft() } });
+  assert.deepEqual(state.gets, [20]);
+  await assert.rejects(apply(target.token), { code: "EXPIRED" });
+});
+
+test("only the top-level extension options tab may inspect or apply", async () => {
+  const { service, state } = fixture();
+  for (const invalid of [{ ...sender, id: "foreign" }, { ...sender, frameId: 1 },
+    { ...sender, url: "https://zeta-ai.io/ko/rooms/test" }, { ...sender, url: sender.url.replace("options.html", "popup.html") },
+    { ...sender, url: `chrome-extension://${extensionId}/options.html?key=secret` }, { ...sender, tab: { id: 10 } },
+    { ...sender, tab: { id: -1, windowId: 1 } }]) {
+    await assert.rejects(service.handle({ type: "ZETA_PROFILE_EDITOR_INSPECT" }, invalid), { code: "SENDER" });
+  }
+  await assert.rejects(service.handle({ type: "ZETA_PROFILE_EDITOR_FILL" }, sender), { code: "SENDER" });
+  assert.equal(state.queries.length, 0);
+  assert.equal(state.sends.length, 0);
+});
+
+test("no editor, multiple editors and uncertain metadata never choose an arbitrary target", async () => {
+  for (const [reply, code] of [
+    [() => { throw new Error("no receiver"); }, "TARGET"],
+    [() => ({ ok: true, editor: editor() }), "MULTIPLE"],
+    [() => ({ ok: true, editor: { ...editor(), descriptionMaxLength: 1001 } }), "DISCOVERY"],
+    [() => ({ ok: true, editor: { ...editor(), revisionToken: "" } }), "DISCOVERY"],
+    [() => ({ ok: true, editor: { ...editor(), privateText: "must-not-expose" } }), "DISCOVERY"],
+    [() => ({ ok: false, code: "MULTIPLE" }), "MULTIPLE"]
+  ]) {
+    const f = fixture({ sendMessage: reply });
+    await assert.rejects(f.inspect(), { code });
+    assert.ok(f.state.sends.every(item => item.message.type === "ZETA_PROFILE_EDITOR_PROBE"));
+  }
+});
+
+test("query failure, changed window and a hung probe block discovery with bounded safe errors", async () => {
+  const failed = fixture({ query: () => { throw new Error("private-page-secret"); } });
+  try { await failed.inspect(); assert.fail("expected rejection"); }
+  catch (error) { assert.equal(Service.safeError(error).code, "DISCOVERY"); assert.ok(!Service.safeError(error).message.includes("secret")); }
+  const moved = fixture({ query: () => [{ id: 20, windowId: 2 }] });
+  await assert.rejects(moved.inspect(), { code: "WINDOW" });
+  assert.equal(moved.state.sends.length, 0);
+  const hanging = fixture({ probeTimeoutMs: 5, sendMessage: () => new Promise(() => {}) });
+  await assert.rejects(hanging.inspect(), { code: "DISCOVERY" });
+});
+
+test("preview tokens bind to their options tab and window, expire and are replaced by a new inspect", async () => {
+  const f = fixture(), first = (await f.inspect()).target;
+  await assert.rejects(f.apply(first.token, draft(), { ...sender, tab: { id: 11, windowId: 1 } }), { code: "EXPIRED" });
+  await assert.rejects(f.apply(first.token, draft(), { ...sender, tab: { id: 10, windowId: 2 } }), { code: "EXPIRED" });
+  const second = (await f.inspect()).target;
+  await assert.rejects(f.apply(first.token), { code: "EXPIRED" });
+  f.state.now += Service.TTL_MS;
+  await assert.rejects(f.apply(second.token), { code: "EXPIRED" });
+  assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL").length, 0);
+});
+
+test("invalid or over-limit drafts consume the preview but never reach a field write", async () => {
+  for (const value of [{ name: "", description: "" }, { name: "가".repeat(21), description: "설명" },
+    { name: "이름", description: "가".repeat(1001) }, { ...draft(), apiKey: "must-not-send" }, { name: 1, description: "설명" }]) {
+    const f = fixture(), { target } = await f.inspect();
+    await assert.rejects(f.apply(target.token, value));
+    assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL").length, 0);
+    await assert.rejects(f.apply(target.token), { code: "EXPIRED" });
+  }
+});
+
+test("blank individual fields remain blank for the editor to preserve existing values", async () => {
+  for (const value of [{ name: "", description: "새 설명" }, { name: "새 이름", description: "" }]) {
+    const f = fixture(), { target } = await f.inspect();
+    await f.apply(target.token, value);
+    assert.deepEqual(f.state.sends.at(-1).message.draft, value);
+  }
+});
+
+test("editor changes, closed or moved tabs and ambiguous fill replies cannot report a successful save", async () => {
+  for (const response of [{ ok: false, code: "CHANGED", error: "private detail" }, { ok: true, applied: true, saved: true },
+    { ok: true, applied: false, saved: false }, undefined]) {
+    const f = fixture({ sendMessage: (tabId, message) => message.type === "ZETA_PROFILE_EDITOR_PROBE"
+      ? (tabId === 20 ? { ok: true, editor: editor() } : undefined) : response });
+    const { target } = await f.inspect();
+    await assert.rejects(f.apply(target.token), error => ["CHANGED", "APPLY"].includes(error.code) && !Service.safeError(error).message.includes("private"));
+  }
+  for (const tab of [undefined, { id: 20, windowId: 2 }]) {
+    const f = fixture({ get: () => tab }), { target } = await f.inspect();
+    await assert.rejects(f.apply(target.token), { code: "WINDOW" });
+    assert.ok(f.state.sends.every(item => item.message.type === "ZETA_PROFILE_EDITOR_PROBE"));
+  }
+});
+
+test("duplicate actions are blocked and a delayed or missing fill acknowledgement is never retried", async () => {
+  let release;
+  const f = fixture({ fillTimeoutMs: 10, sendMessage: (tabId, message) => message.type === "ZETA_PROFILE_EDITOR_PROBE"
+    ? (tabId === 20 ? { ok: true, editor: editor() } : undefined) : new Promise(resolve => { release = resolve; }) });
+  const { target } = await f.inspect(), pending = f.apply(target.token);
+  await assert.rejects(f.apply(target.token), { code: "BUSY" });
+  await assert.rejects(f.inspect(), { code: "BUSY" });
+  await assert.rejects(pending, { code: "APPLY" });
+  release({ ok: true, applied: true, saved: false });
+  await assert.rejects(f.apply(target.token), { code: "EXPIRED" });
+  assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL").length, 1);
+});

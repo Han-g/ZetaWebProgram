@@ -41,13 +41,27 @@ function fixture(overrides = {}) {
   };
   const create = () => Core.createService({ chromeApi: chrome, now: () => state.time,
     randomUUID: () => `00000000-0000-4000-8000-${String(++serial).padStart(12, "0")}`,
-    collectTimeoutMs: overrides.collectTimeoutMs ?? 1000 });
+    collectTimeoutMs: overrides.collectTimeoutMs ?? 1000, contextTimeoutMs: overrides.contextTimeoutMs ?? 1000 });
   const service = create();
   const token = index => new URL(state.created[index ?? state.created.length - 1].url).hash.split("=")[1];
   return { state, chrome, service, create, token,
     open: value => service.handle({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context: value ?? context() }, siteSender),
     take: value => service.handle({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token: value ?? token() }, optionsSender(value ?? token())) };
 }
+test("profile and all five lorebooks survive the one-time handoff; a seventh source is rejected", async () => {
+  const { state, open, take } = fixture();
+  const input = context();
+  input.sources = [{ label: "캐릭터 프로필", url: profile }, ...Array.from({ length: 5 }, (_, index) => ({ label: `연결된 설정집 ${index + 1}`, url: `${lorebook}-${index + 1}` }))];
+  input.fields.worldbook = input.sources.slice(1).map((source, index) => `[연결 설정집 ${index + 1}]\n출처: ${source.url}\n규칙 ${index + 1}`).join("\n\n");
+  await open(input);
+  const result = await take();
+  assert.deepEqual(result.context.sources, input.sources);
+  assert.equal(result.context.fields.worldbook, input.fields.worldbook);
+  input.sources.push({ label: "초과 설정집", url: lorebook + "-6" });
+  await assert.rejects(open(input), error => error.code === "DATA");
+  assert.equal(state.created.length, 1);
+});
+
 test("public source settings move to a fresh options tab without putting source text in the URL or touching keys", async () => {
   const { state, open, take } = fixture();
   const input = context();
@@ -78,7 +92,9 @@ test("popup collection uses active-tab id and top-frame URL replies without tabs
 test("foreign senders and incorrect extension pages cannot stage, collect or consume settings", async () => {
   const { service, state } = fixture();
   for (const sender of [{ ...siteSender, id: "another-extension" }, { ...siteSender, frameId: 4 },
-    { ...siteSender, url: "https://frame.pingpong.ai/v1/index.html" }, { ...siteSender, url: "https://zeta-ai.io/ko/rooms/example" }]) {
+    { ...siteSender, url: "https://frame.pingpong.ai/v1/index.html" },
+    ...["https://zeta-ai.io.evil.example/", "http://zeta-ai.io/", "https://user@zeta-ai.io/", "https://zeta-ai.io:8443/"]
+      .map(url => ({ ...siteSender, url }))]) {
     await assert.rejects(service.handle({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context: context() }, sender), error => error.code === "SENDER");
   }
   for (const sender of [siteSender, { ...popupSender, url: popupSender.url + "?query=1" },
@@ -88,6 +104,56 @@ test("foreign senders and incorrect extension pages cannot stage, collect or con
   assert.equal(state.created.length, 0);
   assert.equal(state.readKeys.length, 0);
   assert.equal(state.tabQueries.length, 0);
+});
+
+test("a profile opened by SPA navigation is imported using the current document URL", async () => {
+  for (const oldUrl of ["https://zeta-ai.io/ko/rooms/previous", profile.replace("example", "previous")]) {
+    const f = fixture();
+    await f.service.handle({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context: context() }, { ...siteSender, url: oldUrl });
+    assert.deepEqual((await f.take()).context.fields, context().fields);
+    assert.equal(f.state.sent.length, 2);
+    assert.ok(f.state.sent.every(call => call.options.frameId === 0));
+  }
+});
+
+test("handoff checks are bound to the sender document when Chrome supplies its ID", async () => {
+  const f = fixture(), documentId = "original-document";
+  await f.service.handle({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context: context() },
+    { ...siteSender, url: "https://zeta-ai.io/ko/rooms/previous", documentId });
+  assert.equal(f.state.sent.length, 2);
+  assert.ok(f.state.sent.every(call => call.options.documentId === documentId && call.options.frameId === 0));
+});
+
+test("a current chat route and changed origin are rejected before storing a handoff", async () => {
+  for (const [currentUrl, code] of [["https://zeta-ai.io/ko/rooms/current", "SOURCE"],
+    [profile.replace("zeta-ai.io", "other.zeta-ai.io"), "CHANGED"]]) {
+    const f = fixture(); f.state.currentUrl = currentUrl;
+    await assert.rejects(f.open(), error => error.code === code);
+    assert.equal(f.state.created.length, 0);
+    assert.equal(f.state.readKeys.length, 0);
+  }
+});
+
+test("handoff rejects a page change between its current-document checks", async () => {
+  let reads = 0;
+  const f = fixture({ sendMessage: async () => ({ ok: true, sourceUrl: ++reads === 1 ? profile : profile.replace("example", "another") }) });
+  await assert.rejects(f.open(), error => error.code === "CHANGED");
+  assert.equal(f.state.created.length, 0);
+  assert.equal(f.state.writeKeys.length, 0);
+});
+
+test("unreachable and timed-out contexts report a connection failure, not a collapsed profile", async () => {
+  for (const sendMessage of [async () => { throw new Error("private transport details"); },
+    async () => ({ ok: false }), () => new Promise(() => {})]) {
+    const f = fixture({ sendMessage, contextTimeoutMs: 10 });
+    await assert.rejects(f.open(), error => {
+      assert.equal(error.code, "CONNECTION");
+      assert.match(error.message, /확장 연결/);
+      assert.equal(error.message.includes("private"), false);
+      return true;
+    });
+    assert.equal(f.state.created.length, 0);
+  }
 });
 test("source URLs and data are validated before storage, preserving complete long input", async () => {
   const f = fixture();

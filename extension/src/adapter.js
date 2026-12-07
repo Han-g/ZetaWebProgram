@@ -7,6 +7,7 @@
   const ExportCore = globalThis.ZetaExportCore;
   const ReviewCore = globalThis.ZetaReviewCore;
   const MemoryCore = globalThis.ZetaMemoryCore;
+  const MemoryTransfer = globalThis.ZetaMemoryTransferCore;
   const ScreenReader = globalThis.ZetaCharacterScreenReader;
   const screenPromptService = globalThis.ZetaCharacterScreenPrompt?.createService({
     readCurrent: () => ScreenReader.readDocument(document, location.href),
@@ -37,6 +38,9 @@
   let lastGenerating = null, editingTargetKey = null, observedActionSerial = 0;
   let reviewRoomKey = "", memoryRoom = null, memoryLoading = false, memoryError = "", memoryEpoch = 0;
   let proposal = null, proposalStale = false, reviewStatus = "";
+  let extractionController = null;
+  let historyController = null;
+  let preparedMemoryContext = null;
   const demoValues = new Map();
   const demoMemoryStore = globalThis.ZetaMemoryStore.createStore({ storage: {
     async get(keys) {
@@ -90,10 +94,56 @@
       proposal, stale: proposalStale, status: reviewStatus,
       target: target ? { ...target, ready, reason: memoryLoading ? "기억을 불러오는 중" : "생성·편집 중이거나 답변 상태를 확인 중" } : null };
   }
-  function updateReview() { panel.updateReview(reviewState()); }
+  function updateReview() { panel.updateReview(reviewState()); historyController?.refresh(); }
+  function extractionView() {
+    // Re-read the DOM for API validation; a pending MutationObserver tick must not
+    // make an old message body appear current at the commit boundary.
+    const current = getMessages([]);
+    const tracked = new Map((lastSnapshot?.messages || []).map(message => [message.key, message]));
+    const messages = current.map(message => {
+      const observed = tracked.get(message.key), hash = Core.hashText(message.text);
+      return { ...observed, role: message.role, text: message.text, hash,
+        messageId: message.key.startsWith("id:") ? message.key.slice(3) : "",
+        stableId: message.stableId && !!observed && observed.hash === hash
+          && observed.variantKey === message.variantKey && observed.role === message.role,
+        variantKey: message.variantKey ?? null };
+    });
+    const detected = Core.parseRoom(location.href);
+    // context comes from the current top frame on every poll; a URL change in the
+    // top document must never validate its previous room's extraction.
+    const roomMatches = !detected.id || reviewRoomKey.endsWith(`:${detected.id}`);
+    return { roomKey: roomMatches ? reviewRoomKey : "", observationId, messages,
+      paused: paused || !!historyController?.suspendsAutomatic(), memoryLoading: memoryLoading || !!memoryError || !memoryRoom,
+      interaction: interactionState(current) };
+  }
+  function buildLocalMemoryPrompt() {
+    if (!globalThis.ZetaMemoryPromptCore) throw new Error("대화 프롬프트 기능을 불러오지 못했습니다. 확장 연결을 확인해 주세요.");
+    return globalThis.ZetaMemoryPromptCore.build({ view: extractionView(), room: memoryRoom });
+  }
+  function updateExtractionState(value = {}) {
+    let canCreatePrompt = false, promptReason = "";
+    try { buildLocalMemoryPrompt(); canCreatePrompt = true; }
+    catch (error) { promptReason = error.message; }
+    panel.updateExtraction?.({ ...value, canCreatePrompt, promptReason });
+  }
+  async function createLocalMemoryPrompt() {
+    const key = reviewRoomKey, epoch = memoryEpoch;
+    if (!key) throw new Error("대화 프롬프트를 만들 제타 채팅방을 열어 주세요.");
+    if (globalThis.chrome?.runtime?.id) {
+      const live = await memoryRequest("ZETA_MEMORY_PROMPT_CONTEXT");
+      if (live.roomKey !== key) throw new Error("채팅방이 바뀌었습니다. 현재 방을 다시 확인한 뒤 프롬프트를 만들어 주세요.");
+    }
+    const saved = await memoryRequest("ZETA_MEMORY_GET", { roomKey: key });
+    if (epoch !== memoryEpoch || key !== reviewRoomKey) throw new Error("채팅방이 바뀌어 이전 자료를 사용하지 않았습니다.");
+    adoptMemoryRoom(saved.room); updateReview();
+    return buildLocalMemoryPrompt();
+  }
   async function enterReviewRoom(key) {
+    extractionController?.invalidate();
+    preparedMemoryContext = null;
     const epoch = ++memoryEpoch;
     reviewRoomKey = key; memoryRoom = null; proposal = null; proposalStale = false;
+    historyController?.invalidate();
     reviewStatus = ""; memoryError = ""; memoryLoading = !!key;
     if (!key) return;
     try {
@@ -167,6 +217,73 @@
       const saved = await exportRequest("ZETA_PROBE_EXPORT_SETTINGS_SAVE", { settings });
       return saved.settings;
     } catch (error) { panel.setExportStatus(`저장 위치를 적용하지 못했습니다: ${error.message}`); return false; }
+  }
+
+  async function memoryTransferRequest(type, data = {}) {
+    const roomKey = reviewRoomKey, epoch = memoryEpoch;
+    if (!MemoryTransfer) throw new Error("기억 JSON 기능을 불러오지 못했습니다. 확장 프로그램을 업데이트한 뒤 제타 탭을 다시 열어 주세요.");
+    if (!roomKey || memoryLoading || memoryError || !memoryRoom) {
+      throw new Error("현재 방의 기억을 먼저 불러와 주세요. 대화 생성 완료를 기다릴 필요는 없습니다.");
+    }
+    const current = () => epoch === memoryEpoch && roomKey === reviewRoomKey;
+    let result;
+    if (globalThis.chrome?.runtime?.id) {
+      result = await memoryRequest(type, { ...data, roomKey, observationId });
+    } else {
+      // Offline demo: same core/store rules, no provider requests or real extension storage.
+      const saved = await demoMemoryStore.getOverview(roomKey);
+      const assertSnapshot = expected => {
+        if (!current() || expected !== MemoryTransfer.snapshot(saved)) throw new Error("방 또는 기억이 바뀌었습니다. 자료를 다시 준비하세요.");
+      };
+      if (type === "ZETA_MEMORY_IMPORT_PREVIEW") result = await demoMemoryStore.previewImport(roomKey, MemoryTransfer.parseBackup(data.text, roomKey));
+      else if (type === "ZETA_MEMORY_IMPORT_APPLY") result = await demoMemoryStore.importBackup(roomKey,
+        MemoryTransfer.parseBackup(data.text, roomKey), data.expectedSnapshot, async () => current());
+      else if (type === "ZETA_MEMORY_CONTEXT_VALIDATE") { assertSnapshot(data.sourceSignature); result = { valid: true }; }
+      else if (type === "ZETA_MEMORY_CONTEXT_BUILD") result = {
+        ...MemoryTransfer.buildContext({ ...saved, ...data.options }), sourceSignature: MemoryTransfer.snapshot(saved)
+      };
+      else {
+        if (type === "ZETA_MEMORY_CONTEXT_EXPORT") assertSnapshot(data.sourceSignature);
+        const context = type === "ZETA_MEMORY_CONTEXT_EXPORT";
+        const value = context ? MemoryTransfer.buildContext({ ...saved, ...data.options }, { now: Date.parse(data.exportedAt) }).document
+          : MemoryTransfer.createBackup(saved);
+        if (!current()) throw new Error("방이 바뀌어 파일을 저장하지 않았습니다.");
+        const link = document.createElement("a"), filename = `zeta-memory-${context ? "context" : "backup"}-demo.json`;
+        link.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(value, null, 2))}`;
+        link.download = filename; link.click();
+        result = { download: { filename, state: "in_progress" } };
+      }
+    }
+    if (!current()) throw new Error("채팅방이 바뀌어 이전 방의 결과를 표시하지 않았습니다.");
+    return result;
+  }
+  async function waitMemoryDownload(result) {
+    let download = result.download;
+    if (!download || !Number.isSafeInteger(download.id)) return download;
+    const roomKey = reviewRoomKey, epoch = memoryEpoch;
+    for (let attempt = 0; attempt < 60; attempt++) {
+      if (epoch !== memoryEpoch || roomKey !== reviewRoomKey) throw new Error("방이 바뀌었습니다. 시작한 파일의 저장 상태는 Chrome 다운로드 기록에서 확인하세요.");
+      try { ({ download } = await exportRequest("ZETA_PROBE_EXPORT_STATUS", { downloadId: download.id })); }
+      catch { return { ...download, state: "in_progress" }; }
+      if (download.state === "complete" || download.state === "interrupted") return download;
+      await new Promise(resolve => setTimeout(resolve, 500));
+    }
+    return download;
+  }
+  async function buildMemoryContext(options) {
+    preparedMemoryContext = null;
+    const snapshotOptions = { includePending: options.includePending, includeTopic: options.includeTopic, taskText: options.taskText };
+    const result = await memoryTransferRequest("ZETA_MEMORY_CONTEXT_BUILD", { options: snapshotOptions });
+    preparedMemoryContext = { json: result.json, sourceSignature: result.sourceSignature,
+      exportedAt: result.document.exportedAt, options: snapshotOptions };
+    return { json: result.json, prompt: result.prompt, sourceSignature: result.sourceSignature };
+  }
+  async function downloadMemoryContext(value) {
+    const prepared = preparedMemoryContext;
+    if (!prepared || value.json !== prepared.json || value.sourceSignature !== prepared.sourceSignature) {
+      throw new Error("현재 기억으로 외부 AI 전달 자료를 다시 만들어 주세요.");
+    }
+    return waitMemoryDownload(await memoryTransferRequest("ZETA_MEMORY_CONTEXT_EXPORT", prepared));
   }
 
   function owned(element) { return !!element?.closest?.(ownSelector); }
@@ -296,6 +413,8 @@
       controls: controls.map(el => ({ label: controlLabel(el).slice(0, 80), disabled: !controlEnabled(el) })).filter(item => item.label).slice(-30) };
   }
   function observeAction(kind, targetKey, source = "click") {
+    historyController?.invalidate("대화 전송·수정·재생성을 감지했습니다. 현재 대화를 다시 수집해 주세요.");
+    extractionController?.invalidate("수정·재생성 또는 전송을 관측해 이전 추출 결과를 저장하지 않습니다.");
     action = { id: `action-${++observedActionSerial}`, kind, at: Date.now(), targetKey: targetKey || null, source };
     if (proposal && ["regenerate", "edit", "send", "stop"].includes(kind)) proposalStale = true;
     refresh();
@@ -339,8 +458,10 @@
     };
   }
   function refresh() {
+    launcherController?.sync();
     if (paused) return;
-    try { lastSnapshot = buildSnapshot(); panel.update(lastSnapshot); updateReview(); }
+    try { lastSnapshot = buildSnapshot(); panel.update(lastSnapshot); updateReview();
+      if (extractionController) extractionController.tick(); else updateExtractionState(); }
     catch (error) { panel.notify(`선택자를 확인해 주세요: ${error.message}`); }
   }
   function schedule() {
@@ -417,7 +538,8 @@
     if (exportBusy) return;
     if (!lastSnapshot) { panel.setExportStatus("메시지 관찰 결과를 먼저 확인해 주세요."); return; }
     const report = {
-      schemaVersion: 1, exportedAt: new Date().toISOString(), extensionVersion: "0.13.0",
+      schemaVersion: 1, exportedAt: new Date().toISOString(),
+      extensionVersion: globalThis.chrome?.runtime?.getManifest?.().version || "0.15.0",
       liveZetaSelectorsVerified: false,
       note: "DOM 관찰 보고서. 후보/안정화/속성 신호는 제타 서버 생성 완료를 보장하지 않습니다. 누락은 삭제를 의미하지 않습니다.",
       ...lastSnapshot,
@@ -460,6 +582,12 @@
     } finally { exportBusy = false; }
   }
   const panel = globalThis.ZetaProbePanel.mount({
+    onHistoryCollect: () => historyController?.collect(),
+    onHistoryCancel: () => historyController?.cancel(),
+    onHistoryExport: () => historyController?.save(),
+    onHistoryExtract: () => historyController?.extract(),
+    onHistoryConfirmBeginning: () => historyController?.confirmBeginning(),
+    onRequestOpen: () => launcherController ? launcherController.toggle() : panel.setOpen(!panel.isOpen()),
     onImportCharacterSettings: async () => {
       if (!ScreenReader || !screenPromptService) throw new Error("화면 읽기 모듈을 불러오지 못했습니다. 확장과 제타 페이지를 새로고침해 주세요.");
       const context = await screenPromptService.collect();
@@ -472,8 +600,35 @@
       const response = await chrome.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
       if (!response?.ok) throw new Error(response?.error || "이미지 API 설정 화면을 열지 못했습니다.");
     },
+    onExtractMemory: () => extractionController?.extractNow(),
+    onCreateMemoryPrompt: createLocalMemoryPrompt,
+    onMemoryBackupExport: async () => waitMemoryDownload(await memoryTransferRequest("ZETA_MEMORY_BACKUP_EXPORT")),
+    onMemoryImportPreview: text => memoryTransferRequest("ZETA_MEMORY_IMPORT_PREVIEW", { text }),
+    onMemoryImportApply: async payload => {
+      const result = await memoryTransferRequest("ZETA_MEMORY_IMPORT_APPLY", payload);
+      adoptMemoryRoom(result.room); updateReview(); return result;
+    },
+    onMemoryContextBuild: buildMemoryContext,
+    onMemoryContextDownload: downloadMemoryContext,
+    onMemoryContextValidate: async value => {
+      try { return (await memoryTransferRequest("ZETA_MEMORY_CONTEXT_VALIDATE", value)).valid === true; }
+      catch { return false; }
+    },
+    onValidateMemoryPrompt: async result => {
+      try { return typeof result?.sourceSignature === "string"
+        && result.sourceSignature === (await createLocalMemoryPrompt()).sourceSignature; }
+      catch { return false; }
+    },
+    onOpenMemoryExtractionSettings: async () => {
+      const response = await chrome.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
+      if (!response?.ok) throw new Error(response?.error || "기억 추출 설정을 열지 못했습니다.");
+    },
     onRefresh: () => { refreshContext().then(refresh); if (memoryError && reviewRoomKey) enterReviewRoom(reviewRoomKey); },
-    onPause: value => { paused = value; if (lastSnapshot) panel.update({ ...lastSnapshot, paused }); if (!paused) refresh(); },
+    onPause: value => {
+      extractionController?.invalidate(); paused = value;
+      if (lastSnapshot) panel.update({ ...lastSnapshot, paused });
+      if (!paused) refresh(); else extractionController?.tick();
+    },
     onPick: beginPick, onSaveProfile: saveProfile,
     onResetProfile: () => saveProfile({ ...defaults }),
     onMarkAction: kind => {
@@ -489,7 +644,55 @@
       expectedRevision: payload.expectedRevision, type: "review" }, "기억의 검토 상태를 변경했습니다. 채택한 기억만 수정 요청문에 사용합니다."),
     onDeleteMemoryItem: payload => mutateMemory({ id: payload.id, expectedRevision: payload.expectedRevision, type: "delete" }, "기억 항목을 삭제했습니다."),
     onCreateSuggestion: createSuggestion
+  }, { initialOpen: false, launcherVisible: window === window.top });
+  const launcherController = globalThis.ZetaPanelLauncher?.createController({
+    doc: document, win: window, panel, extensionId: globalThis.chrome?.runtime?.id,
+    sendMessage: message => chrome.runtime.sendMessage(message)
   });
+  if (globalThis.ZetaHistoryController && globalThis.ZetaHistoryCollector) {
+    const historyContext = () => {
+      const detected = Core.parseRoom(location.href);
+      const interaction = interactionState(getMessages([]));
+      return { roomKey: reviewRoomKey, observationId,
+        ready: !!reviewRoomKey && !!memoryRoom && !memoryLoading && !memoryError
+          && (!detected.id || reviewRoomKey.endsWith(`:${detected.id}`))
+          && !!document.querySelector('[role="log"][aria-label="Chat messages"]')
+          && !interaction.editing && interaction.generating !== true };
+    };
+    historyController = globalThis.ZetaHistoryController.createController({
+      getContext: historyContext,
+      createCollector: callbacks => globalThis.ZetaHistoryCollector.createCollector({ document, profile: () => profile, ...callbacks }),
+      readMounted: () => globalThis.ZetaHistoryCollector.readHistoryBatch(document, profile),
+      request: (type, data) => memoryRequest(type, data),
+      exportArchive: async (identity, archive) => {
+        if (globalThis.chrome?.runtime?.id) return waitMemoryDownload(await memoryRequest("ZETA_HISTORY_EXPORT", identity));
+        const link = document.createElement("a"); link.download = "zeta-chat-archive-demo.json";
+        link.href = `data:application/json;charset=utf-8,${encodeURIComponent(JSON.stringify(archive, null, 2))}`; link.click();
+        return { state: "in_progress", filename: link.download };
+      },
+      onStart: () => extractionController?.invalidate("대화 원문 작업 중에는 최근 대화 자동 추출을 잠시 보류합니다."),
+      onView: view => panel.updateHistory?.(view),
+      onSaved: room => { if (room?.roomKey === reviewRoomKey) { adoptMemoryRoom(room); updateReview(); } }
+    });
+    globalThis.addEventListener?.("pagehide", () => historyController.invalidate());
+    // Returning from the settings tab must enable extraction after a key is
+    // registered, without exposing session-storage credentials to content scripts.
+    globalThis.addEventListener?.("focus", () => {
+      if (historyController.suspendsAutomatic()) void historyController.refreshStatus();
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden && historyController.suspendsAutomatic()) void historyController.refreshStatus();
+    });
+  }
+  if (globalThis.ZetaMemoryExtractionController && globalThis.chrome?.runtime?.id) {
+    extractionController = globalThis.ZetaMemoryExtractionController.createController({
+      request: (type, data = {}) => memoryRequest(type, data), getView: extractionView,
+      onState: updateExtractionState,
+      onSaved: room => { if (room?.roomKey === reviewRoomKey) { adoptMemoryRoom(room); updateReview(); } }
+    });
+    extractionController.refreshSettings();
+    globalThis.addEventListener?.("pagehide", () => extractionController.destroy());
+  }
   // Observe real site controls without preventing clicks, typing, or submitting anything.
   document.addEventListener("click", event => {
     if (!event.isTrusted || paused || pickingCleanup) return;
@@ -499,7 +702,7 @@
     const row = button.closest(MessageDOM.ZETA_ROW_SELECTOR);
     const key = row?.getAttribute("data-key");
     const targetKey = key ? `id:${key}` : lastSnapshot?.messages?.filter(message => message.role === "assistant").at(-1)?.key;
-    if (label === "Edit message") { editingTargetKey = targetKey; schedule(); }
+    if (label === "Edit message") { extractionController?.invalidate(); editingTargetKey = targetKey; schedule(); }
     else if (label === "Cancel editing") { editingTargetKey = null; schedule(); }
     else if (label === "Save edit") { observeAction("edit", editingTargetKey || targetKey); editingTargetKey = null; }
     else if (label === "Regenerate answers") observeAction("regenerate", targetKey);
@@ -512,6 +715,32 @@
   observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true,
     attributeFilter: ["data-key", "id", "data-message-id", "data-messageid", "data-message-role", "data-role", "data-author", "data-sender-type", "data-status", "data-state", "data-streaming", "aria-busy", "aria-hidden", "aria-disabled", "disabled", "hidden", "class", "style"] });
   if (globalThis.chrome?.runtime?.onMessage) chrome.runtime.onMessage.addListener((message, _sender, respond) => {
+    if (["ZETA_HISTORY_ARCHIVE_GET", "ZETA_HISTORY_ARCHIVE_VALIDATE", "ZETA_HISTORY_CHUNK_GET", "ZETA_HISTORY_CHUNK_VALIDATE"].includes(message?.type)) {
+      if (_sender?.id !== chrome.runtime.id) return;
+      try { respond(historyController?.receive(message) || { ok: false, valid: false }); }
+      catch { respond({ ok: false, valid: false }); }
+      return;
+    }
+    if (message?.type === "ZETA_MEMORY_TRANSFER_CURRENT") {
+      if (_sender?.id !== chrome.runtime.id) return;
+      const detected = Core.parseRoom(location.href);
+      const matches = !detected.id || reviewRoomKey.endsWith(`:${detected.id}`);
+      respond({ roomKey: matches && !memoryLoading && !memoryError ? reviewRoomKey : "", observationId });
+      return;
+    }
+    if (message?.type === "ZETA_MEMORY_OVERVIEW_SOURCE") {
+      if (_sender?.id !== chrome.runtime.id || message.roomKey !== reviewRoomKey) return;
+      const view = extractionView();
+      if (view.roomKey !== message.roomKey || !view.messages.length) return;
+      respond({ roomKey: view.roomKey, messages: view.messages.map(({ messageId, hash, variantKey, role, stableId }) =>
+        ({ messageId, hash, variantKey, role, stableId })) });
+      return;
+    }
+    if (message?.type === "ZETA_MEMORY_EXTRACTION_SNAPSHOT_VALIDATE") {
+      if (_sender?.id !== chrome.runtime.id) return;
+      respond({ valid: extractionController?.isCurrent(message.snapshot) === true });
+      return;
+    }
     if (message?.type === "ZETA_CHARACTER_COLLECT") {
       if (_sender?.id !== chrome.runtime.id || window !== window.top || !screenPromptService) return;
       screenPromptService.collect().then(result => {
@@ -532,10 +761,19 @@
       } catch { respond({ ok: false, error: "공개 설정집 본문을 읽지 못했습니다." }); }
       return;
     }
-    if (message?.type === "ZETA_PROBE_OPEN") { panel.setOpen(true); respond({ ok: true }); }
+    const opening = launcherController?.receive(message, _sender);
+    if (opening) {
+      opening.then(respond).catch(() => respond({ ok: false, error: "진단 패널을 열지 못했습니다." }));
+      return true;
+    }
   });
   if (globalThis.chrome?.storage?.onChanged) chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local") return;
+    if (changes[globalThis.ZetaMemoryExtractionController?.SETTINGS_KEY]) extractionController?.refreshSettings();
+    if (changes[globalThis.ZetaMemoryExtractionController?.SETTINGS_KEY]) {
+      if (historyController?.getState().phase === "extracting") void historyController.cancel();
+      void historyController?.refreshStatus();
+    }
     if (reviewRoomKey && changes[MemoryCore.storageKey(reviewRoomKey)]) {
       try {
         const value = changes[MemoryCore.storageKey(reviewRoomKey)].newValue;

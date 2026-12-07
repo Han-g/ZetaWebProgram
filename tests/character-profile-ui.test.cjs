@@ -1,0 +1,185 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const Core = require("../extension/src/character-profile-core.js");
+const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-profile-ui.js"), "utf8");
+const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+class Element {
+  constructor() {
+    this.value = ""; this.textContent = ""; this.hidden = false; this.disabled = false; this.listeners = {}; this.attributes = {};
+    this.classes = new Set(); this.classList = { toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name) };
+  }
+  addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn); }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  set innerHTML(_) { throw new Error("User input cannot be rendered as HTML"); }
+}
+const destination = () => ({ token: "prepared-editor-1", tabId: 5, label: "제타 대화 프로필", name: "기존 이름",
+  descriptionChars: 125, nameMaxLength: 30, descriptionMaxLength: 1000 });
+function setup(overrides = {}) {
+  const ids = ["profile-prepare", "profile-preview", "profile-target-info", "profile-draft-name", "profile-draft-description",
+    "profile-draft-count", "profile-apply", "profile-apply-status", ...["target", "appearance", "scene", "constraints"].map(key => `prompt-${key}`)];
+  const el = Object.fromEntries(ids.map(id => [id, new Element()]));
+  el["profile-preview"].hidden = true;
+  const state = { messages: [] };
+  const context = { ZetaCharacterProfileCore: overrides.missingCore ? undefined : Core,
+    document: { getElementById: id => el[id] }, chrome: { runtime: { async sendMessage(message) {
+      state.messages.push(structuredClone(message));
+      if (overrides.sendMessage) return overrides.sendMessage(message, state);
+      return message.type === "ZETA_PROFILE_EDITOR_INSPECT" ? { ok: true, target: destination() }
+        : { ok: true, applied: true, saved: false };
+    } } }, fetch() { throw new Error("Profile UI cannot call an external API"); } };
+  vm.runInNewContext(script, context, { filename: "character-profile-ui.js" });
+  function fire(id, type, value) {
+    if (value !== undefined) el[id].value = value;
+    for (const fn of el[id].listeners[type] || []) fn({ preventDefault() {} });
+  }
+  async function prepare(text = "이름: 서린\n성격·말투: 차분한 기록관") {
+    fire("prompt-target", "input", text); fire("profile-prepare", "click"); await settle();
+  }
+  return { el, state, fire, prepare };
+}
+
+test("prepare is read-only and applying sends only the editable draft without saving", async () => {
+  const { el, state, fire, prepare } = setup();
+  await prepare();
+  assert.deepEqual(state.messages, [{ type: "ZETA_PROFILE_EDITOR_INSPECT" }]);
+  assert.equal(el["profile-preview"].hidden, false);
+  assert.equal(el["profile-draft-name"].value, "서린");
+  assert.match(el["profile-draft-description"].value, /차분한 기록관/);
+  assert.match(el["profile-target-info"].textContent, /기존 이름.*125자/);
+  assert.equal(el["profile-apply"].disabled, false);
+  fire("profile-draft-description", "input", "직접 고친 설명\n<html>문자 그대로</html>");
+  fire("profile-apply", "click"); await settle();
+  assert.deepEqual(state.messages[1], { type: "ZETA_PROFILE_EDITOR_APPLY", token: "prepared-editor-1",
+    draft: { name: "서린", description: "직접 고친 설명\n<html>문자 그대로</html>" } });
+  assert.match(el["profile-apply-status"].textContent, /저장·선택 버튼은 누르지 않았습니다/);
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.equal(state.messages.length, 2);
+});
+
+test("existing name is used when source has none and blank preview fields explicitly preserve fields", async () => {
+  const { el, state, fire, prepare } = setup();
+  await prepare("차분한 기록관");
+  assert.equal(el["profile-draft-name"].value, "기존 이름");
+  fire("profile-draft-name", "input", "");
+  fire("profile-apply", "click"); await settle();
+  assert.equal(state.messages[1].draft.name, "");
+  assert.match(el["profile-draft-count"].textContent, /빈 칸은 기존 입력 유지/);
+  const nameOnly = setup(); await nameOnly.prepare("이름: 새 이름");
+  assert.equal(nameOnly.el["profile-draft-description"].value, "");
+  nameOnly.fire("profile-apply", "click"); await settle();
+  assert.equal(nameOnly.state.messages[1].draft.description, "");
+});
+
+test("over-limit preview is retained and blocks fill until the user edits it", async () => {
+  const { el, state, fire, prepare } = setup();
+  const source = "설정".repeat(650);
+  await prepare(source);
+  const original = `[역할·성격·관계]\n${source}`;
+  assert.equal(el["profile-draft-description"].value, original);
+  assert.equal(el["prompt-target"].value, source);
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.match(el["profile-apply-status"].textContent, /1,000자 이내/);
+  fire("profile-apply", "click"); await settle();
+  assert.equal(state.messages.length, 1);
+  fire("profile-draft-description", "input", "정리한 설명");
+  assert.equal(el["profile-apply"].disabled, false);
+  fire("profile-apply", "click"); await settle();
+  assert.equal(state.messages[1].draft.description, "정리한 설명");
+});
+
+test("destination-specific lower name and description limits are honored", async () => {
+  const { el, state, fire, prepare } = setup({ sendMessage: async () => ({ ok: true,
+    target: { ...destination(), nameMaxLength: 4, descriptionMaxLength: 20 } }) });
+  await prepare("이름: 다섯글자이름\n짧은 설명");
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.match(el["profile-apply-status"].textContent, /이름 한도는 4자/);
+  fire("profile-draft-name", "input", "서린");
+  fire("profile-draft-description", "input", "설명".repeat(11));
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.match(el["profile-apply-status"].textContent, /설명 한도는 20자/);
+  assert.equal(state.messages.length, 1);
+});
+
+test("missing or malformed editor cannot become an apply target", async () => {
+  for (const reply of [{ ok: false, error: "대화 프로필 편집창을 열어 주세요." }, { ok: true, target: { ...destination(), token: "bad token" } }]) {
+    const { el, state, fire, prepare } = setup({ sendMessage: async () => reply });
+    await prepare();
+    assert.equal(el["profile-apply"].disabled, true);
+    assert.match(el["profile-apply-status"].textContent, /편집창/);
+    fire("profile-apply", "click"); await settle();
+    assert.equal(state.messages.length, 1);
+  }
+});
+
+test("source changes invalidate a prepared target including programmatic edits", async () => {
+  for (const dispatch of [true, false]) {
+    const { el, state, fire, prepare } = setup(); await prepare();
+    if (dispatch) fire("prompt-appearance", "input", "새 외형");
+    else el["prompt-appearance"].value = "새 외형";
+    fire("profile-apply", "click"); await settle();
+    assert.equal(state.messages.length, 1);
+    assert.match(el["profile-apply-status"].textContent, /다시 눌러/);
+  }
+});
+
+test("late inspection cannot replace a newer source or destination", async () => {
+  const first = deferred(), second = deferred();
+  const { el, state, fire } = setup({ sendMessage: (_message, state) => state.messages.length === 1 ? first.promise : second.promise });
+  fire("prompt-target", "input", "이름: 먼저\n기록관"); fire("profile-prepare", "click");
+  fire("profile-prepare", "click");
+  assert.equal(state.messages.length, 1);
+  fire("prompt-target", "input", "이름: 나중\n항해사"); fire("profile-prepare", "click");
+  second.resolve({ ok: true, target: { ...destination(), token: "new-target", label: "새 편집창" } }); await settle();
+  first.resolve({ ok: true, target: { ...destination(), label: "오래된 편집창" } }); await settle();
+  assert.equal(el["profile-draft-name"].value, "나중");
+  assert.match(el["profile-target-info"].textContent, /새 편집창/);
+  assert.ok(!el["profile-target-info"].textContent.includes("오래된"));
+  assert.equal(el["profile-apply"].disabled, false);
+});
+
+test("empty source clears an older preview and does not inspect again", async () => {
+  const { el, state, fire, prepare } = setup(); await prepare();
+  fire("prompt-target", "input", "이름: \n성격·말투: "); fire("profile-prepare", "click"); await settle();
+  assert.equal(state.messages.length, 1);
+  assert.equal(el["profile-preview"].hidden, true);
+  assert.equal(el["profile-draft-name"].value, "");
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.match(el["profile-apply-status"].textContent, /빈 작성 양식/);
+});
+
+test("pending fill is single-shot and reports the applied snapshot if source changes afterward", async () => {
+  const pending = deferred();
+  const { el, state, fire, prepare } = setup({ sendMessage: message => message.type === "ZETA_PROFILE_EDITOR_INSPECT"
+    ? Promise.resolve({ ok: true, target: destination() }) : pending.promise });
+  await prepare();
+  fire("profile-apply", "click"); fire("profile-apply", "click");
+  assert.equal(state.messages.length, 2);
+  assert.equal(el["profile-draft-description"].disabled, true);
+  fire("prompt-target", "input", "이름: 수정된 이름");
+  pending.resolve({ ok: true, applied: true, saved: false }); await settle();
+  assert.equal(state.messages[1].draft.name, "서린");
+  assert.match(el["profile-apply-status"].textContent, /요청 당시 미리보기/);
+  assert.match(el["profile-apply-status"].textContent, /바꾼 작성 내용은 적용하지 않았습니다/);
+});
+
+test("unconfirmed apply results do not claim success and a fresh preparation is required", async () => {
+  const { el, state, fire, prepare } = setup({ sendMessage: message => Promise.resolve(message.type === "ZETA_PROFILE_EDITOR_INSPECT"
+    ? { ok: true, target: destination() } : { ok: true }) });
+  await prepare(); fire("profile-apply", "click"); await settle();
+  assert.match(el["profile-apply-status"].textContent, /결과를 확인하지 못했습니다/);
+  fire("profile-apply", "click"); await settle();
+  assert.equal(state.messages.length, 2);
+});
+
+test("missing modules disable transfer without accessing Chrome or network", async () => {
+  const { el, state, fire } = setup({ missingCore: true });
+  fire("profile-prepare", "click"); await settle();
+  assert.equal(el["profile-prepare"].disabled, true);
+  assert.equal(el["profile-apply"].disabled, true);
+  assert.equal(state.messages.length, 0);
+});
