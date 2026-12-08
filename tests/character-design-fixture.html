@@ -79,9 +79,12 @@
         <img id="profile-image-preview" alt="불러온 캐릭터 프로필 이미지 미리보기">
       </div>
       <div class="actions">
+        <button id="copy-profile-image" class="secondary" type="button" aria-describedby="profile-copy-status" disabled>선택 이미지 복사</button>
         <button id="use-profile-image" class="secondary" type="button" disabled>프로필 이미지를 참조로 사용</button>
         <button id="clear-profile-image" class="text-button" type="button" disabled>프로필 이미지 참조 해제</button>
       </div>
+      <p id="profile-copy-status" class="hint" role="status" aria-live="polite"></p>
+      <p class="hint">‘선택 이미지 복사’는 사진 한 장을 실제 PNG 이미지로 복사합니다. 외부 AI의 이미지 첨부가 가능한 입력창에 Ctrl+V로 붙여넣은 뒤, 프롬프트를 복사해 함께 붙여넣으세요. API 키는 필요하지 않으며 복사만으로 외부 AI에 전송하지 않습니다.</p>
       <p class="hint">프롬프트는 프로필 링크의 캐릭터 이미지들을 필수 참고하도록 지시합니다. 현재 API 연결은 링크를 직접 열지 않으므로, 여기에서 선택한 사진 한 장을 ‘프로필 이미지를 참조로 사용’으로 연결하세요. 참조에 사용 중이면 ‘이미지 1장 생성 (유료)’을 누를 때 실제 사진과 요청문이 함께 전달됩니다. 링크만 있는 요청으로 이미지 열람·반영을 보장하지는 않습니다.</p>
     </section>
 
@@ -248,7 +251,7 @@
           </section>
           <label class="context-reuse-choice"><input id="design-reuse-context" type="checkbox" checked aria-describedby="design-context-help"> 읽은 설정을 Gemini 참조 파일로 재사용</label>
           <p id="design-context-help" class="hint">켜 두고 추천을 요청하면 소개·등장인물 설정·설정집 링크를 Google에 한 번 업로드합니다. 이후 같은 설정은 파일 참조로 전달하며, 설정 변경·파일 만료 시 다음 추천 요청에서 다시 올립니다. Google 파일은 48시간 보관되며 파일 내용도 입력 토큰·한도에 포함됩니다. 링크만 있는 설정집의 본문을 읽지는 않습니다. 끄면 매번 설정 본문을 요청문에 포함합니다.</p>
-          <p class="hint">생성 화면을 다시 열면 마지막 추천에서 보관한 참고 설정만 복원합니다. 캐릭터 초안과 AI 결과는 보관하지 않습니다. 참고 사진은 주소 목록만 복원하며 ‘프로필 이미지 불러오기’를 누르면 사진을 받습니다. Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
+          <p class="hint">생성 화면을 다시 열면 보관한 참고 설정을 불러오고, 없으면 빈 화면으로 시작합니다. 캐릭터 초안과 AI 결과는 보관하지 않습니다. 참고 사진은 주소 목록만 복원하며 ‘프로필 이미지 불러오기’를 누르면 사진을 받습니다. Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
           <div class="actions"><button id="forget-design-context" class="secondary" type="button">보관한 참고 설정 지우기</button></div>
           <p id="design-context-status" class="hint" role="status" aria-live="polite"></p>
           <div class="actions">
@@ -431,6 +434,7 @@
 
     <footer>프롬프트 입력과 결과는 이 탭에서만 유지됩니다. 제공자·모델·작업 선택은 브라우저에 저장되고, API 키는 세션에만 보관됩니다. 이미지 생성 버튼을 누를 때 요청문과 필요한 이미지가 선택한 제공자에게 전송됩니다.</footer>
   </main>
+
 
 
 

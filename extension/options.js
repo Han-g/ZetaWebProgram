@@ -10,7 +10,7 @@
     "generation-form", "image-prompt", "prompt-count", "reference-field", "reference-file", "reference-state",
     "reference-preview-wrap", "reference-preview", "clear-reference", "generation-summary", "send-target",
     "generate-image", "cancel-request", "generation-readiness", "image-result", "result-image", "result-metadata", "download-image",
-    "profile-image-card", "profile-image-choice", "profile-image-status", "profile-image-preview-wrap", "profile-image-preview", "use-profile-image", "clear-profile-image"];
+    "profile-image-card", "profile-image-choice", "profile-image-status", "profile-image-preview-wrap", "profile-image-preview", "use-profile-image", "clear-profile-image", "copy-profile-image", "profile-copy-status"];
   const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   let saved = null, draft = null, busy = false, permission = null, permissionEpoch = 0;
   let credentials = { google: { hasKey: false }, openai: { hasKey: false } };
@@ -19,6 +19,7 @@
   let referenceKind = null, referenceProfileUrl = null, profileImages = [], selectedProfile = null;
   let profileLoaded = null, profilePreviewUrl = null, profileJob = null, profileEpoch = 0, profileAutoUse = false;
   let profileModeRestore = null, profileOperationBusy = false, profileSaveFailed = false, manualFileEpoch = 0;
+  let profileClipboardPng = null, profileCopyJob = null;
 
   function status(message, error = false) {
     ui.status.textContent = message;
@@ -117,11 +118,14 @@
     ui["generate-image"].disabled = unavailable || !generationReady();
     ui["cancel-request"].disabled = !activeJob || activeJob.controller.signal.aborted;
     ui["clear-reference"].disabled = unavailable || !referenceImage;
-    ui["profile-image-choice"].disabled = busy || !profileImages.length;
+    ui["profile-image-choice"].disabled = busy || !!profileCopyJob || !profileImages.length;
+    // Copy is local and does not depend on credentials, provider readiness or API requests.
+    ui["copy-profile-image"].disabled = closed || !profileClipboardPng || !!profileCopyJob;
+    ui["copy-profile-image"].textContent = profileCopyJob ? "이미지 복사 중…" : "선택 이미지 복사";
     ui["use-profile-image"].disabled = unavailable || !selectedProfile || !!profileJob;
     ui["clear-profile-image"].disabled = unavailable || (!profileAutoUse && referenceKind !== "profile" && !profileJob);
     ui["use-profile-image"].textContent = referenceKind === "manual" ? "첨부 파일 대신 프로필 이미지 사용"
-      : profileLoaded ? "프로필 이미지를 참조로 사용" : "프로필 이미지 다시 불러오기";
+      : profileLoaded ? "프로필 이미지를 참조로 사용" : "프로필 이미지 불러오기";
     ui["settings-form"].setAttribute("aria-busy", String(busy));
     ui["key-form"].setAttribute("aria-busy", String(busy));
     ui["generation-form"].setAttribute("aria-busy", String(busy));
@@ -447,9 +451,50 @@
   function releaseProfilePreview() {
     if (profilePreviewUrl) URL.revokeObjectURL(profilePreviewUrl);
     profilePreviewUrl = null; profileLoaded = null;
+    profileClipboardPng = null;
+    copyStatus("");
     ui["profile-image-preview"].removeAttribute("src");
     ui["profile-image-preview-wrap"].hidden = true;
   }
+  function copyStatus(text, error = false) {
+    ui["profile-copy-status"].textContent = text;
+    ui["profile-copy-status"].classList.toggle("error", error);
+  }
+  async function prepareProfileClipboard(image, meta, epoch) {
+    copyStatus("붙여넣을 PNG 이미지를 준비하고 있습니다.");
+    try {
+      if (!globalThis.ZetaProfileImageClipboard?.preparePng) throw new Error("missing clipboard module");
+      const png = await globalThis.ZetaProfileImageClipboard.preparePng(image);
+      if (closed || epoch !== profileEpoch || selectedProfile?.url !== meta.url || profileLoaded !== image) return;
+      profileClipboardPng = png;
+      copyStatus("이미지 복사 준비 완료 · 버튼을 누른 뒤 외부 AI 입력창에 Ctrl+V로 붙여넣으세요.");
+    } catch (error) {
+      if (closed || epoch !== profileEpoch || profileLoaded !== image) return;
+      const detail = globalThis.ZetaProfileImageClipboard?.safeError?.(error)?.message;
+      copyStatus(detail || "복사용 이미지를 준비하지 못했습니다. 다른 사진을 선택한 뒤 다시 선택해 주세요.", true);
+    } finally {
+      if (!closed && epoch === profileEpoch) updateControls();
+    }
+  }
+  ui["copy-profile-image"].addEventListener("click", async () => {
+    if (closed || !profileClipboardPng || profileCopyJob) return;
+    const job = { epoch: profileEpoch, label: selectedProfile?.label || "선택 이미지" };
+    profileCopyJob = job;
+    updateControls();
+    try {
+      // Call write immediately within the user gesture; conversion was completed beforehand.
+      await globalThis.ZetaProfileImageClipboard.writePng(profileClipboardPng);
+      if (!closed && job.epoch === profileEpoch) copyStatus(`‘${job.label}’ 이미지를 복사했습니다. 외부 AI 입력창에 Ctrl+V로 붙여넣은 다음 프롬프트를 복사하세요.`);
+    } catch (error) {
+      if (!closed && job.epoch === profileEpoch) {
+        const detail = globalThis.ZetaProfileImageClipboard?.safeError?.(error)?.message;
+        copyStatus(detail || "이미지를 복사하지 못했습니다. 이 창을 활성화한 뒤 ‘선택 이미지 복사’를 다시 눌러 주세요.", true);
+      }
+    } finally {
+      if (profileCopyJob === job) profileCopyJob = null;
+      if (!closed) updateControls();
+    }
+  });
   function installProfileReference() {
     if (!profileAutoUse || !profileLoaded || busy || !draft || referenceKind === "manual") return;
     if (referenceKind === "profile" && referenceProfileUrl === selectedProfile?.url) return;
@@ -533,6 +578,7 @@
       profilePreviewUrl = imageBlobUrl(normalized);
       ui["profile-image-preview"].src = profilePreviewUrl;
       ui["profile-image-preview-wrap"].hidden = false;
+      prepareProfileClipboard(profileLoaded, meta, epoch);
       if (referenceKind === "manual") {
         profileAutoUse = false;
         profileStatus("프로필 사진을 불러왔습니다. 직접 첨부한 파일은 유지했습니다. 교체하려면 ‘첨부 파일 대신 프로필 이미지 사용’을 누르세요.");
@@ -560,7 +606,7 @@
     fillSelect(ui["profile-image-choice"], profileImages.map((meta, index) => ({ id: String(index), label: meta.label })), String(profileImages.indexOf(selectedProfile)));
     if (!selectedProfile) { flushProfileWork(); updateControls(); return; }
     if (!load) {
-      profileStatus("저장된 프로필 사진 목록을 불러왔습니다. 사진을 보려면 프로필 이미지 불러오기 버튼을 눌러 주세요.");
+      profileStatus("저장된 프로필 사진 목록을 불러왔습니다. ‘프로필 이미지 불러오기’를 누르면 선택한 사진을 받아 미리보기와 복사를 준비합니다.");
       flushProfileWork(); updateControls(); return;
     }
     readSelectedProfile();
@@ -572,7 +618,7 @@
     flushProfileWork(); updateControls();
   }
   ui["profile-image-choice"].addEventListener("change", () => {
-    if (busy) return;
+    if (busy || profileCopyJob) return;
     const chosen = profileImages[Number(ui["profile-image-choice"].value)];
     if (!chosen) return;
     selectedProfile = chosen;

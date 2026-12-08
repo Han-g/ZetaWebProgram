@@ -66,9 +66,20 @@ test("popup reports import rejection and transport errors without false success"
 });
 test("opening an empty generation screen remains independent from importing a profile", async () => {
   const ui = setup(); ui.click("image-settings"); await settle();
-  assert.equal(ui.state.options, 1);
-  assert.equal(ui.state.messages.length, 0);
+  assert.equal(ui.state.options, 0);
+  assert.deepEqual(ui.state.messages, [{ type: "ZETA_IMAGE_SETTINGS_OPEN" }]);
+  assert.deepEqual(ui.state.tabs, []);
   assert.match(ui.elements.status.textContent, /프롬프트·이미지 생성 화면/);
+  assert.match(ui.elements.status.textContent, /빈 화면/);
+});
+
+test("failed direct open returns a retryable error and never falsely reports success", async () => {
+  for (const send of [async () => ({ ok: false }), async () => ({ ok: true }), async () => { throw new Error("private failure"); }]) {
+    const ui = setup({ send }); ui.click("image-settings"); await settle();
+    assert.match(ui.elements.status.textContent, /열지 못했습니다/);
+    assert.equal(ui.elements.status.textContent.includes("private"), false);
+    assert.equal(ui.elements["image-settings"].disabled, false);
+  }
 });
 
 test("popup transport and unknown failures do not mislabel the profile or request a page refresh", async () => {

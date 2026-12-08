@@ -1119,8 +1119,56 @@ function fakeContextStore(initial = null) {
   }) };
 }
 
+test("an applied import is cached without an API key and reopens as references with no character draft", async () => {
+  const store = fakeContextStore(), first = setup({ contextStore: store });
+  await settle();
+  assert.match(first.el["design-context-status"].textContent, /빈 화면/);
+  const sourceUrl = importedContext().sources[0].url;
+  const photo = { label: "보관한 사진", url: "https://image.zeta-ai.io/profile-image/character/luna.webp", sourceUrl };
+  first.importContext(importedContext({ profileImages: [photo], profileImage: photo }));
+  first.fire("prompt-target", "input", "나만의 새 캐릭터 초안");
+  await settle();
+  assert.equal(store.state.writes.length, 1);
+  assert.deepEqual(Object.keys(store.state.saved.context.fields), ["concept", "worldbook", "character"]);
+  assert.equal(JSON.stringify(store.state.saved).includes("나만의 새 캐릭터"), false);
+  first.pagehide();
+  const reopened = setup({ contextStore: store }); await settle();
+  assert.equal(reopened.el["prompt-concept"].value, importedContext().fields.concept);
+  assert.equal(reopened.el["prompt-target"].value, "");
+  assert.equal(reopened.el["design-response-input"].value, "");
+  assert.equal(reopened.state.imageImports.length, 1);
+  assert.equal(reopened.state.imageImports[0].options.load, false);
+  assert.equal(reopened.state.imageImports[0].images[0].url, photo.url);
+  assert.equal(reopened.state.imageImports[0].selectedUrl, photo.url);
+  assert.deepEqual(Object.keys(store.state.saved.context.profileImages[0]), ["url", "sourceUrl", "label"]);
+  assert.equal(reopened.state.paidSubmissions, 0);
+  assert.equal(store.state.writes.length, 1);
+});
 
+test("a pending replacement is not cached until the user applies it", async () => {
+  const store = fakeContextStore(), h = setup({ contextStore: store }); await settle();
+  h.importContext(importedContext()); await settle();
+  const replacement = importedContext({ fields: { concept: "두 번째 프로필", character: "두 번째 인물", worldbook: "" } });
+  h.importContext(replacement); await settle();
+  assert.equal(store.state.writes.length, 1);
+  assert.equal(store.state.saved.context.fields.concept, importedContext().fields.concept);
+  h.fire("keep-current-context", "click"); await settle();
+  assert.equal(store.state.writes.length, 1);
+  h.importContext(replacement); h.fire("apply-imported-context", "click"); await settle();
+  assert.equal(store.state.writes.length, 2);
+  assert.equal(store.state.saved.context.fields.concept, "두 번째 프로필");
+});
 
+test("cache persistence failure preserves imported content and leaves manual prompt generation usable", async () => {
+  const store = { createStore: () => ({ async load() { return null; }, async save() { throw new Error("private storage details"); } }) };
+  const h = setup({ contextStore: store }); await settle();
+  h.importContext(importedContext()); await settle();
+  assert.match(h.el["design-context-status"].textContent, /현재 설정은 사용할 수/);
+  assert.equal(h.el["design-context-status"].textContent.includes("private"), false);
+  h.fire("build-design-request", "click"); h.fire("copy-design-request", "click"); await settle();
+  assert.match(h.state.copied[0], /불러온 도시/);
+  assert.equal(h.el["prompt-concept"].value, importedContext().fields.concept);
+});
 
 test("six button groups and other inputs merge into copied recommendations without overwriting manual fields", async () => {
   const h = setup(); h.importContext(importedContext());

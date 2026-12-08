@@ -178,5 +178,5 @@
     return Object.freeze({ load });
   }
   function load(value, options) { return createLoader().load(value, options); }
-  return Object.freeze({ MAX_BYTES, MAX_PIXELS, MAX_SIDE, ProfileImageError, normalizeMetadata, createLoader, load, safeError });
+  return Object.freeze({ MAX_BYTES, MAX_PIXELS, MAX_SIDE, ProfileImageError, normalizeMetadata, headerDimensions, createLoader, load, safeError });
 });

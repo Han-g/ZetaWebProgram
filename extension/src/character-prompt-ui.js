@@ -139,6 +139,19 @@
       sources: contextSources.map(source => ({ ...source })), profileImages: contextProfileImages.map(image => ({ ...image })),
       warnings: [...contextMeta.warnings], createdAt: contextMeta.createdAt };
   }
+  async function rememberAppliedContext(value, revision) {
+    if (!contextStore) return;
+    try {
+      await contextStore.save(value);
+      if (!designClosed && sourceRevision === revision && !designJob) {
+        contextMessage("읽은 참고 설정을 이 브라우저에 보관했습니다. 새 캐릭터 초안과 추천 결과는 보관하지 않습니다. 이미지 파일은 저장하지 않습니다.");
+      }
+    } catch {
+      if (!designClosed && sourceRevision === revision && !designJob) {
+        contextMessage("현재 설정은 사용할 수 있지만 다시 열기용 참고 설정을 보관하지 못했습니다. 필요한 내용은 파일로 내보내 주세요.", true);
+      }
+    }
+  }
   function updateContextControls() {
     if (!hasContextUI) return;
     const busy = !contextStore || contextStoreBusy || designClosed || !!designJob;
@@ -851,6 +864,9 @@
       : "설정 정보를 불러왔습니다. ‘내가 만들 캐릭터’에 작성한 내용은 유지했습니다.");
     message("작성 양식의 콜론 뒤에 원하는 내용을 적어 주세요. 모든 항목을 채울 필요는 없으며, 역할·성격·관계 등 만들 인물의 특성을 입력한 뒤 ‘추천 반영해 프롬프트 생성’을 누르세요. 빈 항목은 결과에 포함하지 않습니다.");
     updateResultActions();
+    // Manual prompt users need the same source continuity as API users. Cache
+    // only an applied import, never a pending replacement or a character draft.
+    if (!restore) rememberAppliedContext(value, ++sourceRevision);
     return true;
   }
   function importContext(value) {

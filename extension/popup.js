@@ -23,8 +23,9 @@
   }, "확장 프로그램과 연결되지 않았습니다. 확장 팝업을 닫았다가 다시 열어 주세요."));
 
   document.getElementById("image-settings").addEventListener("click", () => run(async () => {
-    await chrome.runtime.openOptionsPage();
-    status.textContent = "프롬프트·이미지 생성 화면을 열었습니다.";
+    const response = await chrome.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
+    if (response?.ok !== true || response.opened !== true) throw new Error("Open failed");
+    status.textContent = "프롬프트·이미지 생성 화면을 열었습니다. 보관한 참고 설정이 있으면 불러오고, 없으면 빈 화면으로 시작합니다.";
   }, "생성 화면을 열지 못했습니다. 확장을 다시 로드해 주세요."));
 
   document.getElementById("open").addEventListener("click", () => run(async () => {

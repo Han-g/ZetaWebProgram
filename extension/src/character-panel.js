@@ -32,7 +32,7 @@
     card.setAttribute("aria-label", "캐릭터 초기 설정");
     const header = el("header"), close = el("button", "접기"); close.type = "button";
     header.append(el("h2", "캐릭터 초기 설정"), close);
-    const hint = el("p", "공개 프로필·설정집에서 정보를 읽고, 만들 캐릭터의 프롬프트와 이미지를 준비합니다."); hint.className = "hint";
+    const hint = el("p", "공개 프로필의 설정과 설정집 링크를 읽어 캐릭터를 준비합니다. 먼저 불러오지 않아도 생성 화면을 열 수 있으며, 보관한 참고 설정이 있으면 복원하고 없으면 빈 화면으로 시작합니다."); hint.className = "hint";
     const actions = el("div"); actions.className = "actions";
     const importButton = el("button", "설정 정보 불러오기"), optionsButton = el("button", "프롬프트·이미지 생성 열기");
     importButton.type = optionsButton.type = "button"; importButton.className = "primary";

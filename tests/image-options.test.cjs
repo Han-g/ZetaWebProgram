@@ -36,7 +36,7 @@ function setup(overrides = {}) {
   const state = {
     settings: clone(core.DEFAULT_SETTINGS), credentials: { google: { hasKey: false }, openai: { hasKey: false } },
     messages: [], permissions: new Set(), permissionCalls: [], gesture: false, saveError: null, keyError: null,
-    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: []
+    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: [], clipboardWrites: []
   };
   const chrome = {
     runtime: { async sendMessage(message) {
@@ -86,6 +86,14 @@ function setup(overrides = {}) {
     }
   };
   const context = { ZetaImageSettingsCore: core,
+    ZetaProfileImageClipboard: {
+      preparePng: image => overrides.preparePng ? overrides.preparePng(image) : Promise.resolve(new Blob([Buffer.from(image.dataBase64, "base64")], { type: "image/png" })),
+      writePng: blob => {
+        state.clipboardWrites.push({ blob, gesture: state.gesture });
+        return overrides.writePng ? overrides.writePng(blob) : Promise.resolve();
+      },
+      safeError: () => ({ message: "이미지를 복사하지 못했습니다. 다시 눌러 주세요." })
+    },
     ZetaProfileImageLoader: overrides.missingProfileLoader ? undefined : {
       load: (meta, options) => {
         state.profileReads.push({ meta: clone(meta), signal: options.signal });
@@ -100,7 +108,7 @@ function setup(overrides = {}) {
     URL: { createObjectURL: blob => { const url = `blob:test-${state.objectUrls.length + 1}`; state.objectUrls.push({ url, blob }); return url; },
       revokeObjectURL: url => state.revokedUrls.push(url) },
     addEventListener: (type, callback) => { (state.pageListeners[type] ??= []).push(callback); }, document: {
-    getElementById: id => elements[id], createElement: () => new Element()
+    getElementById: id => elements[id], createElement: tagName => Object.assign(new Element(), { tagName: tagName.toUpperCase() })
   }, fetch() { throw new Error("Settings must never call an external API"); } };
   vm.runInNewContext(script, context, { filename: "options.js" });
   function fire(id, type, value) {
@@ -437,6 +445,78 @@ const profileMeta = (name = "luna", source = "fantasy-world") => ({ label: `${na
   url: `https://image.zeta-ai.io/profile-image/${name}.webp`, sourceUrl: `https://zeta-ai.io/ko/plots/${source}/profile` });
 const anotherPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=";
 
+test("cached photo list leaves full-size API reference opt-in while thumbnails are managed separately", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta()], undefined, { load: false }); await settle();
+  assert.equal(h.elements["profile-image-card"].hidden, false);
+  assert.equal(h.state.profileReads.length, 0);
+  assert.equal(h.state.clipboardWrites.length, 0);
+  assert.equal(h.elements["copy-profile-image"].disabled, true);
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
+  h.fire("use-profile-image", "click"); await settle();
+  assert.equal(h.state.profileReads.length, 1);
+  assert.equal(h.elements["copy-profile-image"].disabled, false);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("profile copy writes actual PNG during the click without an API key or a generation request", async () => {
+  const h = setup(); await settle();
+  assert.equal(h.elements["copy-profile-image"].disabled, true);
+  h.importProfileImages([profileMeta()]); await settle();
+  assert.equal(h.elements["copy-profile-image"].disabled, false);
+  assert.equal(h.state.clipboardWrites.length, 0);
+  h.fire("copy-profile-image", "click"); await settle();
+  assert.equal(h.state.clipboardWrites.length, 1);
+  assert.equal(h.state.clipboardWrites[0].gesture, true);
+  assert.equal(h.state.clipboardWrites[0].blob.type, "image/png");
+  assert.deepEqual(Buffer.from(await h.state.clipboardWrites[0].blob.arrayBuffer()), Buffer.from(pngBase64, "base64"));
+  assert.equal(h.state.networkRequests.length, 0);
+  assert.match(h.elements["profile-copy-status"].textContent, /복사했습니다/);
+});
+
+test("late PNG preparation cannot copy a previous selection and duplicate copy clicks are ignored", async () => {
+  const first = deferred(), write = deferred(); let preparations = 0;
+  const second = new Blob(["second"], { type: "image/png" });
+  const h = setup({ preparePng: () => ++preparations === 1 ? first.promise : Promise.resolve(second), writePng: () => write.promise });
+  await settle(); h.importProfileImages([profileMeta("first"), profileMeta("second")]); await settle();
+  assert.equal(h.elements["copy-profile-image"].disabled, true);
+  h.fire("profile-image-choice", "change", "1"); await settle();
+  first.resolve(new Blob(["old"], { type: "image/png" })); await settle();
+  h.fire("copy-profile-image", "click"); h.fire("copy-profile-image", "click");
+  assert.equal(h.state.clipboardWrites.length, 1);
+  assert.equal(h.state.clipboardWrites[0].blob, second);
+  assert.equal(h.elements["profile-image-choice"].disabled, true);
+  write.resolve(); await settle();
+  assert.match(h.elements["profile-copy-status"].textContent, /second/);
+  h.importProfileImages([]); await settle();
+  assert.equal(h.elements["copy-profile-image"].disabled, true);
+  h.fire("copy-profile-image", "click");
+  assert.equal(h.state.clipboardWrites.length, 1);
+});
+
+test("copy errors allow retry without changing the image or exposing exception text", async () => {
+  let attempts = 0;
+  const h = setup({ writePng: async () => { if (++attempts === 1) throw new Error("private-sentinel"); } });
+  await settle(); h.importProfileImages([profileMeta()]); await settle();
+  const preview = h.elements["profile-image-preview"].src;
+  h.fire("copy-profile-image", "click"); await settle();
+  assert.equal(h.elements["copy-profile-image"].disabled, false);
+  assert.match(h.elements["profile-copy-status"].textContent, /다시 눌러/);
+  assert.ok(!h.elements["profile-copy-status"].textContent.includes("private-sentinel"));
+  assert.equal(h.elements["profile-image-preview"].src, preview);
+  h.fire("copy-profile-image", "click"); await settle();
+  assert.match(h.elements["profile-copy-status"].textContent, /복사했습니다/);
+});
+
+test("page close discards pending PNG conversion without writing the clipboard", async () => {
+  const conversion = deferred(), h = setup({ preparePng: () => conversion.promise });
+  await settle(); h.importProfileImages([profileMeta()]); await settle();
+  for (const listener of h.state.pageListeners.pagehide) listener();
+  conversion.resolve(new Blob(["late"], { type: "image/png" })); await settle();
+  h.fire("copy-profile-image", "click");
+  assert.equal(h.state.clipboardWrites.length, 0);
+});
+
 test("imported profile image is previewed and attached on paid generation with only the operation auto-saved", async () => {
   const h = setup(), { elements: el, state, fire } = h;
   await settle(); await readyForRequests(h);
@@ -470,7 +550,7 @@ test("initial settings loading delays attachment selection without losing an alr
   assert.equal(h.elements["reference-preview-wrap"].hidden, false);
 });
 
-test("multiple profile photos load only the selected one and late results cannot replace a newer selection", async () => {
+test("full-size profile preview loads only the selected image and late results cannot replace a newer selection", async () => {
   const first = deferred();
   const h = setup({ loadProfile: meta => meta.url.includes("luna") ? first.promise
     : Promise.resolve({ mimeType: "image/png", dataBase64: anotherPng }) });
@@ -610,18 +690,4 @@ test("page close aborts a pending image read and ignores its late result", async
   pending.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
   assert.equal(h.state.objectUrls.length, 0);
   assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
-});
-
-test("cached photo metadata waits for explicit loading without attaching an API reference", async () => {
-  const h = setup(); await settle();
-  h.importProfileImages([profileMeta()], undefined, { load: false }); await settle();
-  assert.equal(h.elements["profile-image-card"].hidden, false);
-  assert.equal(h.state.profileReads.length, 0);
-  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
-  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
-  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
-  h.fire("use-profile-image", "click"); await settle();
-  assert.equal(h.state.profileReads.length, 1);
-  assert.equal(h.elements["profile-image-preview-wrap"].hidden, false);
-  assert.equal(h.state.networkRequests.length, 0);
 });

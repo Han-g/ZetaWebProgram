@@ -19,10 +19,11 @@ function area(values) {
 }
 function worker(localValues = {}, sessionValues = {}) {
   let listener;
-  const calls = { opened: 0, network: 0 };
+  const calls = { opened: 0, created: [], network: 0 };
   const chrome = {
-    runtime: { id: extensionId, onMessage: { addListener(value) { listener = value; } },
+    runtime: { id: extensionId, getURL: file => `chrome-extension://${extensionId}/${file}`, onMessage: { addListener(value) { listener = value; } },
       async openOptionsPage() { calls.opened++; } },
+    tabs: { async create(options) { calls.opened++; calls.created.push(structuredClone(options)); return { id: 10 }; } },
     storage: { local: area(localValues), session: area(sessionValues) }
   };
   const context = vm.createContext({ chrome, URL, TextEncoder, crypto: webcrypto,
@@ -89,8 +90,24 @@ test("site may open settings but cannot supply an alternative settings URL", asy
   const instance = worker();
   assert.equal((await instance.send({ type: "ZETA_IMAGE_SETTINGS_OPEN", url: "https://invalid.example/" }, siteSender)).ok, true);
   assert.equal(instance.calls.opened, 1);
+  assert.deepEqual(instance.calls.created, [{ url: `chrome-extension://${extensionId}/options.html`, active: true }]);
   assert.equal((await instance.send({ type: "ZETA_IMAGE_SETTINGS_OPEN" }, { ...siteSender, id: "other" })).ok, false);
   assert.equal(instance.calls.opened, 1);
+});
+
+test("popup can open a fresh token-free generation page without a collected profile or storage access", async () => {
+  const instance = worker({ pinnedMemory: { pinned: true } });
+  const sender = { id: extensionId, url: `chrome-extension://${extensionId}/popup.html` };
+  assert.deepEqual(await instance.send({ type: "ZETA_IMAGE_SETTINGS_OPEN" }, sender), { ok: true, opened: true });
+  assert.deepEqual(instance.calls.created, [{ url: `chrome-extension://${extensionId}/options.html`, active: true }]);
+  assert.deepEqual(instance.localValues, { pinnedMemory: { pinned: true } });
+  assert.deepEqual(instance.sessionValues, {});
+  assert.equal(instance.calls.network, 0);
+  for (const invalid of [{ ...sender, id: "another" }, { ...sender, frameId: 1 },
+    { ...sender, url: sender.url + "?redirect=elsewhere" }, { ...sender, url: `https://zeta-ai.io/popup.html` }]) {
+    assert.equal((await instance.send({ type: "ZETA_IMAGE_SETTINGS_OPEN" }, invalid)).ok, false);
+  }
+  assert.equal(instance.calls.created.length, 1);
 });
 
 test("stale settings revisions fail without undoing newer provider selection", async () => {

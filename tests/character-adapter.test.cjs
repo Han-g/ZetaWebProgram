@@ -40,6 +40,15 @@ test("top page installs a dormant panel; frames install neither reader nor dupli
   assert.equal(frame.state.reads.length, 0);
 });
 
+test("the panel opens a generation page from a chat without ever reading profile settings", async () => {
+  const f = fixture();
+  f.win.location.href = "https://zeta-ai.io/ko/rooms/current-room";
+  f.state.source = null;
+  await f.state.callbacks.onOpenOptions();
+  assert.deepEqual(f.state.reads, []);
+  assert.deepEqual(f.state.sends, [{ type: "ZETA_IMAGE_SETTINGS_OPEN" }]);
+});
+
 test("own popup opens panel and current SPA URL is read on demand, without legacy observer routes", async () => {
   const f = fixture();
   assert.equal(await f.dispatch({ type: "ZETA_CHARACTER_PANEL_OPEN" }, { id: "foreign" }), undefined);

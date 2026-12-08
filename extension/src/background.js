@@ -20,6 +20,13 @@ function allowedSiteSender(sender) {
   } catch { return false; }
 }
 
+function allowedOptionsLauncher(sender) {
+  if (allowedSiteSender(sender)) return true;
+  // The toolbar popup may open a blank/cached page even when no Zeta tab exists.
+  return sender?.id === chrome.runtime.id && (sender.frameId === undefined || sender.frameId === 0)
+    && sender.url === chrome.runtime.getURL("popup.html");
+}
+
 async function handleImageSettings(message) {
   if (message.type === "ZETA_IMAGE_SETTINGS_GET") return imageSettingsStore.get();
   if (message.type === "ZETA_IMAGE_SETTINGS_SAVE") return imageSettingsStore.save(message.settings, message.expectedRevision);
@@ -66,11 +73,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message?.type === "ZETA_IMAGE_SETTINGS_OPEN") {
-    if (!allowedSiteSender(sender)) {
+    if (!allowedOptionsLauncher(sender)) {
       sendResponse({ ok: false, error: "지원되는 제타 페이지에서 설정 화면을 열어 주세요." });
       return;
     }
-    chrome.runtime.openOptionsPage().then(() => sendResponse({ ok: true }))
+    // A fresh page has no consumed, one-time character-context token. Existing
+    // pages and their unsaved drafts remain untouched; this page restores sources.
+    chrome.tabs.create({ url: chrome.runtime.getURL("options.html"), active: true })
+      .then(() => sendResponse({ ok: true, opened: true }))
       .catch(() => sendResponse({ ok: false, error: "확장 설정 화면을 열지 못했습니다." }));
     return true;
   }
