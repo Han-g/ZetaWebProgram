@@ -39,12 +39,12 @@
     "설정끼리 충돌하거나 확정되지 않은 항목은 어느 쪽도 사실로 단정하지 말고 해당 부분의 구체적인 묘사를 피하세요. 빈 항목을 새로운 캐릭터 설정으로 채우지 마세요.",
     "이미지에 요청하지 않은 글자나 로고를 넣지 마세요."
   ].join("\n");
-  const LINKED_LOREBOOK_RULE = "설정집·세계관에는 참고할 설정집 링크만 첨부되어 있으며 본문은 포함되지 않았습니다. 링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고, 제공된 나머지 설정과 실제 첨부 이미지만 참고하세요.";
+  const LINKED_LOREBOOK_RULE = "설정집은 링크만 제공되며 본문은 포함되지 않았습니다. 링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고 확인된 자료만 사용하세요.";
   const PROFILE_IMAGE_RULE = [
     "[캐릭터 이미지 필수 참고]",
-    "이미지 생성 전에 [참고 설정 링크]의 ‘캐릭터 설정’ 프로필을 열고, 그 안에 공개된 캐릭터 이미지들을 반드시 확인하여 시각적 참고 자료로 사용하세요. 텍스트 설정만으로 이미지 참고를 대신하지 마세요.",
-    "확인한 이미지들의 화풍·선화·색감·신체 비율·의상 표현을 참고하되, 만들 캐릭터에 직접 지정한 외형과 정체성을 우선하세요. 참고 인물을 주인공으로 대신 그리거나 여러 인물의 외형을 하나로 섞지 마세요.",
-    "실제 첨부된 참조 이미지가 있으면 반드시 함께 참고하세요. 프로필 링크를 열 수 없을 때는 실제 첨부 이미지를 기준으로 삼으세요. 링크의 이미지와 첨부 이미지를 모두 확인할 수 없다면 이미지를 확인했다고 가정하지 말고, 생성을 진행하기 전에 참고 이미지 첨부를 요청하세요."
+    "‘캐릭터 설정’ 링크의 공개된 캐릭터 이미지들을 반드시 확인하고 화풍·선화·색감·신체 비율·의상 표현을 참고하세요. 텍스트 설정만으로 이미지 참고를 대신하지 마세요.",
+    "만들 캐릭터에 직접 지정한 외형과 정체성을 우선하세요. 참고 인물을 주인공으로 대체하거나 여러 인물의 외형을 하나로 섞지 마세요.",
+    "실제 첨부된 참조 이미지가 있으면 반드시 함께 참고하세요. 프로필 링크를 열 수 없을 때는 실제 첨부 이미지를 기준으로 삼으세요. 둘 다 확인할 수 없다면 이미지를 확인했다고 가정하지 말고, 생성을 진행하기 전에 참고 이미지 첨부를 요청하세요."
   ].join("\n");
   function hasProfileSource(sources) {
     return sources.some(source => /\/plots\/[^/]+\/profile$/.test(new URL(source.url).pathname));
@@ -57,6 +57,10 @@
   }
   function numberedLorebooks(sources) {
     return sources.map((source, index) => `설정집 ${index + 1}: ${source.url}`).join("\n");
+  }
+  function remainingSourceLinks(sources, lorebooks) {
+    const alreadyListed = new Set(lorebooks.map(source => source.url));
+    return sources.filter(source => !alreadyListed.has(source.url));
   }
 
   function compose(value, limits, sources = []) {
@@ -84,7 +88,8 @@
     const sections = Object.keys(FIELD_LIMITS)
       .filter(field => fields[field])
       .map(field => `[${LABELS[field]}]\n${fields[field]}`);
-    if (sources.length) sections.push(`[참고 설정 링크]\n${sources.map(source => `${source.label}: ${source.url}`).join("\n")}`);
+    const sourceLinks = remainingSourceLinks(sources, lorebooks);
+    if (sourceLinks.length) sections.push(`[참고 설정 링크]\n${sourceLinks.map(source => `${source.label}: ${source.url}`).join("\n")}`);
     const rules = [RULES, ...(lorebooks.length ? [LINKED_LOREBOOK_RULE] : []),
       ...(hasProfileSource(sources) ? [PROFILE_IMAGE_RULE] : [])].join("\n");
     const prompt = `${rules}\n\n${sections.join("\n\n")}`;
@@ -167,7 +172,7 @@
     return { recommendation, sources: normalizeSources(value.sources) };
   }
 
-  function buildCharacterPrompt(value, options = {}) {
+  function analyzeCharacterPrompt(value, options = {}) {
     if (!value || typeof value !== "object" || Array.isArray(value)
       || Object.keys(value).some(key => !Object.prototype.hasOwnProperty.call(CHARACTER_FIELD_LIMITS, key))) {
       throw new TypeError("프롬프트 입력 형식이 올바르지 않습니다. 화면에 표시된 설정 항목만 입력해 주세요.");
@@ -189,35 +194,53 @@
     }
     if (!input.target) throw new Error("만들 캐릭터의 역할·성격·관계를 입력해 주세요. 누구를 만들지 정해야 프롬프트를 생성할 수 있습니다.");
     const rules = [
-      "아래 [만들 캐릭터]에 지정한 인물을 주인공으로 하는 이미지 1장을 만들어 주세요.",
-      "[참고 자료]의 대화 상대·기존 등장인물은 세계관과 관계를 이해하기 위한 배경 정보입니다. 이들을 이미지의 주인공으로 대신 만들거나, 여러 인물의 외형을 하나로 섞지 마세요.",
-      "사용자가 만들 캐릭터에 지정한 역할·성격·관계와 외형을 반영하고, 의상·배경·장면은 참고 세계관의 시대와 규칙에 맞추세요.",
-      "요청한 특성과 세계관에 충돌이 있으면 기존 설정을 임의로 바꾸지 말고, 충돌하는 부분의 구체적인 묘사를 피하세요. 미정인 관계·능력·사건을 사실로 단정하지 마세요.",
-      "이미지에 요청하지 않은 글자나 로고를 넣지 마세요."
+      "아래 [만들 캐릭터]에 지정한 인물의 이미지 1장을 만드세요. [참고 자료]는 세계관·관계의 배경 정보입니다.",
+      "기존 등장인물을 이미지의 주인공으로 대신 만들거나, 여러 인물의 외형을 하나로 섞지 마세요. 직접 지정한 역할·성격·관계·외형을 반영하고 의상·배경·장면은 세계관에 맞추세요.",
+      "설정 충돌은 임의로 해결하지 말고 모순되는 묘사를 피하세요. 미정인 관계·능력·사건을 사실로 단정하지 말고 요청하지 않은 글자·로고를 넣지 마세요."
     ];
     if (Object.values(recommendation).some(Boolean)) rules.push(
-      "[만들 캐릭터 · 추천] 항목은 새 인물을 구체화하기 위한 제안입니다. 세계관의 명시된 금지·제한을 우선 지키고, 사용자가 직접 지정한 특성을 추천안보다 우선 반영하세요.",
-      "추천 성격은 표정·자세·분위기로 표현하고, 추천 능력은 세계관에서 허용되는 범위의 소품·행동·효과로 표현하세요. 기존 등장인물의 능력이나 관계를 새 인물의 확정된 사실로 옮기지 마세요."
+      "추천은 새 인물을 위한 제안입니다. 세계관의 금지·제한을 우선 지키고, 사용자가 직접 지정한 특성을 추천안보다 우선 반영하세요.",
+      "성격은 표정·자세·분위기로, 능력은 허용되는 소품·행동·효과로 표현하세요. 기존 등장인물의 능력이나 관계를 새 인물의 확정된 사실로 옮기지 마세요."
     );
-    if (sources.length) rules.push(
+    if (hasProfileSource(sources)) rules.push(
       "[참고 설정 링크]는 자료의 출처입니다. 링크 첨부는 이미지 파일 첨부나 자동 열람을 뜻하지 않습니다."
     );
     if (lorebooks.length) rules.push(LINKED_LOREBOOK_RULE);
     if (hasProfileSource(sources)) rules.push(PROFILE_IMAGE_RULE);
-    const sections = Object.keys(CHARACTER_FIELD_LIMITS).filter(key => input[key])
-      .map(key => `[${CHARACTER_LABELS[key]}]\n${input[key]}`);
+    const sections = [];
+    const addSection = (key, label, text) => sections.push({ key, label, text: `[${label}]\n${text}` });
+    for (const key of Object.keys(CHARACTER_FIELD_LIMITS)) {
+      if (input[key]) addSection(key, CHARACTER_LABELS[key], input[key]);
+    }
+    // Only identical emitted text is redundant. Keep distinct user/recommended
+    // appearances in full; never rewrite either input to make them match.
+    const deduplicatedAppearance = !!input.appearance && input.appearance === recommendation.appearance;
     for (const [key, label] of Object.entries(RECOMMENDATION_LABELS)) {
-      if (recommendation[key]) sections.push(`[만들 캐릭터 · 추천 ${label}]\n${recommendation[key]}`);
+      if (recommendation[key] && !(key === "appearance" && deduplicatedAppearance)) {
+        addSection(`recommendation-${key}`, `만들 캐릭터 · 추천 ${label}`, recommendation[key]);
+      }
     }
-    if (sources.length) sections.push(`[참고 설정 링크]\n${sources.map(source => `${source.label}: ${source.url}`).join("\n")}`);
-    const prompt = `${rules.join("\n")}\n\n${sections.join("\n\n")}`;
-    if (prompt.length > MAX_PROMPT_CHARS) {
-      throw new RangeError("완성된 프롬프트가 6,000자를 초과했습니다. 참고 자료나 원하는 특성을 줄여 주세요. 내용을 자동으로 잘라내지 않습니다.");
+    const sourceLinks = remainingSourceLinks(sources, lorebooks);
+    if (sourceLinks.length) addSection("sources", "참고 설정 링크", sourceLinks.map(source => `${source.label}: ${source.url}`).join("\n"));
+    const rulesText = rules.join("\n");
+    const prompt = `${rulesText}\n\n${sections.map(section => section.text).join("\n\n")}`;
+    const parts = [{ key: "rules", label: hasProfileSource(sources) ? "자동 안내 · 이미지 필수 참조 포함" : "자동 안내", chars: rulesText.length },
+      ...sections.map(({ key, label, text }) => ({ key, label, chars: text.length })),
+      { key: "formatting", label: "항목 사이 줄바꿈", chars: sections.length * 2 }];
+    const totalChars = prompt.length;
+    return { prompt, totalChars, limit: MAX_PROMPT_CHARS,
+      excessChars: Math.max(0, totalChars - MAX_PROMPT_CHARS), remainingChars: Math.max(0, MAX_PROMPT_CHARS - totalChars),
+      withinLimit: totalChars <= MAX_PROMPT_CHARS, parts, deduplicatedAppearance };
+  }
+  function buildCharacterPrompt(value, options = {}) {
+    const result = analyzeCharacterPrompt(value, options);
+    if (!result.withinLimit) {
+      throw new RangeError(`완성된 프롬프트가 6,000자를 초과했습니다. 총 ${result.totalChars.toLocaleString("ko-KR")}자 · ${result.excessChars.toLocaleString("ko-KR")}자 초과입니다. 내용을 자동으로 잘라내지 않습니다.`);
     }
-    return prompt;
+    return result.prompt;
   }
 
   return Object.freeze({ MAX_PROMPT_CHARS, MAX_SOURCE_CHARS, FIELD_LIMITS, TARGET_LIMIT, CHARACTER_FIELD_LIMITS, CHARACTER_TEMPLATES, cleanCharacterField,
     RECOMMENDATION_LIMIT, MAX_SOURCE_LINKS, normalizeSources, getLorebookSources,
-    buildPrompt, buildScreenPrompt, buildCharacterPrompt });
+    buildPrompt, buildScreenPrompt, buildCharacterPrompt, analyzeCharacterPrompt });
 });

@@ -9,6 +9,7 @@
   const recommendationFields = ["appearance", "personality", "ability"];
   const ids = ["workflow-mode", "workflow-status", "image-workflow", "prompt-workflow", "generation-form", "cancel-request",
     "local-prompt-form", "local-prompt-status", "local-prompt-result", "local-prompt-output", "local-prompt-count",
+    "prompt-budget-total", "prompt-budget-note", "prompt-budget-details", "prompt-budget-parts",
     "build-local-prompt", "copy-local-prompt", "apply-local-prompt", "image-prompt",
     "character-import-status", "character-import-time", "character-import-sources", "character-import-warnings",
     "character-import-pending", "apply-imported-context", "keep-current-context",
@@ -51,6 +52,49 @@
   }
   function values() { return Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value])); }
   function recommendationValues() { return Object.fromEntries(recommendationFields.map(key => [key, ui[`recommendation-${key}`].value])); }
+  function effectivePromptInput(input, summary = appliedDesign) {
+    return summary ? { ...input,
+      concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${summary.referenceSummary.concept}`,
+      character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${summary.referenceSummary.character}`,
+      worldbook: "" } : input;
+  }
+  function updatePromptBudget() {
+    const total = ui["prompt-budget-total"], note = ui["prompt-budget-note"];
+    try {
+      if (!Core?.analyzeCharacterPrompt) throw new Error("프롬프트 길이 계산 모듈을 불러오지 못했습니다. 확장을 다시 로드한 뒤 생성 화면을 열어 주세요.");
+      if (!currentDesignSummary()) throw new Error("참고 설정이 바뀌어 선택한 요약을 사용할 수 없습니다. 캐릭터 유형 추천을 새로 받거나 로컬 추천으로 교체해 주세요.");
+      const input = values();
+      let summary = appliedDesign, selected = recommendationValues(), automatic = false;
+      if (!currentRecommendation()) {
+        if (recommendation && recommendationEdited) throw new Error("편집한 추천을 현재 입력에 유지할지 먼저 선택해 주세요. 결정 전에는 생성할 요청문의 합계를 계산하지 않습니다.");
+        if (!Recommendation?.recommend) throw new Error("로컬 추천 모듈을 불러오지 못해 생성할 요청문의 합계를 계산할 수 없습니다.");
+        // Predict the same local recommendation as submit, without adopting it,
+        // overwriting edits, changing the selected summary, or performing any I/O.
+        const next = Recommendation.recommend(input, { variant: 0, sources: contextSources });
+        selected = Object.fromEntries(recommendationFields.map(key => [key, next[key]]));
+        summary = null; automatic = true;
+      }
+      const analysis = Core.analyzeCharacterPrompt(effectivePromptInput(input, summary), { recommendation: selected, sources: contextSources });
+      total.textContent = `총 ${analysis.totalChars.toLocaleString("ko-KR")} / ${analysis.limit.toLocaleString("ko-KR")}자 · ${analysis.withinLimit
+        ? `${analysis.remainingChars.toLocaleString("ko-KR")}자 남음` : `${analysis.excessChars.toLocaleString("ko-KR")}자 초과`}`;
+      total.classList.toggle("error", !analysis.withinLimit);
+      note.textContent = [automatic ? "생성 버튼에서 사용할 로컬 추천을 포함해 미리 계산했습니다. 입력칸과 추천 초안은 변경하지 않았습니다."
+        : "현재 적용된 캐릭터와 추천 기준입니다. 위에서 편집 중인 후보는 적용 버튼을 누른 뒤 반영됩니다.",
+        analysis.deduplicatedAppearance ? "같은 외형은 한 번만 포함합니다." : "",
+        "자동 안내·참고 링크·서식도 합계에 포함합니다. 작성한 내용은 자동으로 줄이지 않습니다."].filter(Boolean).join(" ");
+      ui["prompt-budget-parts"].replaceChildren(...analysis.parts.map(part => {
+        const row = document.createElement("li"); row.textContent = `${part.label}: ${part.chars.toLocaleString("ko-KR")}자`; return row;
+      }));
+      ui["prompt-budget-details"].hidden = false;
+    } catch (error) {
+      total.textContent = "총 글자 수 계산 대기";
+      total.classList.toggle("error", true);
+      note.textContent = typeof error?.message === "string" && error.message.length <= 500
+        ? error.message : "설정과 캐릭터 입력을 확인한 뒤 다시 계산해 주세요.";
+      ui["prompt-budget-parts"].replaceChildren();
+      ui["prompt-budget-details"].hidden = true;
+    }
+  }
   function inputFingerprint() { return JSON.stringify([Recommendation?.fingerprint?.(values()), contextSources]); }
   function currentRecommendation() { return !!recommendation && recommendationInputs === inputFingerprint(); }
   function sourceFingerprint() { return JSON.stringify([sourceFields.map(key => ui[`prompt-${key}`].value), contextSources]); }
@@ -121,6 +165,7 @@
     });
   }
   function updateResultActions() {
+    updatePromptBudget();
     ui["copy-local-prompt"].disabled = !fresh();
     ui["apply-local-prompt"].disabled = !fresh();
     for (const button of Object.values(exportUI)) if (button) {
@@ -511,10 +556,7 @@
         }
         makeRecommendation();
       }
-      if (appliedDesign) input = { ...input,
-        concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${appliedDesign.referenceSummary.concept}`,
-        character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${appliedDesign.referenceSummary.character}`,
-        worldbook: "" };
+      input = effectivePromptInput(input);
       generated = Core.buildCharacterPrompt(input, { recommendation: recommendationValues(), sources: contextSources });
       generatedInputs = outputFingerprint();
       ui["local-prompt-output"].value = generated;

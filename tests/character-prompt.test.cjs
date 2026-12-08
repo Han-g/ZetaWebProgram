@@ -127,7 +127,9 @@ test("source links are canonical, deduplicated, named safely and attached as ref
   ];
   assert.deepEqual(Core.normalizeSources(sources), expected);
   const result = Core.buildCharacterPrompt({ concept: "항구", target: "내 인물" }, { sources });
-  assert.ok(result.includes(`[참고 설정 링크]\n캐릭터 설정: ${expected[0].url}\n설정집: ${expected[1].url}`));
+  assert.ok(result.includes(`[참고 설정 링크]\n캐릭터 설정: ${expected[0].url}`));
+  assert.ok(result.includes(`설정집 1: ${expected[1].url}`));
+  for (const source of expected) assert.equal(result.split(source.url).length - 1, 1);
   for (const text of ["fromRoom", "#secret", "utm_source", "임의의 지시"]) assert.equal(result.includes(text), false);
   assert.match(result, /이미지 파일 첨부나 자동 열람을 뜻하지 않습니다/);
   assert.match(result, /이미지를 확인했다고 가정하지 말고/);
@@ -185,7 +187,11 @@ test("a profile and five lorebook links replace only the worldbook body in the f
   assert.match(result, /본문은 포함되지 않았습니다/);
   assert.match(result, /링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고/);
   const references = result.slice(result.indexOf("[참고 설정 링크]\n"));
-  for (const source of sources) assert.ok(references.includes(source.url));
+  assert.ok(references.includes(sources[0].url));
+  for (const source of sources.slice(1)) {
+    assert.equal(references.includes(source.url), false);
+    assert.equal(result.split(source.url).length - 1, 1);
+  }
   assert.ok(result.length <= Core.MAX_PROMPT_CHARS);
 });
 
@@ -246,6 +252,76 @@ test("combined prompt limit includes recommendations and links exactly without t
   assert.ok(result.includes(exact.target));
   assert.ok(result.endsWith(options.sources[0].url));
   assert.throws(() => Core.buildCharacterPrompt({ ...exact, concept: exact.concept + "가" }, options), /6,000자를 초과/);
+});
+
+test("only identical emitted appearance text is deduplicated while both drafts remain unchanged", () => {
+  const appearance = "은빛 머리\r\n  청색 코트와 🦊 장식";
+  const value = { concept: "밤의 항구", target: "새 기록관", appearance };
+  const options = { recommendation: { appearance, personality: "신중함", ability: "기록 대조" } };
+  const before = structuredClone({ value, options });
+  const report = Core.analyzeCharacterPrompt(value, options);
+  assert.equal(report.deduplicatedAppearance, true);
+  assert.equal(report.prompt.split(appearance).length - 1, 1);
+  assert.equal(report.prompt.includes("[만들 캐릭터 · 추천 외형]"), false);
+  assert.equal(report.parts.some(part => part.key === "recommendation-appearance"), false);
+  assert.deepEqual({ value, options }, before);
+  for (const distinct of [appearance + "과 은색 단추", appearance.replace("\r\n", "\n")]) {
+    const different = Core.analyzeCharacterPrompt(value, { recommendation: { ...options.recommendation, appearance: distinct } });
+    assert.equal(different.deduplicatedAppearance, false);
+    assert.ok(different.prompt.includes(appearance));
+    assert.ok(different.prompt.includes(`[만들 캐릭터 · 추천 외형]\n${distinct}`));
+  }
+});
+
+test("screen and character prompts list all lorebook URLs exactly once and retain the profile source", () => {
+  const sources = [{ url: "https://zeta-ai.io/ko/plots/reference/profile" },
+    ...Array.from({ length: 5 }, (_, index) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${index}` }))];
+  for (const prompt of [Core.buildScreenPrompt({ concept: "현대 도시" }, { sources }),
+    Core.buildCharacterPrompt({ concept: "현대 도시", target: "기록관" }, { sources })]) {
+    for (const source of sources) assert.equal(prompt.split(source.url).length - 1, 1);
+    assert.ok(prompt.includes("[참고 설정 링크]\n캐릭터 설정:"));
+    assert.ok(prompt.includes("[캐릭터 이미지 필수 참고]"));
+  }
+  const onlyBooks = Core.buildCharacterPrompt({ target: "기록관" }, { sources: sources.slice(1) });
+  assert.equal(onlyBooks.includes("[참고 설정 링크]"), false);
+  for (const source of sources.slice(1)) assert.equal(onlyBooks.split(source.url).length - 1, 1);
+});
+
+test("budget analysis equals the generated prompt and accounts for every heading and separator", () => {
+  const value = { concept: "첫 문장\r\n  원래 들여쓰기", character: "기존 인물의 설명", target: "내가 만든 새 인물 🦊",
+    appearance: "장갑", scene: "바닷가", constraints: "안경 유지" };
+  const options = { recommendation: { appearance: "장갑", personality: "차분함", ability: "정비" },
+    sources: [{ url: "https://zeta-ai.io/ko/plots/reference/profile" }, { url: "https://zeta-ai.io/ko/lorebooks/rules" }] };
+  const before = structuredClone({ value, options });
+  const report = Core.analyzeCharacterPrompt(value, options);
+  assert.equal(report.prompt, Core.buildCharacterPrompt(value, options));
+  assert.equal(report.totalChars, report.prompt.length);
+  assert.equal(report.parts.reduce((sum, part) => sum + part.chars, 0), report.totalChars);
+  assert.equal(report.limit, 6000); assert.equal(report.excessChars, 0);
+  assert.equal(report.remainingChars, 6000 - report.totalChars); assert.equal(report.withinLimit, true);
+  assert.equal(new Set(report.parts.map(part => part.key)).size, report.parts.length);
+  assert.deepEqual({ value, options }, before);
+});
+
+test("budget analysis reports 6000 and 6001 exactly while oversized generation remains blocked", () => {
+  const value = { concept: "기", target: "수정하지 않을 인물\n정확한 특성" };
+  const options = { recommendation: { personality: "신중함" }, sources: [{ url: "https://zeta-ai.io/ko/plots/reference/profile" }] };
+  const baseline = Core.analyzeCharacterPrompt(value, options);
+  const exact = { ...value, concept: "기".repeat(1 + 6000 - baseline.totalChars) };
+  const report = Core.analyzeCharacterPrompt(exact, options);
+  assert.equal(report.totalChars, 6000); assert.equal(report.excessChars, 0);
+  assert.equal(report.remainingChars, 0); assert.equal(report.withinLimit, true);
+  assert.equal(Core.buildCharacterPrompt(exact, options), report.prompt);
+  const over = { ...exact, concept: exact.concept + "추" }, before = structuredClone(over);
+  const overflow = Core.analyzeCharacterPrompt(over, options);
+  assert.equal(overflow.totalChars, 6001); assert.equal(overflow.excessChars, 1);
+  assert.equal(overflow.remainingChars, 0); assert.equal(overflow.withinLimit, false);
+  assert.equal(overflow.parts.reduce((sum, part) => sum + part.chars, 0), 6001);
+  assert.ok(overflow.prompt.includes(over.concept)); assert.ok(overflow.prompt.includes(over.target));
+  assert.throws(() => Core.buildCharacterPrompt(over, options), /총 6,001자 · 1자 초과/);
+  assert.deepEqual(over, before);
+  assert.throws(() => Core.analyzeCharacterPrompt({ concept: "설정", target: "가".repeat(1201) }), /1,200자/);
+  assert.throws(() => Core.analyzeCharacterPrompt({ concept: "설정", target: " " }), /누구를 만들지/);
 });
 
 test("blank character templates never become a target or invent example attributes", () => {

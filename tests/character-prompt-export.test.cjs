@@ -40,7 +40,7 @@ test("portable JSON and exact TXT use versioned schemas and a fixed safe downloa
   assert.deepEqual(document.recommendation, input.recommendation);
   assert.equal(document.imagePrompt, files.txt.text);
   assert.match(files.txt.text, /\[캐릭터 이미지 필수 참고\]/);
-  assert.match(document.imagePrompt, /생성을 진행하기 전에 참고 이미지 첨부를 요청/);
+  assert.match(document.imagePrompt, /첨부[\s\S]*요청/);
   assert.deepEqual(document.profileImages, []);
   assert.equal(document.selectedDesign, null);
   assert.match(document.referenceNotice, /이미지 파일이나 API 첨부 상태를 포함하지 않/);
@@ -120,4 +120,32 @@ test("metadata and candidate format are checked without accepting caller-control
   const selected = fixture({ selectedDesign: selectedDesign() });
   assert.throws(() => Export.createFiles({ ...selected, selectedDesign: { ...selected.selectedDesign, id: "../secret" } }, metadata), /식별자/);
   assert.throws(() => Export.createFiles({ ...selected, selectedDesign: { ...selected.selectedDesign, apiKey: "secret" } }, metadata), /형식/);
+});
+
+test("deduplicated full prompt and original duplicate field values both survive TXT and JSON export", () => {
+  const sources = [{ label: "캐릭터 설정", url: "https://zeta-ai.io/ko/plots/11111111-1111-4111-8111-111111111111/profile" },
+    ...Array.from({ length: 5 }, (_, n) => ({ label: "설정집", url: `https://zeta-ai.io/ko/lorebooks/22222222-2222-4222-8222-22222222222${n}` }))];
+  const fields = {
+    concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${"가".repeat(800)}`,
+    character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${"나".repeat(800)}`,
+    worldbook: "", target: "다".repeat(394), appearance: "라".repeat(400), scene: "마".repeat(200), constraints: "바".repeat(200)
+  };
+  const recommendation = { appearance: fields.appearance, personality: "사".repeat(400), ability: "아".repeat(400) };
+  const input = fixture({ fields, recommendation, sources });
+  const before = structuredClone(input), budget = Prompt.analyzeCharacterPrompt(fields, { sources, recommendation });
+  const files = Export.createFiles(input, metadata), document = JSON.parse(files.json.text);
+  assert.equal(budget.excessChars, 0);
+  assert.equal(budget.totalChars, files.txt.text.length);
+  assert.equal(files.txt.text, budget.prompt);
+  assert.equal(document.imagePrompt, files.txt.text);
+  assert.deepEqual(document.fields, fields);
+  assert.deepEqual(document.recommendation, recommendation);
+  assert.deepEqual(document.sources, sources);
+  assert.equal(document.fields.appearance, document.recommendation.appearance);
+  assert.equal(files.txt.text.split(fields.appearance).length - 1, 1);
+  for (const { url } of sources) assert.equal(files.txt.text.split(url).length - 1, 1);
+  for (const value of Object.values(fields).filter(Boolean)) assert.ok(files.txt.text.includes(value));
+  assert.match(files.txt.text, /\[캐릭터 이미지 필수 참고\]/);
+  assert.match(files.txt.text, /첨부[\s\S]*요청/);
+  assert.deepEqual(input, before);
 });

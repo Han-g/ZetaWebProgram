@@ -110,9 +110,15 @@
       assert(imageImports.length === 1, "추천 적용이 이미지 참조를 교체함");
     });
     await check("긴 원문은 보존하고 선택한 추천·요약·5개 링크로 6,000자 이내 이미지 요청문 생성", async () => {
+      const before = JSON.stringify(fields()), budget = byId("prompt-budget-total").textContent;
+      assert(/^총 [\d,]+ \/ 6,000자/.test(budget), "생성 전 총 글자 수 표시 누락");
+      assert(!byId("prompt-budget-details").hidden && byId("prompt-budget-parts").children.length > 0, "항목별 분량 표시 누락");
+      assert(byId("prompt-budget-note").textContent.includes("같은 외형은 한 번"), "정확히 중복된 외형 안내 누락");
       submitImagePrompt();
       const prompt = byId("local-prompt-output").value;
       assert(prompt.length > 0 && prompt.length <= 6000, "이미지 요청문 생성 또는 길이 오류");
+      assert(budget.startsWith(`총 ${prompt.length.toLocaleString("ko-KR")} /`), "사전 합계와 실제 결과 길이 불일치");
+      assert(JSON.stringify(fields()) === before, "길이 계산이나 생성이 사용자 입력 변경");
       for (const text of [selected.appearance, selected.personality, selected.ability, response.worldSummary, response.castSummary]) {
         assert(prompt.includes(text), "선택한 추천·설정 요약이 최종 이미지 요청문에 미반영");
       }

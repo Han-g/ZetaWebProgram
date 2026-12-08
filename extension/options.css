@@ -89,6 +89,11 @@ a { color: #c7d2fe; text-underline-offset: 3px; }
 #character-import-warnings { white-space: pre-wrap; color: #fde4b4; }
 #character-import-status.error { color: #fecdd3; }
 .local-prompt-result { border-top: 1px solid #2d3850; margin-top: 24px; padding-top: 8px; }
+.prompt-budget { margin: 16px 0; padding: 16px; border: 1px solid #4b5971; border-radius: 8px; background: #111b2b; }
+.prompt-budget h4 { margin: 0 0 8px; }
+.prompt-budget-total { margin: 0 0 8px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.prompt-budget-total.error { color: #fecdd3; }
+.prompt-budget-parts { margin-bottom: 0; padding-left: 22px; color: #d1d9e8; overflow-wrap: anywhere; }
 #local-prompt-output { min-height: 290px; }
 #local-prompt-status.error, #workflow-status.error { color: #fecdd3; }
 @media (max-width: 760px) { .prompt-fields { grid-template-columns: 1fr; } }

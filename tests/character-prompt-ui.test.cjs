@@ -96,6 +96,68 @@ test("local prompt generation works without Chrome, credentials or provider perm
   assert.equal(state.paidSubmissions, 0);
 });
 
+test("pre-generation budget predicts the exact local recommendation without changing inputs or generating output", () => {
+  const h = setup();
+  h.fire("prompt-concept", "input", "마법이 없는 항구 도시");
+  h.fire("prompt-target", "input", "차분한 성인 기록관");
+  const before = currentDesignFields(h);
+  const suggested = Recommendation.recommend(before, { variant: 0, sources: [] });
+  const recommendation = Object.fromEntries(["appearance", "personality", "ability"].map(key => [key, suggested[key]]));
+  const expected = Core.analyzeCharacterPrompt(before, { recommendation, sources: [] });
+  assert.equal(h.el["prompt-budget-total"].textContent, `총 ${expected.totalChars.toLocaleString("ko-KR")} / 6,000자 · ${expected.remainingChars.toLocaleString("ko-KR")}자 남음`);
+  assert.match(h.el["prompt-budget-note"].textContent, /로컬 추천을 포함해 미리 계산/);
+  assert.equal(h.el["prompt-budget-details"].hidden, false);
+  const sum = h.el["prompt-budget-parts"].children.reduce((n, row) => n + Number(row.textContent.match(/: ([\d,]+)자$/)[1].replaceAll(",", "")), 0);
+  assert.equal(sum, expected.totalChars);
+  for (const key of ["appearance", "personality", "ability"]) assert.equal(h.el[`recommendation-${key}`].value, "");
+  assert.equal(h.el["local-prompt-output"].value, "");
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.equal(h.state.downloads.length, 0); assert.equal(h.state.paidSubmissions, 0);
+  h.fire("local-prompt-form", "submit");
+  assert.equal(h.el["local-prompt-output"].value, expected.prompt);
+  assert.equal(h.el["local-prompt-output"].value.length, expected.totalChars);
+});
+
+test("a valid-input total of 6001 is shown before generation and recovers at exactly 6000 without truncation", () => {
+  const seed = { concept: "가", target: "성인 기록관" };
+  const suggested = Recommendation.recommend(seed, { variant: 0, sources: [] });
+  const recommendation = Object.fromEntries(["appearance", "personality", "ability"].map(key => [key, suggested[key]]));
+  const seedBudget = Core.analyzeCharacterPrompt(seed, { recommendation });
+  const concept = "가".repeat(6001 - seedBudget.totalChars + 1);
+  assert.ok(concept.length <= 6000);
+  const h = setup();
+  h.fire("prompt-concept", "input", concept); h.fire("prompt-target", "input", seed.target);
+  assert.equal(h.el["prompt-budget-total"].textContent, "총 6,001 / 6,000자 · 1자 초과");
+  assert.equal(h.el["prompt-budget-total"].classes.has("error"), true);
+  const before = currentDesignFields(h);
+  h.fire("local-prompt-form", "submit");
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.equal(h.el["local-prompt-output"].value, "");
+  assert.equal(h.el["copy-local-prompt"].disabled, true);
+  assert.match(h.el["local-prompt-status"].textContent, /6,000|초과/);
+  h.fire("prompt-concept", "input", concept.slice(1));
+  assert.equal(h.el["prompt-budget-total"].textContent, "총 6,000 / 6,000자 · 0자 남음");
+  h.fire("local-prompt-form", "submit");
+  assert.equal(h.el["local-prompt-output"].value.length, 6000);
+  assert.ok(h.el["local-prompt-output"].value.includes(concept.slice(1)));
+});
+
+test("invalid fields and stale edited recommendations show an uncomputed reason rather than a false zero total", () => {
+  const h = setup(); h.build();
+  h.fire("recommendation-personality", "input", "사용자가 직접 편집한 차분한 성격");
+  h.fire("prompt-target", "input", "인내심이 강한 지도 제작자");
+  assert.equal(h.el["prompt-budget-total"].textContent, "총 글자 수 계산 대기");
+  assert.match(h.el["prompt-budget-note"].textContent, /편집한 추천.*유지/);
+  assert.equal(h.el["prompt-budget-details"].hidden, true);
+  assert.equal(h.el["recommendation-personality"].value, "사용자가 직접 편집한 차분한 성격");
+  h.fire("keep-recommendation", "click");
+  assert.match(h.el["prompt-budget-total"].textContent, /^총 [\d,]+ \/ 6,000자/);
+  h.fire("recommendation-ability", "input", "가".repeat(601));
+  assert.equal(h.el["prompt-budget-total"].textContent, "총 글자 수 계산 대기");
+  assert.match(h.el["prompt-budget-note"].textContent, /600/);
+  assert.equal(h.el["recommendation-ability"].value.length, 601);
+});
+
 test("applying a prompt updates the image input and mode without submitting a paid request", () => {
   const { el, state, fire, build } = setup();
   build();
@@ -371,7 +433,8 @@ test("five lorebook texts stay local while all six source links survive final ge
   assert.equal(el["prompt-worldbook"].value, worldbook);
   assert.match(el["prompt-worldbook-count"].textContent, /설정집 5개 링크만/);
   const references = output.slice(output.indexOf("[참고 설정 링크]\n"));
-  for (const source of sources) assert.ok(references.includes(source.url));
+  assert.ok(references.includes(sources[0].url));
+  for (const source of sources) assert.equal(output.split(source.url).length - 1, 1);
   fire("apply-local-prompt", "click");
   assert.equal(el["image-prompt"].value, output);
   assert.equal(state.paidSubmissions, 0);
@@ -724,6 +787,29 @@ function chooseDesign(h, id = "candidate-1") {
   button.dispatchEvent({ type: "click" });
   return button;
 }
+
+test("applied summary budget matches generation, updates for edited traits, and never changes original references", () => {
+  const h = setup(), data = importedContext({ fields: { concept: "긴소개".repeat(2400), worldbook: "설정집 링크 참고", character: "등장인물".repeat(1700) } });
+  const { response } = prepareDesign(h, data);
+  parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  const expectedInput = { ...currentDesignFields(h),
+    concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${response.worldSummary}`,
+    character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${response.castSummary}`, worldbook: "" };
+  const recommendation = Object.fromEntries(["appearance", "personality", "ability"].map(key => [key, h.el[`recommendation-${key}`].value]));
+  const budget = Core.analyzeCharacterPrompt(expectedInput, { recommendation, sources: data.sources });
+  assert.match(h.el["prompt-budget-total"].textContent, new RegExp(`^총 ${budget.totalChars.toLocaleString("ko-KR")} /`));
+  assert.match(h.el["prompt-budget-note"].textContent, /같은 외형은 한 번/);
+  for (const key of ["concept", "worldbook", "character"]) assert.equal(h.el[`prompt-${key}`].value, data.fields[key]);
+  h.fire("recommendation-ability", "input", recommendation.ability + " 추가 제한: 야간에만 가능.");
+  const shown = h.el["prompt-budget-total"].textContent;
+  assert.notEqual(shown, `총 ${budget.totalChars.toLocaleString("ko-KR")} / 6,000자 · ${budget.remainingChars.toLocaleString("ko-KR")}자 남음`);
+  h.fire("local-prompt-form", "submit");
+  assert.match(shown, new RegExp(`^총 ${h.el["local-prompt-output"].value.length.toLocaleString("ko-KR")} /`));
+  assert.ok(h.el["local-prompt-output"].value.includes("추가 제한: 야간에만 가능."));
+  h.fire("prompt-concept", "input", data.fields.concept + "새 설정");
+  assert.equal(h.el["prompt-budget-total"].textContent, "총 글자 수 계산 대기");
+  assert.match(h.el["prompt-budget-note"].textContent, /참고 설정이 바뀌어/);
+});
 
 test("export preserves the applied candidate, raw references and public image URLs without following an unapplied selection", async () => {
   const h = setup({ download: async () => 55 }), original = importedContext();
