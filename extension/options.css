@@ -118,3 +118,20 @@ textarea { resize: vertical; min-height: 150px; }
 /* Keep the reuse option readable without stretching its checkbox. */
 .context-reuse-choice { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
 .context-reuse-choice input[type="checkbox"] { width: auto; margin: 0; flex: 0 0 auto; }
+.character-traits { margin-top: 20px; padding: 18px; border: 1px solid #4b5971; border-radius: 10px; background: #111b2b; }
+.character-traits > h4 { margin-top: 0; }
+.character-traits-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+.character-traits-groups > fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid #3f4d66; border-radius: 8px; }
+.character-traits-groups legend { padding: 0 6px; color: #e2e8f0; font-size: 14px; font-weight: 700; }
+.trait-options { display: flex; flex-wrap: wrap; gap: 7px; }
+.trait-option { max-width: 100%; min-height: 40px; padding: 8px 10px; border-color: #566480; background: #1d293e; color: #e2e8f0; overflow-wrap: anywhere; }
+.trait-option::before { display: inline-block; width: 1em; margin-right: .3em; content: ""; }
+.trait-option[aria-pressed="true"] { border-color: #c4b5fd; background: #38315c; color: #f5f3ff; box-shadow: inset 0 0 0 1px #c4b5fd; }
+.trait-option[aria-pressed="true"]::before { content: "✓"; }
+.trait-option:not(:disabled):hover { background: #303a57; }
+.trait-option:focus-visible { outline: 3px solid #e9d5ff; outline-offset: 3px; }
+.trait-custom { margin-top: 10px; }
+.character-traits .actions { margin-top: 12px; }
+#character-traits-summary { margin-bottom: 0; white-space: pre-wrap; }
+#character-traits-error { color: #fecdd3; }
+@media (max-width: 760px) { .character-traits { padding: 14px; } .character-traits-groups { grid-template-columns: 1fr; } }

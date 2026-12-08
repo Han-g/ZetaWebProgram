@@ -8,7 +8,7 @@ const Core = require("../extension/src/character-prompt-core.js");
 const Recommendation = require("../extension/src/character-recommendation-core.js");
 const Design = require("../extension/src/character-design-core.js");
 const Export = require("../extension/src/character-prompt-export-core.js");
-const Traits = undefined;
+const Traits = require("../extension/src/character-traits-core.js");
 const DraftStore = undefined;
 const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
 const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-ui.js"), "utf8");
@@ -1122,12 +1122,119 @@ function fakeContextStore(initial = null) {
 
 
 
+test("six button groups and other inputs merge into copied recommendations without overwriting manual fields", async () => {
+  const h = setup(); h.importContext(importedContext());
+  h.fire("prompt-target", "input", "  손으로 적은 인물\n역할: 관측사  ");
+  h.fire("prompt-appearance", "input", "긴 코트와 수첩");
+  const before = currentDesignFields(h);
+  for (const [key, option] of [["gender", "female"], ["age", "twenties"], ["hairColor", "silver"],
+    ["eyeColor", "other"], ["height", "170s"], ["build", "athletic"]]) h.fire(`trait-${key}-${option}`, "click");
+  assert.equal(h.el["trait-eyeColor-custom"].focused, true);
+  h.fire("trait-eyeColor-custom", "input", "왼쪽은 녹색, 오른쪽은 금색");
+  h.fire("build-design-request", "click"); h.fire("copy-design-request", "click"); await settle();
+  const text = h.state.copied.at(-1);
+  for (const expected of ["성별: 여성", "나이대: 20대", "머리색: 은발", "눈동자색: 왼쪽은 녹색, 오른쪽은 금색",
+    "키: 170cm 이상 180cm 미만", "체격: 탄탄한 체형", "손으로 적은 인물", "긴 코트와 수첩"]) assert.ok(text.includes(expected), expected);
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.equal(h.el["trait-gender-female"].getAttribute("aria-pressed"), "true");
+  assert.equal(h.el["trait-gender-unset"].getAttribute("aria-pressed"), "false");
+  assert.match(h.el["prompt-appearance-count"].textContent, /버튼으로 선택한 조건 포함/);
+  assert.equal(h.state.paidSubmissions, 0);
+});
 
+test("switching and clearing basic conditions removes hidden custom text but preserves manual content", () => {
+  const h = setup(); h.importContext(importedContext());
+  const before = currentDesignFields(h);
+  h.fire("trait-hairColor-other", "click"); h.fire("trait-hairColor-custom", "input", "청록색 <script>색상</script>");
+  h.fire("trait-hairColor-black", "click"); h.fire("build-design-request", "click");
+  assert.ok(h.el["design-request-output"].value.includes("머리색: 흑발"));
+  assert.equal(h.el["design-request-output"].value.includes("청록색"), false);
+  h.fire("trait-hairColor-other", "click");
+  assert.equal(h.el["trait-hairColor-custom"].value, "청록색 <script>색상</script>");
+  h.fire("reset-character-traits", "click");
+  assert.equal(h.el["trait-hairColor-custom"].value, "");
+  assert.equal(h.el["trait-hairColor-unset"].getAttribute("aria-pressed"), "true");
+  assert.equal(h.el["trait-hairColor-custom"].disabled, true);
+  assert.deepEqual(currentDesignFields(h), before);
+  h.fire("build-design-request", "click"); assert.equal(h.el["design-request-output"].value.includes(Traits.BLOCK_LABEL), false);
+});
 
+test("empty and overlong other inputs cannot copy stale requests, call Gemini or generate a prompt", async () => {
+  const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service });
+  h.importContext(importedContext()); h.fire("prompt-target", "input", "성인 기록관");
+  h.fire("build-design-request", "click"); h.fire("local-prompt-form", "submit");
+  const original = h.el["local-prompt-output"].value;
+  h.fire("trait-age-other", "click");
+  for (const value of ["", "가".repeat(81)]) {
+    h.fire("trait-age-custom", "input", value);
+    assert.equal(h.el["character-traits-error"].hidden, false);
+    for (const id of ["copy-design-request", "build-design-request", "recommend-design-api", "copy-local-prompt", "apply-local-prompt"]) assert.equal(h.el[id].disabled, true, id);
+    h.fire("recommend-design-api", "click"); h.fire("local-prompt-form", "submit"); h.fire("copy-design-request", "click"); await settle();
+    assert.equal(service.calls.length, 0); assert.equal(h.state.copied.length, 0);
+    assert.equal(h.el["trait-age-custom"].value, value);
+    assert.equal(h.el["local-prompt-output"].value, original);
+    assert.throws(() => h.getFields());
+  }
+  h.fire("trait-age-custom", "input", "성인, 실제 나이는 240세");
+  assert.equal(h.el["build-design-request"].disabled, false);
+  assert.equal(h.el["character-traits-error"].hidden, true);
+  h.fire("build-design-request", "click"); assert.match(h.el["design-request-output"].value, /나이대: 성인, 실제 나이는 240세/);
+});
 
+test("condition changes cancel pending recommendations and never accept a late result", async () => {
+  const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
+  h.importContext(importedContext()); h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls.length, 1);
+  h.fire("trait-gender-female", "click");
+  assert.equal(service.calls[0].signal.aborted, true);
+  h.fire("trait-gender-unset", "click");
+  pending.resolve(apiResult(service.calls[0])); await settle();
+  assert.equal(h.el["design-results"].hidden, true);
+  assert.equal(h.el["design-response-input"].value, "");
+});
 
+test("selected conditions reach Gemini desired inputs without changing reusable source files", async () => {
+  const store = fakeContextStore(), service = fakeDesignService(async value => apiResult(value));
+  const h = setup({ contextStore: store, designService: service }); h.importContext(importedContext());
+  h.fire("trait-gender-female", "click"); h.fire("recommend-design-api", "click"); await settle();
+  h.fire("trait-gender-male", "click"); h.fire("trait-height-other", "click"); h.fire("trait-height-custom", "input", "172~178cm");
+  h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls.length, 2);
+  const requests = service.calls.map(value => Design.buildRequest(value.fields, { sources: value.sources, count: value.count }));
+  assert.equal(requests[0].contextText, requests[1].contextText);
+  assert.notEqual(requests[0].requestId, requests[1].requestId);
+  assert.match(requests[1].fileRequestText, /성별: 남성/);
+  assert.match(requests[1].fileRequestText, /키: 172~178cm/);
+  assert.equal(JSON.stringify(store.state.saved).includes(Traits.BLOCK_LABEL), false);
+  assert.ok(service.calls.every(value => value.reuseContext));
+});
 
+test("reviewed candidates, final image prompts and JSON exports retain selected conditions", async () => {
+  const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service, download: async () => 77 });
+  h.importContext(importedContext()); h.fire("trait-age-thirties", "click"); h.fire("trait-hairColor-silver", "click");
+  h.fire("recommend-design-api", "click"); await settle(); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  h.fire("local-prompt-form", "submit");
+  assert.match(h.el["local-prompt-output"].value, /나이대: 30대/); assert.match(h.el["local-prompt-output"].value, /머리색: 은발/);
+  h.fire("apply-local-prompt", "click");
+  assert.equal(h.el["image-prompt"].value, h.el["local-prompt-output"].value);
+  h.fire("export-character-json", "click"); await settle();
+  assert.equal(h.state.downloads.length, 1);
+  const exported = JSON.parse(await h.state.blobs[0].blob.text());
+  assert.match(exported.fields.target, /나이대: 30대/); assert.match(exported.fields.appearance, /머리색: 은발/);
+  assert.equal(exported.imagePrompt, h.el["local-prompt-output"].value);
+  assert.equal(h.state.paidSubmissions, 0);
+});
 
+test("manual text plus chosen conditions still obey combined field limits without truncation", () => {
+  const h = setup(); h.importContext(importedContext());
+  const original = "가".repeat(590); h.fire("prompt-appearance", "input", original);
+  h.fire("trait-hairColor-other", "click"); h.fire("trait-hairColor-custom", "input", "은빛에 청록색 그라데이션");
+  h.fire("build-design-request", "click");
+  assert.match(h.el["design-status"].textContent, /600자/);
+  assert.match(h.el["prompt-appearance-count"].textContent, /한도 초과/);
+  assert.equal(h.el["prompt-appearance"].value, original);
+  assert.equal(h.el["trait-hairColor-custom"].value, "은빛에 청록색 그라데이션");
+});
 
 test("Gemini reference mode saves only sources and reopens them without draft restore, image download or API calls", async () => {
   const store = fakeContextStore(), service = fakeDesignService(async value => ({ ...apiResult(value),

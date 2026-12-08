@@ -4,6 +4,7 @@
   const Recommendation = globalThis.ZetaCharacterRecommendationCore;
   const Design = globalThis.ZetaCharacterDesignCore;
   const Export = globalThis.ZetaCharacterPromptExportCore;
+  const Traits = globalThis.ZetaCharacterTraitsCore;
   const sourceFields = ["concept", "worldbook", "character"];
   const fields = [...sourceFields, "target", "appearance", "scene", "constraints"];
   const recommendationFields = ["appearance", "personality", "ability"];
@@ -36,6 +37,11 @@
   const contextUI = Object.fromEntries(["design-reuse-context", "forget-design-context", "design-context-status"]
     .map(id => [id, document.getElementById(id)]));
   const hasContextUI = Object.values(contextUI).every(Boolean);
+  const traitsUI = Object.fromEntries(["character-traits-groups", "character-traits-summary", "character-traits-error", "reset-character-traits"]
+    .map(id => [id, document.getElementById(id)]));
+  const hasTraitsUI = Object.values(traitsUI).every(Boolean) && !!Traits?.inspect && !!Traits?.mergeFields;
+  let traitSelections = {};
+  const traitControls = new Map();
   let contextStore = null, sourceRevision = 0, contextStoreBusy = false;
   let contextMeta = { warnings: [], createdAt: null };
   const incomingContext = (globalThis.location?.hash || "").startsWith("#character-context=");
@@ -57,7 +63,72 @@
     ui["character-import-status"].textContent = text;
     ui["character-import-status"].classList.toggle("error", error);
   }
-  function values() { return Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value])); }
+  function rawValues() { return Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value])); }
+  function traitInfo() { return hasTraitsUI ? Traits.inspect(traitSelections) : { valid: true, errors: [], selectedCount: 0, fingerprint: "" }; }
+  function requireTraits() { const info = traitInfo(); if (!info.valid) throw new Error(info.errors.join(" ")); }
+  function values() { return hasTraitsUI ? Traits.mergeFields(rawValues(), traitSelections, { strict: false }) : rawValues(); }
+  function refreshTraitControls() {
+    if (!hasTraitsUI) return;
+    const info = traitInfo();
+    traitsUI["character-traits-summary"].textContent = info.selectedCount ? info.summary || "기타 내용 입력 대기" : "선택한 조건 없음 · 미정인 항목은 추천에 맡깁니다.";
+    traitsUI["character-traits-error"].textContent = info.errors.join(" ");
+    traitsUI["character-traits-error"].hidden = info.valid;
+    traitsUI["reset-character-traits"].disabled = !info.selectedCount;
+    for (const [key, control] of traitControls) {
+      const selection = traitSelections[key] || { option: "unset", custom: "" };
+      for (const [id, button] of control.buttons) button.setAttribute("aria-pressed", String(selection.option === id));
+      control.customWrap.hidden = selection.option !== "other";
+      control.input.disabled = selection.option !== "other";
+      control.input.setAttribute("aria-invalid", String(!Traits.inspect({ [key]: selection }).valid));
+      control.count.textContent = `${selection.custom.trim().length} / ${Traits.CUSTOM_LIMIT}자`;
+    }
+  }
+  function traitsChanged() {
+    refreshTraitControls();
+    // Effective input changed while the user's original text remains untouched.
+    for (const key of ["target", "appearance"]) ui[`prompt-${key}`].dispatchEvent(new Event("input", { bubbles: true }));
+    if (designRequest) designMessage("기본 조건이 바뀌었습니다. 추천 요청문을 다시 만들거나 Gemini 추천을 새로 요청해 주세요.");
+  }
+  function initializeTraits() {
+    if (!hasTraitsUI) return;
+    const groups = Traits.GROUPS.map(group => {
+      const fieldset = document.createElement("fieldset"), legend = document.createElement("legend");
+      legend.textContent = group.label;
+      const buttons = new Map(), row = document.createElement("div"); row.className = "trait-options";
+      for (const option of group.options) {
+        const button = document.createElement("button"); button.type = "button"; button.className = "trait-option";
+        button.id = `trait-${group.key}-${option.id}`; button.textContent = option.label;
+        button.setAttribute("aria-pressed", String(option.id === "unset"));
+        button.addEventListener("click", () => {
+          traitSelections[group.key] = { option: option.id, custom: traitSelections[group.key]?.custom || "" };
+          traitsChanged();
+          if (option.id === "other") traitControls.get(group.key).input.focus();
+        });
+        buttons.set(option.id, button);
+      }
+      row.replaceChildren(...buttons.values());
+      const customWrap = document.createElement("div"); customWrap.className = "trait-custom"; customWrap.hidden = true;
+      const label = document.createElement("label"), input = document.createElement("input"), count = document.createElement("p");
+      input.id = `trait-${group.key}-custom`; input.type = "text"; input.autocomplete = "off"; input.disabled = true;
+      input.placeholder = `원하는 ${group.label} 입력`; label.textContent = `${group.label} 직접 입력`;
+      label.setAttribute("for", input.id); count.id = `${input.id}-count`; count.className = "hint";
+      input.setAttribute("aria-describedby", `${count.id} character-traits-error`);
+      input.addEventListener("input", () => {
+        traitSelections[group.key] = { option: "other", custom: input.value }; traitsChanged();
+      });
+      customWrap.replaceChildren(label, input, count);
+      fieldset.replaceChildren(legend, row, customWrap);
+      traitControls.set(group.key, { buttons, input, customWrap, count });
+      return fieldset;
+    });
+    traitsUI["character-traits-groups"].replaceChildren(...groups);
+    traitsUI["reset-character-traits"].addEventListener("click", () => {
+      traitSelections = {};
+      for (const control of traitControls.values()) control.input.value = "";
+      traitsChanged();
+    });
+    refreshTraitControls();
+  }
   function contextMessage(text, error = false) {
     if (!hasContextUI) return;
     contextUI["design-context-status"].textContent = text;
@@ -84,6 +155,7 @@
   function updatePromptBudget() {
     const total = ui["prompt-budget-total"], note = ui["prompt-budget-note"];
     try {
+      requireTraits();
       if (!Core?.analyzeCharacterPrompt) throw new Error("프롬프트 길이 계산 모듈을 불러오지 못했습니다. 확장을 다시 로드한 뒤 생성 화면을 열어 주세요.");
       if (!currentDesignSummary()) throw new Error("참고 설정이 바뀌어 선택한 요약을 사용할 수 없습니다. 캐릭터 유형 추천을 새로 받거나 로컬 추천으로 교체해 주세요.");
       const input = values();
@@ -118,12 +190,12 @@
       ui["prompt-budget-details"].hidden = true;
     }
   }
-  function inputFingerprint() { return JSON.stringify([Recommendation?.fingerprint?.(values()), contextSources]); }
+  function inputFingerprint() { return JSON.stringify([Recommendation?.fingerprint?.(values()), contextSources, traitInfo().fingerprint]); }
   function currentRecommendation() { return !!recommendation && recommendationInputs === inputFingerprint(); }
   function sourceFingerprint() { return JSON.stringify([sourceFields.map(key => ui[`prompt-${key}`].value), contextSources]); }
   function currentDesignSummary() { return !appliedDesign || appliedDesign.sourceFingerprint === sourceFingerprint(); }
   function outputFingerprint() { return JSON.stringify([values(), recommendationValues(), contextSources, appliedDesign]); }
-  function fresh() { return !!generated && currentRecommendation() && currentDesignSummary() && outputFingerprint() === generatedInputs; }
+  function fresh() { return traitInfo().valid && !!generated && currentRecommendation() && currentDesignSummary() && outputFingerprint() === generatedInputs; }
   function recommendationMessage(text, error = false) {
     ui["recommendation-status"].textContent = text;
     ui["recommendation-status"].classList.toggle("error", error);
@@ -144,6 +216,7 @@
     ui[`recommendation-${key}-count`].textContent = `${count.toLocaleString("ko-KR")} / 600자${count > 600 ? " · 한도 초과: 내용을 줄여 주세요. 자동으로 자르지 않습니다." : ""}`;
   }
   function makeRecommendation(nextVariant = false) {
+    requireTraits();
     if (!Recommendation?.recommend || !Recommendation?.fingerprint) throw new Error("캐릭터 추천 모듈을 불러오지 못했습니다. 확장을 새로고침한 뒤 다시 열어 주세요.");
     const variant = nextVariant && recommendation ? recommendation.variant + 1 : 0;
     const next = Recommendation.recommend(values(), { variant, sources: contextSources });
@@ -206,10 +279,11 @@
   }
   function designOptions() { return { sources: contextSources, count: Number(designUI["design-count"].value || 3) }; }
   function currentDesignRequest() {
-    try { return !!designRequest && Design?.fingerprint?.(values(), designOptions()) === designRequest.inputFingerprint; }
+    try { return traitInfo().valid && !!designRequest && Design?.fingerprint?.(values(), designOptions()) === designRequest.inputFingerprint; }
     catch { return false; }
   }
   function currentDesignResponse() {
+    if (!traitInfo().valid) return false;
     if (!designResponse || designResponseText !== designUI["design-response-input"].value) return false;
     if (currentDesignRequest()) return true;
     // Applying a candidate intentionally changes desired traits. Keep the same
@@ -270,9 +344,9 @@
     designUI["copy-design-request"].disabled = !requestFresh;
     designUI["parse-design-response"].disabled = !!designJob || !requestFresh || !designUI["design-response-input"].value.trim();
     designUI["apply-design-candidate"].disabled = !updateDesignEditor(responseFresh);
-    designUI["build-design-request"].disabled = !!designJob || !Design?.buildRequest;
+    designUI["build-design-request"].disabled = !!designJob || !Design?.buildRequest || !traitInfo().valid;
     if (hasDesignApiUI) {
-      designApiUI["recommend-design-api"].disabled = designClosed || !!designJob || !Design?.buildRequest || !DesignService?.createService;
+      designApiUI["recommend-design-api"].disabled = designClosed || !!designJob || !Design?.buildRequest || !DesignService?.createService || !traitInfo().valid;
       designApiUI["cancel-design-api"].disabled = !designJob || designJob.controller.signal.aborted;
       designApiUI["recommend-design-api"].setAttribute("aria-busy", String(!!designJob));
     }
@@ -299,6 +373,7 @@
     designApiMessage("입력이나 추천 결과가 바뀌어 진행 중인 요청을 취소했습니다. 늦게 도착하는 결과는 적용하지 않습니다.");
   }
   function prepareDesignRequest() {
+    requireTraits();
     if (!Design?.buildRequest) throw new Error("캐릭터 유형 추천 모듈을 불러오지 못했습니다. 확장을 다시 로드한 뒤 설정 화면을 열어 주세요.");
     const next = Design.buildRequest(values(), designOptions());
     designRequest = next; designResponse = null; designResponseText = ""; selectedDesignId = "";
@@ -541,7 +616,8 @@
     if (!DesignService?.createService) designApiMessage("Gemini 연결 모듈을 불러오지 못했습니다. ‘캐릭터 유형 추천 요청문 만들기’와 복사는 계속 사용할 수 있습니다.", true);
   }
   function updateCount(key) {
-    const count = ui[`prompt-${key}`].value.trim().length;
+    const rawCount = ui[`prompt-${key}`].value.trim().length;
+    const count = ["target", "appearance"].includes(key) ? values()[key].trim().length : rawCount;
     const linked = key === "worldbook" && (Core?.getLorebookSources?.(contextSources).length || 0);
     const summarized = !!appliedDesign && currentDesignSummary() && sourceFields.includes(key);
     const limit = linked || summarized ? Core.MAX_SOURCE_CHARS : Core?.CHARACTER_FIELD_LIMITS?.[key];
@@ -550,7 +626,7 @@
       : sourceFields.includes(key)
       ? `${count.toLocaleString("ko-KR")}자 · 최종 프롬프트 합계 6,000자 이내`
       : `${count.toLocaleString("ko-KR")} / ${limit?.toLocaleString("ko-KR") || "?"}자`;
-    ui[`prompt-${key}-count`].textContent = label
+    ui[`prompt-${key}-count`].textContent = label + (count !== rawCount ? " · 버튼으로 선택한 조건 포함" : "")
       + (count > limit ? " · 한도 초과: 내용을 줄여 주세요. 자동으로 자르지 않습니다." : "");
   }
   function showWorkflow() {
@@ -596,6 +672,7 @@
       return;
     }
     try {
+      requireTraits();
       let input = values();
       if (!currentDesignSummary()) throw new Error("참고 설정이 바뀌어 이전 추천의 세계관 요약을 사용할 수 없습니다. 캐릭터 유형 추천을 새로 받거나 로컬 추천으로 교체해 주세요.");
       if (!currentRecommendation()) {
@@ -794,7 +871,7 @@
     pendingContext = null; ui["character-import-pending"].hidden = true;
     importMessage("현재 입력을 유지했습니다. 필요하면 제타에서 설정 정보를 다시 불러오세요.");
   });
-  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, getFields() { return values(); } });
+  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, getFields() { requireTraits(); return values(); } });
 
   if (hasContextUI) {
     if (ContextStore?.createStore) {
@@ -849,6 +926,7 @@
     ui["build-local-prompt"].disabled = true;
     recommendationMessage("캐릭터 추천 모듈을 불러오지 못했습니다. 확장을 새로고침한 뒤 다시 열어 주세요.", true);
   }
+  initializeTraits();
   fields.forEach(updateCount);
   recommendationFields.forEach(updateRecommendationCount);
   showWorkflow();
