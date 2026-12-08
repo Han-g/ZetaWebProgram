@@ -9,7 +9,7 @@ const Recommendation = require("../extension/src/character-recommendation-core.j
 const Design = require("../extension/src/character-design-core.js");
 const Export = require("../extension/src/character-prompt-export-core.js");
 const Traits = require("../extension/src/character-traits-core.js");
-const DraftStore = undefined;
+const DraftStore = require("../extension/src/character-draft-store.js");
 const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
 const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-ui.js"), "utf8");
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -829,11 +829,103 @@ function workingDraftStore() {
   return { data, writes, module: { createStore: () => DraftStore.createStore({ storage: area, now: () => 1800000000000 }) } };
 }
 
+test("working draft reopens AI results, applied character, per-candidate edits, image request and profile preview", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
+  const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-target", "input", "이름: 보존할 하린\n역할·직업: 오래된 항구의 기록관");
+  h.fire("apply-design-candidate", "click"); h.fire("local-prompt-form", "submit");
+  const generated = h.el["local-prompt-output"].value;
+  assert.ok(generated);
+  h.fire("image-prompt", "input", "직접 편집한 이미지 요청문\n줄바꿈도 유지");
+  h.el["profile-preview"].hidden = false;
+  h.fire("profile-draft-name", "input", "별도 이름");
+  h.fire("profile-draft-description", "input", "직접 수정한 프로필 설명\n보존");
+  chooseDesign(h, "candidate-2"); h.fire("design-edit-appearance", "input", "아직 적용하지 않은 두 번째 후보의 외형");
+  await settle(); await h.flushDraft(); h.pagehide(); await settle();
+  const beforeWrites = store.writes.length, restored = setup({ draftStore: store.module }); await settle();
+  assert.deepEqual(currentDesignFields(restored), currentDesignFields(h));
+  assert.equal(restored.el["design-response-input"].value, JSON.stringify(response));
+  assert.equal(restored.el["design-edit-appearance"].value, "아직 적용하지 않은 두 번째 후보의 외형");
+  assert.equal(restored.el["apply-design-candidate"].disabled, false);
+  assert.equal(restored.el["local-prompt-output"].value, generated);
+  assert.equal(restored.el["copy-local-prompt"].disabled, false);
+  assert.equal(restored.el["image-prompt"].value, "직접 편집한 이미지 요청문\n줄바꿈도 유지");
+  assert.equal(restored.el["profile-draft-name"].value, "별도 이름");
+  assert.equal(restored.el["profile-draft-description"].value, "직접 수정한 프로필 설명\n보존");
+  assert.equal(restored.el["profile-preview"].hidden, false);
+  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(store.writes.length, beforeWrites, "restore must not overwrite its own cache");
+  chooseDesign(restored, "candidate-1");
+  assert.match(restored.el["design-edit-target"].value, /보존할 하린/);
+});
 
+test("working draft preserves incomplete AI JSON and invalid custom traits while stale output remains disabled", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
+  const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  h.fire("apply-design-candidate", "click"); h.fire("local-prompt-form", "submit");
+  h.fire("trait-height-other", "click"); h.fire("trait-height-custom", "input", "아직 정하지 않은 키".repeat(10));
+  h.fire("design-response-input", "input", '{"requestId": "작성중인 JSON');
+  await settle(); await h.flushDraft();
+  const restored = setup({ draftStore: store.module }); await settle();
+  assert.equal(restored.el["design-response-input"].value, '{"requestId": "작성중인 JSON');
+  assert.equal(restored.el["trait-height-other"].getAttribute("aria-pressed"), "true");
+  assert.equal(restored.el["trait-height-custom"].value, "아직 정하지 않은 키".repeat(10));
+  assert.equal(restored.el["copy-local-prompt"].disabled, true);
+  assert.equal(restored.el["apply-design-candidate"].disabled, true);
+  assert.equal(restored.state.paidSubmissions, 0);
+});
 
+test("incoming settings wait for working draft restoration and offer replacement without losing character data", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle(); h.build();
+  await settle(); await h.flushDraft();
+  const next = setup({ draftStore: store.module, hash: "#character-context=new-profile" });
+  next.importContext(importedContext()); await settle();
+  assert.equal(next.el["prompt-target"].value, h.el["prompt-target"].value);
+  assert.equal(next.el["character-import-pending"].hidden, false);
+  assert.equal(next.el["prompt-concept"].value, h.el["prompt-concept"].value);
+  next.fire("apply-imported-context", "click"); await settle();
+  assert.equal(next.el["prompt-target"].value, h.el["prompt-target"].value);
+  assert.equal(next.el["prompt-concept"].value, importedContext().fields.concept);
+});
 
+test("older generation tabs cannot overwrite a newer saved draft", async () => {
+  const store = workingDraftStore(), a = setup({ draftStore: store.module }), b = setup({ draftStore: store.module }); await settle();
+  a.fire("prompt-target", "input", "먼저 저장한 새 캐릭터"); await settle(); await a.flushDraft();
+  b.fire("prompt-target", "input", "다른 탭의 오래된 초안"); await settle(); await b.flushDraft();
+  assert.equal(b.el["prompt-target"].value, "다른 탭의 오래된 초안");
+  assert.match(b.el["character-draft-status"].textContent, /다른 생성 창/);
+  assert.equal(store.data[DraftStore.STORAGE_KEY].snapshot.fields.target, "먼저 저장한 새 캐릭터");
+});
 
+test("typing while a cached draft loads preserves both the new input and the previous stored draft", async () => {
+  const store = workingDraftStore(), first = setup({ draftStore: store.module }); await settle(); first.build(); await settle(); await first.flushDraft();
+  const saved = structuredClone(store.data[DraftStore.STORAGE_KEY]); let release;
+  const delayed = { createStore: () => ({ load: () => new Promise(resolve => { release = resolve; }), save: () => { throw new Error("Must not overwrite the previous draft"); } }) };
+  const next = setup({ draftStore: delayed }); next.fire("prompt-target", "input", "복원보다 먼저 입력한 내용");
+  release(saved); await settle();
+  assert.equal(next.el["prompt-target"].value, "복원보다 먼저 입력한 내용");
+  assert.match(next.el["character-draft-status"].textContent, /자동 복원을 보류/);
+  assert.deepEqual(store.data[DraftStore.STORAGE_KEY], saved);
+});
 
+test("button-only work while draft loading also prevents late restoration and pagehide flushes pending edits", async () => {
+  const store = workingDraftStore(), first = setup({ draftStore: store.module }); await settle();
+  first.fire("prompt-target", "input", "닫기 직전 입력"); first.pagehide(); await settle();
+  const saved = structuredClone(store.data[DraftStore.STORAGE_KEY]);
+  assert.equal(saved.snapshot.fields.target, "닫기 직전 입력");
+  let release;
+  const delayed = { createStore: () => ({ load: () => new Promise(resolve => { release = resolve; }), save: () => { throw new Error("Must preserve stored draft"); } }) };
+  const next = setup({ draftStore: delayed });
+  // A restored browser form or local preview may exist before an input/change event.
+  next.el["prompt-concept"].value = "직접 입력해 둔 세계관";
+  next.el["prompt-target"].value = "새 기록관";
+  next.fire("recommend-character", "click");
+  const localRecommendation = next.el["recommendation-appearance"].value;
+  release(saved); await settle();
+  assert.equal(next.el["prompt-target"].value, "새 기록관");
+  assert.equal(next.el["recommendation-appearance"].value, localRecommendation);
+  assert.match(next.el["character-draft-status"].textContent, /자동 복원을 보류/);
+});
 
 test("applied summary budget matches generation, updates for edited traits, and never changes original references", () => {
   const h = setup(), data = importedContext({ fields: { concept: "긴소개".repeat(2400), worldbook: "설정집 링크 참고", character: "등장인물".repeat(1700) } });

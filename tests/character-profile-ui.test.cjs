@@ -24,6 +24,11 @@ function setup(overrides = {}) {
     "profile-draft-count", "profile-apply", "profile-apply-status", ...["target", "appearance", "scene", "constraints"].map(key => `prompt-${key}`)];
   const el = Object.fromEntries(ids.map(id => [id, new Element()]));
   el["profile-preview"].hidden = true;
+  if (overrides.initialPreview) {
+    el["profile-preview"].hidden = false;
+    el["profile-draft-name"].value = overrides.initialPreview.name;
+    el["profile-draft-description"].value = overrides.initialPreview.description;
+  }
   const state = { messages: [] };
   const context = { ZetaCharacterProfileCore: overrides.missingCore ? undefined : Core,
     document: { getElementById: id => el[id] }, chrome: { runtime: { async sendMessage(message) {
@@ -40,7 +45,7 @@ function setup(overrides = {}) {
   async function prepare(text = "이름: 서린\n성격·말투: 차분한 기록관") {
     fire("prompt-target", "input", text); fire("profile-prepare", "click"); await settle();
   }
-  return { el, state, fire, prepare };
+  return { el, state, fire, prepare, profileUI: context.ZetaCharacterProfileUI };
 }
 
 test("prepare is read-only and applying sends only the editable draft without saving", async () => {
@@ -59,6 +64,32 @@ test("prepare is read-only and applying sends only the editable draft without sa
   assert.match(el["profile-apply-status"].textContent, /저장·선택 버튼은 누르지 않았습니다/);
   assert.equal(el["profile-apply"].disabled, true);
   assert.equal(state.messages.length, 2);
+});
+
+test("restored profile edits survive target inspection but never restore a stale apply token", async () => {
+  const h = setup();
+  h.fire("prompt-target", "input", "이름: 원본 이름\n성격: 원본 성격");
+  assert.equal(h.profileUI.restoreDraft({ name: "편집한 이름", description: "편집한 설명\n둘째 줄", visible: true }), true);
+  assert.equal(h.el["profile-apply"].disabled, true);
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.state.messages.length, 0);
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-description"].value, "편집한 설명\n둘째 줄");
+  assert.equal(h.el["profile-draft-name"].value, "편집한 이름");
+  assert.equal(h.el["profile-apply"].disabled, false);
+  h.fire("prompt-target", "input", "이름: 다음 이름\n성격: 새로운 설정");
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-name"].value, "다음 이름");
+  assert.match(h.el["profile-draft-description"].value, /새로운 설정/);
+});
+
+test("a draft restored before profile-controller initialization retains its edits on prepare", async () => {
+  const h = setup({ initialPreview: { name: "먼저 복원한 이름", description: "먼저 복원한 설명" } });
+  assert.equal(h.el["profile-apply"].disabled, true);
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-name"].value, "먼저 복원한 이름");
+  assert.equal(h.el["profile-draft-description"].value, "먼저 복원한 설명");
+  assert.equal(h.state.messages.length, 1);
 });
 
 test("existing name is used when source has none and blank preview fields explicitly preserve fields", async () => {

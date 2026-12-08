@@ -38,6 +38,9 @@
       </select>
       <p id="workflow-description" class="hint">캐릭터 설정부터 시작합니다. 프롬프트를 만들고 복사·파일 저장하는 데는 API 키가 필요하지 않습니다. 완성한 요청문을 이미지 단계로 보낼 수 있습니다.</p>
       <p id="workflow-status" class="hint" role="status" aria-live="polite"></p>
+      <p class="hint">AI 추천 결과·선택한 유형의 편집 내용·내가 만들 캐릭터·완성한 프롬프트를 이 브라우저에 자동 저장합니다. 다시 열면 마지막 작업을 이어갈 수 있습니다. API 키와 이미지 파일은 초안에 저장하지 않습니다.</p>
+      <div class="actions"><button id="save-character-draft" class="secondary" type="button">지금 초안 저장</button></div>
+      <p id="character-draft-status" class="hint" role="status" aria-live="polite">저장한 캐릭터 작업을 확인하고 있습니다.</p>
     </section>
 
     <details id="character-api-setup" class="card api-setup">
@@ -255,8 +258,9 @@
           </section>
           <label class="context-reuse-choice"><input id="design-reuse-context" type="checkbox" checked aria-describedby="design-context-help"> 읽은 설정을 Gemini 참조 파일로 재사용</label>
           <p id="design-context-help" class="hint">켜 두고 추천을 요청하면 소개·등장인물 설정·설정집 링크를 Google에 한 번 업로드합니다. 이후 같은 설정은 파일 참조로 전달하며, 설정 변경·파일 만료 시 다음 추천 요청에서 다시 올립니다. Google 파일은 48시간 보관되며 파일 내용도 입력 토큰·한도에 포함됩니다. 링크만 있는 설정집의 본문을 읽지는 않습니다. 끄면 매번 설정 본문을 요청문에 포함합니다.</p>
-          <p class="hint">생성 화면을 다시 열면 보관한 참고 설정을 불러오고, 없으면 빈 화면으로 시작합니다. 캐릭터 초안과 AI 결과는 보관하지 않습니다. 참고 사진은 주소 목록만 복원하며 ‘프로필 이미지 불러오기’를 누르면 사진을 받습니다. Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
-          <div class="actions"><button id="forget-design-context" class="secondary" type="button">보관한 참고 설정 지우기</button></div>
+          <p class="hint">생성 화면을 다시 열면 AI 결과와 작성한 캐릭터 작업을 우선 복원합니다. 작업 초안이 없으면 참고 설정을 불러오고, 둘 다 없으면 빈 화면으로 시작합니다. 참고 사진은 주소 목록만 복원하며 ‘프로필 이미지 불러오기’를 누르면 사진을 받습니다. Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
+          <div class="actions"><button id="forget-design-context" class="secondary" type="button">참고 설정 캐시만 지우기</button></div>
+          <p class="hint">별도로 보관한 참고 설정만 지웁니다. 작업 초안에 들어 있는 AI 결과·캐릭터·참고 자료는 유지됩니다.</p>
           <p id="design-context-status" class="hint" role="status" aria-live="polite"></p>
           <div class="actions">
             <button id="recommend-design-api" class="primary" type="button" disabled>Gemini로 캐릭터 추천받기</button>
@@ -432,12 +436,13 @@
           <button id="export-character-json" class="secondary" type="button" disabled>캐릭터 설정 JSON 저장</button>
           <button id="apply-local-prompt" class="primary" type="button" disabled>이미지 요청문에 적용</button>
         </div>
-        <p class="hint">TXT는 최종 요청문을, JSON은 캐릭터 설정과 요청문을 파일로 저장합니다. 이미지 요청문에 적용한 뒤 생성 버튼을 별도로 누르면 이미지를 만듭니다. 입력과 결과는 이 탭을 닫으면 사라지므로 필요한 내용은 파일로 보관하세요.</p>
+        <p class="hint">TXT는 최종 요청문을, JSON은 적용한 캐릭터 설정과 요청문을 파일로 저장합니다. AI 결과와 작성 중인 캐릭터는 브라우저에도 자동 저장합니다. 중요한 완성본은 파일로 따로 보관하세요. 이미지 요청문에 적용한 뒤 생성 버튼을 별도로 누르면 이미지를 만듭니다.</p>
       </div>
     </section>
 
-    <footer>프롬프트 입력과 결과는 이 탭에서만 유지됩니다. 제공자·모델·작업 선택은 브라우저에 저장되고, API 키는 세션에만 보관됩니다. 이미지 생성 버튼을 누를 때 요청문과 필요한 이미지가 선택한 제공자에게 전송됩니다.</footer>
+    <footer>AI 추천 결과·캐릭터 입력·선택과 편집·프롬프트는 마지막 작업 초안으로 이 브라우저에 자동 저장합니다. 사진 파일과 API 키는 초안에 넣지 않습니다. API 키는 세션에만 보관하며 추천·이미지 생성 버튼을 누를 때 자료를 선택한 제공자에게 전송합니다.</footer>
   </main>
+
 
 
 

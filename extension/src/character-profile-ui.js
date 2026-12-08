@@ -7,7 +7,8 @@
     "profile-draft-count", "profile-apply", "profile-apply-status", ...fields.map(key => `prompt-${key}`)];
   const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   if (ids.some(id => !ui[id])) return;
-  let target = null, preparedInputs = "", activeJob = null, serial = 0;
+  // The async draft restore may have populated the preview before this script loaded.
+  let target = null, preparedInputs = "", activeJob = null, serial = 0, restoredPreview = !ui["profile-preview"].hidden;
   const available = !!Core?.fromFields && !!Core?.normalizeDraft && typeof globalThis.chrome?.runtime?.sendMessage === "function";
   const sourceFields = () => Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value]));
   const fingerprint = () => JSON.stringify(sourceFields());
@@ -66,7 +67,7 @@
     if (!available || activeJob) return;
     target = null; preparedInputs = "";
     let draft;
-    try { draft = Core.fromFields(sourceFields()); }
+    try { draft = restoredPreview ? previewDraft() : Core.fromFields(sourceFields()); }
     catch (error) {
       ui["profile-preview"].hidden = true;
       ui["profile-draft-name"].value = ""; ui["profile-draft-description"].value = "";
@@ -96,10 +97,12 @@
     } finally {
       if (activeJob === job) activeJob = null;
       update();
+      globalThis.ZetaCharacterPromptUI?.queueDraftSave?.();
     }
   });
 
   for (const key of fields) ui[`prompt-${key}`].addEventListener("input", () => {
+    restoredPreview = false;
     if (!target && !activeJob && !preparedInputs) return;
     target = null;
     if (activeJob?.kind === "inspect") activeJob = null;
@@ -107,6 +110,22 @@
       ? "적용 요청 중 작성 내용이 바뀌었습니다. 진행 중인 요청은 클릭 당시의 미리보기를 사용합니다."
       : "작성 내용이 바뀌어 이전 적용 대상을 해제했습니다. ‘열린 프로필에 적용 준비’를 다시 눌러 주세요.", true);
     update();
+  });
+  globalThis.ZetaCharacterProfileUI = Object.freeze({
+    getDraft() { return { ...previewDraft(), visible: !ui["profile-preview"].hidden }; },
+    restoreDraft(value) {
+      if (activeJob || !value || typeof value.name !== "string" || typeof value.description !== "string"
+        || value.name.length > 40000 || value.description.length > 40000 || typeof value.visible !== "boolean") return false;
+      target = null; preparedInputs = "";
+      ui["profile-draft-name"].value = value.name;
+      ui["profile-draft-description"].value = value.description;
+      ui["profile-preview"].hidden = !value.visible;
+      restoredPreview = value.visible;
+      ui["profile-target-info"].textContent = value.visible ? "보관한 프로필 미리보기입니다. 열린 제타 편집창은 다시 확인해야 합니다." : "";
+      if (value.visible) message("이름·설명 편집 내용을 복원했습니다. ‘열린 프로필에 적용 준비’를 누르면 이 내용을 유지한 채 적용 대상을 다시 확인합니다.");
+      update();
+      return true;
+    }
   });
   for (const id of ["profile-draft-name", "profile-draft-description"]) ui[id].addEventListener("input", () => {
     update();
