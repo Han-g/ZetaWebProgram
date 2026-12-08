@@ -34,10 +34,11 @@ test("popup delegates import to the worker with no raw source or clipboard paylo
   assert.equal(ui.elements["import-character"].disabled, false);
 });
 
-test("popup opens only the outer frame and does not claim success on a failed chat relay", async () => {
+test("popup opens the character panel only in the outer frame and reports connection failures", async () => {
   const ui = setup(); ui.click("open"); await settle();
   assert.equal(ui.state.tabs.length, 1);
   assert.equal(ui.state.tabs[0].options.frameId, 0);
+  assert.equal(ui.state.tabs[0].message.type, "ZETA_CHARACTER_PANEL_OPEN");
   assert.match(ui.elements.status.textContent, /패널을 열었습니다/);
   const failed = setup({ panelReply: { ok: false, error: "채팅 연결 실패" } });
   failed.click("open"); await settle();
@@ -73,7 +74,7 @@ test("opening an empty generation screen remains independent from importing a pr
 test("popup transport and unknown failures do not mislabel the profile or request a page refresh", async () => {
   const unknown = setup({ send: async () => ({ ok: true }) });
   unknown.click("import-character"); await settle();
-  assert.match(unknown.elements.status.textContent, /진단 패널/);
+  assert.match(unknown.elements.status.textContent, /캐릭터 설정 패널/);
   const disconnected = setup({ send: async () => { throw new Error("private transport error"); } });
   disconnected.click("import-character"); await settle();
   assert.match(disconnected.elements.status.textContent, /팝업을 닫았다가/);

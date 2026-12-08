@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const Core = require("../extension/src/character-prompt-core.js");
 const Recommendation = require("../extension/src/character-recommendation-core.js");
 const Design = require("../extension/src/character-design-core.js");
+const Export = require("../extension/src/character-prompt-export-core.js");
 const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
 const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-ui.js"), "utf8");
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -27,7 +28,8 @@ class Element {
   set innerHTML(_) { throw new Error("User input must never be interpreted as HTML"); }
 }
 
-function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService } = {}) {
+function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService,
+  download, exportCore = Export } = {}) {
   const el = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element(id)]));
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden\b[^>]*>/g)) el[id].hidden = true;
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bdisabled\b[^>]*>/g)) el[id].disabled = true;
@@ -36,17 +38,22 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
   if (el["design-count"]) el["design-count"].value = "3";
   if (designService) for (const id of ["recommend-design-api", "cancel-design-api", "design-api-status", "design-api-fallback"]) el[id] ??= new Element(id);
   const windowListeners = {};
-  const state = { copied: [], paidSubmissions: 0, inputEvents: 0, imageImports: [] };
+  const state = { copied: [], paidSubmissions: 0, inputEvents: 0, imageImports: [], downloads: [], blobs: [], revoked: [] };
   el["generation-form"].addEventListener("submit", () => { state.paidSubmissions++; });
   el["image-prompt"].addEventListener("input", () => { state.inputEvents++; });
   const context = {
     ZetaCharacterPromptCore: core,
     ZetaCharacterRecommendationCore: recommendation,
     ZetaCharacterDesignCore: design,
+    ZetaCharacterPromptExportCore: exportCore,
     ZetaCharacterDesignService: designService,
     ZetaImageReferenceUI: { importProfileImages: (images, selectedUrl) => state.imageImports.push({ images, selectedUrl }) },
     document: { getElementById: id => el[id], createElement: tag => new Element(tag) },
-    URL,
+    URL: class TestURL extends URL {
+      static createObjectURL(blob) { const url = `blob:export-${state.blobs.length}`; state.blobs.push({ url, blob }); return url; }
+      static revokeObjectURL(url) { state.revoked.push(url); }
+    },
+    Blob,
     AbortController,
     addEventListener(type, listener) { (windowListeners[type] ??= []).push(listener); },
     navigator: { clipboard: { async writeText(text) {
@@ -55,7 +62,12 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     } } },
     Event: class Event { constructor(type, options = {}) { this.type = type; Object.assign(this, options); } },
     fetch() { throw new Error("Local mode must never call an API"); }
-    // No chrome, session keys, permissions or storage exist in this context.
+    // No keys or storage exist in this context. Optional Chrome only accepts a local download.
+  };
+  if (download) context.chrome = {
+    runtime: { getManifest: () => ({ version: "0.23.0" }) },
+    downloads: { download: options => { state.downloads.push(options); return download(options); } },
+    get storage() { throw new Error("Character file export must not access browser storage"); }
   };
   vm.runInNewContext(script, context, { filename: "character-prompt-ui.js" });
   function fire(id, type, value) {
@@ -125,6 +137,112 @@ test("clipboard failure selects the result and gives a manual-copy route", async
   assert.equal(el["local-prompt-output"].selected, true);
   assert.match(el["local-prompt-status"].textContent, /Ctrl\+C/);
   assert.deepEqual(state.copied, []);
+});
+
+test("character exports start only on explicit clicks and contain exact generated text and portable JSON", async () => {
+  const h = setup({ download: async () => 51 });
+  h.build();
+  assert.equal(h.state.downloads.length, 0);
+  assert.equal(h.el["export-character-txt"].disabled, false);
+  assert.equal(h.el["export-character-json"].disabled, false);
+  h.fire("export-character-txt", "click");
+  assert.equal(h.el["export-character-json"].disabled, true);
+  await settle();
+  assert.equal(h.state.downloads.length, 1);
+  assert.equal(await h.state.blobs[0].blob.text(), h.el["local-prompt-output"].value);
+  assert.equal(h.state.blobs[0].blob.type, "text/plain;charset=utf-8");
+  assert.equal(h.state.downloads[0].saveAs, false);
+  assert.equal(h.state.downloads[0].conflictAction, "uniquify");
+  assert.match(h.state.downloads[0].filename, /^ZetaWebProgram\/characters\/zeta-character-[0-9TZ-]+\.txt$/);
+  assert.deepEqual(h.state.revoked, ["blob:export-0"]);
+  assert.match(h.el["local-prompt-status"].textContent, /다운로드를 시작했습니다/);
+  h.fire("export-character-json", "click");
+  await settle();
+  const document = JSON.parse(await h.state.blobs[1].blob.text());
+  assert.equal(document.fields.target, h.el["prompt-target"].value);
+  assert.equal(document.recommendation.ability, h.el["recommendation-ability"].value);
+  assert.equal(document.imagePrompt, h.el["local-prompt-output"].value);
+  assert.equal(document.extensionVersion, "0.23.0");
+  assert.equal(document.selectedDesign, null);
+  assert.equal(h.state.paidSubmissions, 0);
+  assert.deepEqual(h.state.revoked, ["blob:export-0", "blob:export-1"]);
+});
+
+test("changed inputs and edited recommendations disable both exports until regeneration", async () => {
+  for (const field of ["prompt-target", "prompt-worldbook", "recommendation-ability"]) {
+    const h = setup({ download: async () => 52 });
+    h.build();
+    h.fire(field, "input", "바뀐 내용");
+    assert.equal(h.el["export-character-txt"].disabled, true);
+    assert.equal(h.el["export-character-json"].disabled, true);
+    h.fire("export-character-txt", "click"); h.fire("export-character-json", "click");
+    await settle();
+    assert.equal(h.state.downloads.length, 0);
+    h.fire("local-prompt-form", "submit");
+    assert.equal(h.el["export-character-json"].disabled, false);
+  }
+});
+
+test("missing download support or export module leaves copy and image apply available", () => {
+  for (const settings of [{}, { download: async () => 1, exportCore: null }]) {
+    const h = setup(settings); h.build();
+    assert.equal(h.el["export-character-txt"].disabled, true);
+    assert.equal(h.el["export-character-json"].disabled, true);
+    assert.equal(h.el["copy-local-prompt"].disabled, false);
+    assert.equal(h.el["apply-local-prompt"].disabled, false);
+  }
+});
+
+test("a malformed generator result never starts a download or reports file success", async () => {
+  const h = setup({ core: { ...Core, buildCharacterPrompt: () => "현재 입력과 무관한 결과" }, download: async () => 1 });
+  h.build(); h.fire("export-character-json", "click"); await settle();
+  assert.equal(h.state.downloads.length, 0);
+  assert.equal(h.state.blobs.length, 0);
+  assert.match(h.el["local-prompt-status"].textContent, /프롬프트를 다시 생성/);
+  assert.equal(h.el["local-prompt-status"].classes.has("error"), true);
+});
+
+test("failed or invalid download results report failure, release URLs and permit retry", async () => {
+  for (const download of [async () => { throw new Error("TOKEN-SHOULD-NOT-BE-PRINTED"); }, async () => undefined]) {
+    const h = setup({ download }); h.build(); h.fire("export-character-json", "click");
+    await settle();
+    assert.match(h.el["local-prompt-status"].textContent, /시작하지 못했습니다/);
+    assert.equal(h.el["local-prompt-status"].textContent.includes("TOKEN"), false);
+    assert.equal(h.el["local-prompt-status"].classes.has("error"), true);
+    assert.deepEqual(h.state.revoked, ["blob:export-0"]);
+    assert.equal(h.el["export-character-json"].disabled, false);
+    h.fire("export-character-json", "click"); await settle();
+    assert.equal(h.state.downloads.length, 2);
+  }
+});
+
+test("in-flight export locks duplicate clicks and late completion does not overwrite newer input status", async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const h = setup({ download: () => pending }); h.build();
+  h.fire("export-character-txt", "click"); h.fire("export-character-json", "click");
+  assert.equal(h.state.downloads.length, 1);
+  const clickedText = h.el["local-prompt-output"].value;
+  h.fire("prompt-target", "input", "변경한 캐릭터");
+  const changedStatus = h.el["local-prompt-status"].textContent;
+  resolve(53); await settle();
+  assert.equal(await h.state.blobs[0].blob.text(), clickedText);
+  assert.equal(h.el["local-prompt-status"].textContent, changedStatus);
+  assert.equal(h.el["export-character-json"].disabled, true);
+  assert.deepEqual(h.state.revoked, ["blob:export-0"]);
+});
+
+test("closing the page releases pending export URLs and suppresses late success", async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const h = setup({ download: () => pending }); h.build(); h.fire("export-character-json", "click");
+  h.pagehide();
+  const status = h.el["local-prompt-status"].textContent;
+  assert.deepEqual(h.state.revoked, ["blob:export-0"]);
+  assert.equal(h.el["export-character-json"].disabled, true);
+  resolve(54); await settle();
+  assert.equal(h.el["local-prompt-status"].textContent, status);
+  assert.deepEqual(h.state.revoked, ["blob:export-0"]);
 });
 
 test("input changes visibly mark a stale result and prevent copying or applying it", async () => {
@@ -590,6 +708,30 @@ function chooseDesign(h, id = "candidate-1") {
   button.dispatchEvent({ type: "click" });
   return button;
 }
+
+test("export preserves the applied candidate, raw references and public image URLs without following an unapplied selection", async () => {
+  const h = setup({ download: async () => 55 }), original = importedContext();
+  const data = importedContext({ fields: { ...original.fields, worldbook: "긴 설정집 내용\n".repeat(1500) },
+    sources: [...original.sources, { label: "설정집", url: "https://zeta-ai.io/ko/lorebooks/export-book" }],
+    profileImages: [{ url: "https://image.zeta-ai.io/profile-image/public-test/photo-one.webp", sourceUrl: original.sources[0].url, label: "기본 사진" }] });
+  const { request, response } = prepareDesign(h, data);
+  parseDesign(h, response); chooseDesign(h, "candidate-1"); h.fire("apply-design-candidate", "click");
+  h.fire("local-prompt-form", "submit");
+  chooseDesign(h, "candidate-2"); // Selecting a preview must not rewrite an applied candidate's export metadata.
+  h.fire("export-character-json", "click"); await settle();
+  assert.equal(h.state.downloads.length, 1);
+  const document = JSON.parse(await h.state.blobs[0].blob.text());
+  assert.equal(document.selectedDesign.id, "candidate-1");
+  assert.equal(document.selectedDesign.title, response.candidates[0].title);
+  assert.equal(document.selectedDesign.requestId, request.requestId);
+  assert.equal(document.selectedDesign.rationale, response.candidates[0].rationale);
+  assert.equal(document.fields.worldbook, data.fields.worldbook);
+  assert.equal(document.fields.target, response.candidates[0].target);
+  assert.deepEqual(document.profileImages, data.profileImages);
+  assert.equal(document.imagePrompt.includes(data.fields.worldbook), false);
+  assert.ok(document.imagePrompt.includes(response.worldSummary));
+  assert.equal(h.state.paidSubmissions, 0);
+});
 
 test("type recommendation request is local, permits blank target templates and retains every lorebook link", async () => {
   const h = setup(), data = importedContext({ fields: { concept: "항구 도시", worldbook: "PRIVATE-LOREBOOK-BODY".repeat(1000), character: "기존 경비대장" },

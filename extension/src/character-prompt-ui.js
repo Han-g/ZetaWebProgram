@@ -3,6 +3,7 @@
   const Core = globalThis.ZetaCharacterPromptCore;
   const Recommendation = globalThis.ZetaCharacterRecommendationCore;
   const Design = globalThis.ZetaCharacterDesignCore;
+  const Export = globalThis.ZetaCharacterPromptExportCore;
   const sourceFields = ["concept", "worldbook", "character"];
   const fields = [...sourceFields, "target", "appearance", "scene", "constraints"];
   const recommendationFields = ["appearance", "personality", "ability"];
@@ -17,6 +18,7 @@
     ...fields.flatMap(key => [`prompt-${key}`, `prompt-${key}-count`])];
   const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   if (ids.some(id => !ui[id])) return;
+  const exportUI = Object.fromEntries(["txt", "json"].map(format => [format, document.getElementById(`export-character-${format}`)]));
   const designIds = ["design-count", "build-design-request", "design-status", "design-source-summary",
     "design-request-result", "design-request-output", "copy-design-request", "design-response-input", "parse-design-response",
     "design-results", "design-world-summary", "design-cast-summary", "design-unknowns", "design-candidates",
@@ -30,6 +32,7 @@
   let designService = null, designJob = null, designClosed = false;
   let generated = "", generatedInputs = null, pendingContext = null;
   let contextSources = [], recommendation = null, recommendationInputs = null, recommendationEdited = false;
+  let contextProfileImages = [], exportJob = null, exportClosed = false;
   let designRequest = null, designResponse = null, designResponseText = "", selectedDesignId = "", appliedDesign = null;
   // options.js also marks the form busy while loading preferences or saving a key.
   // Only a cancellable API request must keep its request screen visible.
@@ -117,6 +120,9 @@
   function updateResultActions() {
     ui["copy-local-prompt"].disabled = !fresh();
     ui["apply-local-prompt"].disabled = !fresh();
+    for (const button of Object.values(exportUI)) if (button) {
+      button.disabled = !fresh() || !Export?.createFiles || !globalThis.chrome?.downloads?.download || !!exportJob || exportClosed;
+    }
     const existing = ui["image-prompt"].value.trim();
     ui["apply-local-prompt"].textContent = existing && existing !== generated
       ? "기존 이미지 요청문을 교체해 적용" : "이미지 요청문에 적용";
@@ -335,7 +341,10 @@
         }
         recommendation = { ...selected.recommendation, variant: 0 };
         recommendationInputs = inputFingerprint(); recommendationEdited = true;
-        appliedDesign = { referenceSummary: { ...selected.referenceSummary }, sourceFingerprint: boundSources,
+        const candidate = designResponse.candidates.find(item => item.id === selectedDesignId);
+        appliedDesign = { id: selectedDesignId, title: candidate.title,
+          rationale: selected.rationale, uncertainties: [...selected.uncertainties],
+          referenceSummary: { ...selected.referenceSummary }, sourceFingerprint: boundSources,
           requestId: designRequest.requestId, designInputs: Design.fingerprint(values(), designOptions()) };
         sourceFields.forEach(updateCount);
         ui["recommendation-result"].hidden = false;
@@ -462,6 +471,52 @@
       message("자동 복사를 사용할 수 없습니다. 선택된 요청문을 Ctrl+C 또는 ⌘C로 복사해 주세요.", true);
     }
   });
+  function releaseExportUrl(job) {
+    if (job?.url) { URL.revokeObjectURL(job.url); job.url = null; }
+  }
+  async function exportCharacter(format) {
+    if (!fresh() || exportJob || exportClosed || !Export?.createFiles) return;
+    if (!globalThis.chrome?.downloads?.download) {
+      message("이 화면에서 파일 다운로드를 시작할 수 없습니다. 프롬프트 복사를 사용하거나 확장 프로그램 설정 화면을 다시 열어 주세요.", true);
+      return;
+    }
+    const job = { fingerprint: outputFingerprint(), prompt: generated, url: null, prepared: false };
+    exportJob = job; updateResultActions();
+    const stillCurrent = () => !exportClosed && fresh() && generated === job.prompt && outputFingerprint() === job.fingerprint;
+    try {
+      // Only explicit character fields are exported. Never read API settings, keys, chat memories or image bytes.
+      const selectedDesign = appliedDesign ? {
+        id: appliedDesign.id, title: appliedDesign.title, requestId: appliedDesign.requestId,
+        referenceSummary: { ...appliedDesign.referenceSummary }, rationale: appliedDesign.rationale,
+        uncertainties: [...appliedDesign.uncertainties]
+      } : null;
+      const files = Export.createFiles({ fields: values(), recommendation: recommendationValues(), selectedDesign,
+        sources: contextSources, profileImages: contextProfileImages, imagePrompt: generated },
+      { extensionVersion: globalThis.chrome.runtime?.getManifest?.().version });
+      const file = files[format];
+      job.url = URL.createObjectURL(new Blob([file.text], { type: file.mimeType }));
+      job.prepared = true;
+      message(`${format.toUpperCase()} 파일 다운로드를 준비하고 있습니다.`);
+      const downloadId = await globalThis.chrome.downloads.download({
+        url: job.url, filename: file.filename, saveAs: false, conflictAction: "uniquify"
+      });
+      if (!Number.isInteger(downloadId) || downloadId < 0) throw new Error("download not started");
+      if (stillCurrent()) message(`${format.toUpperCase()} 다운로드를 시작했습니다. Chrome 다운로드 폴더의 ZetaWebProgram/characters에서 확인하세요. 브라우저의 저장 위치 설정에 따라 위치 선택 창이 열릴 수 있습니다.`);
+    } catch {
+      if (stillCurrent()) message(job.prepared
+        ? `${format.toUpperCase()} 파일 다운로드를 시작하지 못했습니다. Chrome 다운로드 권한·저장 위치를 확인하거나 프롬프트 복사를 사용해 주세요.`
+        : "파일에 담을 캐릭터 설정과 최종 프롬프트를 확인하지 못했습니다. 현재 입력으로 프롬프트를 다시 생성하고, 계속 실패하면 확장 프로그램 설정 화면을 다시 열어 주세요.", true);
+    } finally {
+      // The download API has accepted the Blob, or failed. Do not retain source text in an object URL.
+      releaseExportUrl(job);
+      if (exportJob === job) exportJob = null;
+      if (!exportClosed) updateResultActions();
+    }
+  }
+  for (const [format, button] of Object.entries(exportUI)) button?.addEventListener("click", () => exportCharacter(format));
+  globalThis.addEventListener?.("pagehide", () => {
+    exportClosed = true; releaseExportUrl(exportJob); updateResultActions();
+  });
   ui["apply-local-prompt"].addEventListener("click", () => {
     if (!fresh()) return;
     if (ui["image-prompt"].disabled || imageBusy()) {
@@ -530,6 +585,7 @@
       }
     }
     contextSources = value.sources.map(source => ({ ...source }));
+    contextProfileImages = value.profileImages.map(meta => ({ ...meta }));
     sourceFields.forEach(updateCount);
     updateDesignState(true);
     // Only applied context reaches the image bridge; a pending draft must not start a fetch.

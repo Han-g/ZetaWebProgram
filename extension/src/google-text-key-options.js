@@ -1,4 +1,4 @@
-/* Trusted options-page controls. Reuses the Google session key without changing any model or memory setting. */
+/* Trusted options-page controls. Reuses the Google session key for character recommendations and images. */
 (function () {
   "use strict";
   const Core = globalThis.ZetaImageSettingsCore;
@@ -66,7 +66,7 @@
     try {
       await request("ZETA_IMAGE_KEY_DELETE", { providerId: "google" });
       input.value = "";
-      await refresh("캐릭터 추천·기억 추출·이미지 생성의 공용 Google 키를 삭제했습니다. ");
+      await refresh("캐릭터 추천·이미지 생성의 공용 Google 키를 삭제했습니다. ");
     } catch { message("Google 키를 삭제하지 못했습니다. 확장 연결을 확인해 주세요.", true); }
     finally { busy = false; controls(); }
   });
@@ -86,6 +86,10 @@
   const permissionChanged = () => { if (!closed && !busy) refresh(); };
   chrome.permissions?.onAdded?.addListener(permissionChanged);
   chrome.permissions?.onRemoved?.addListener(permissionChanged);
+  const setup = document.getElementById("character-api-setup");
+  for (const link of document.querySelectorAll?.('a[href="#character-api-setup"]') || []) {
+    link.addEventListener("click", () => { if (setup) setup.open = true; });
+  }
   globalThis.addEventListener?.("pagehide", () => { closed = true; ++epoch; input.value = ""; });
   controls(); refresh();
 })();

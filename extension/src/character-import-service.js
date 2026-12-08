@@ -17,7 +17,7 @@
   const TYPES = Object.freeze(["ZETA_CHARACTER_IMPORT_ACTIVE", "ZETA_CHARACTER_CONTEXT_OPEN", "ZETA_CHARACTER_CONTEXT_TAKE"]);
   const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const messages = Object.freeze({
-    SENDER: "설정을 가져오는 요청의 출처를 확인하지 못했습니다. 제타 공개 프로필의 진단 패널이나 확장 팝업에서 실행해 주세요.",
+    SENDER: "설정을 가져오는 요청의 출처를 확인하지 못했습니다. 제타 공개 프로필의 캐릭터 설정 패널이나 확장 팝업에서 실행해 주세요.",
     SOURCE: "현재 탭은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 정보 불러오기’를 누르세요.",
     CONNECTION: "현재 탭의 확장 연결에 응답이 없습니다. 확장을 설치·업데이트한 직후라면 제타 탭을 한 번 새로고침해 연결해 주세요. 이후 제타 안에서 화면을 이동할 때는 새로고침할 필요가 없습니다.",
     CHANGED: "읽는 동안 원래 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.",

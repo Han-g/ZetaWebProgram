@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "Zeta Web · 캐릭터와 기억",
-  "version": "0.22.1",
-  "description": "제타 설정으로 캐릭터 프롬프트·이미지를 만들고, 대화 핵심을 추출해 방별 검토 대기 기억으로 저장합니다.",
+  "name": "Zeta Web · 캐릭터 설정",
+  "version": "0.23.0",
+  "description": "제타 캐릭터와 설정집을 읽어 새 캐릭터를 설계하고, 프롬프트를 내보내거나 API로 이미지를 생성합니다.",
   "minimum_chrome_version": "102",
   "permissions": [
     "storage",
@@ -16,7 +16,7 @@
     "service_worker": "src/background.js"
   },
   "action": {
-    "default_title": "제타 캐릭터와 기억",
+    "default_title": "제타 캐릭터 설정",
     "default_popup": "popup.html"
   },
   "options_ui": {
@@ -31,26 +31,11 @@
         "https://frame.pingpong.ai/*"
       ],
       "js": [
-        "src/core.js",
-        "src/history-core.js",
-        "src/archive-prompt-core.js",
-        "src/message-dom.js",
-        "src/export-core.js",
-        "src/review-core.js",
-        "src/memory-core.js",
-        "src/memory-overview-core.js",
-        "src/memory-transfer-core.js",
-        "src/memory-store.js",
-        "src/memory-extraction-controller.js",
-        "src/memory-prompt-core.js",
         "src/character-prompt-core.js",
         "src/character-screen-reader.js",
         "src/character-screen-prompt.js",
-        "src/panel-launcher.js",
-        "src/panel.js",
-        "src/history-collector.js",
-        "src/history-controller.js",
-        "src/adapter.js",
+        "src/character-panel.js",
+        "src/character-adapter.js",
         "src/character-profile-core.js",
         "src/character-profile-editor.js"
       ],

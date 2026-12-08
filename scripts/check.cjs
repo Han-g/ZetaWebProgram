@@ -17,7 +17,7 @@ function walk(folder) {
   return fs.readdirSync(folder, { withFileTypes: true }).flatMap(entry => entry.isDirectory()
     ? walk(path.join(folder, entry.name)) : [path.join(folder, entry.name)]);
 }
-const scripts = ["extension", "scripts", "demo", "tests"].flatMap(folder => walk(path.join(root, folder))).filter(file => /\.(js|cjs)$/.test(file));
+const scripts = ["extension", "scripts", "tests"].flatMap(folder => walk(path.join(root, folder))).filter(file => /\.(js|cjs)$/.test(file));
 for (const file of scripts) {
   const result = spawnSync(process.execPath, ["--check", file], { encoding: "utf8" });
   if (result.status !== 0) { process.stderr.write(result.stderr); process.exit(1); }

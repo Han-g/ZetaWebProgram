@@ -1,0 +1,89 @@
+"use strict";
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { webcrypto } = require("node:crypto");
+const id = "abcdefghijklmnopabcdefghijklmnop";
+const profile = "https://zeta-ai.io/ko/plots/example/profile";
+const popup = { id, url: `chrome-extension://${id}/popup.html`, frameId: 0 };
+function fixture() {
+  let listener;
+  const state = { reads: [], writes: [], removals: [], calls: [], created: [], network: 0,
+    local: { "zetaProbe.roomMemory.v1": { rooms: [{ memories: [{ id: "keep", text: "고정 설정", pinned: true, reviewStatus: "accepted" }] }] } }, session: {} };
+  const before = JSON.stringify(state.local);
+  const area = name => ({
+    async get(keys) { state.reads.push({ name, keys: structuredClone(keys) }); return Object.fromEntries((Array.isArray(keys) ? keys : [keys]).map(key => [key, structuredClone(state[name][key])])); },
+    async set(values) { state.writes.push({ name, keys: Object.keys(values) }); Object.assign(state[name], structuredClone(values)); },
+    async remove(keys) { state.removals.push({ name, keys }); for (const key of Array.isArray(keys) ? keys : [keys]) delete state[name][key]; }
+  });
+  const context = { fields: { concept: "바다의 왕국", character: "기록관", worldbook: "" }, sources: [{ label: "캐릭터 프로필", url: profile }], warnings: [],
+    profileImage: { url: "https://image.zeta-ai.io/profile-image/example/character/image.webp", sourceUrl: profile, label: "캐릭터 이미지" } };
+  const chrome = {
+    runtime: { id, getURL: value => `chrome-extension://${id}/${value}`, onMessage: { addListener(value) { listener = value; } }, async openOptionsPage() { state.calls.push("openOptions"); } },
+    storage: { local: area("local"), session: area("session") },
+    tabs: {
+      async query() { return [{ id: 7 }]; },
+      async sendMessage(tabId, message, options) {
+        state.calls.push({ tabId, message: structuredClone(message), options: structuredClone(options) });
+        return message.type === "ZETA_CHARACTER_SCREEN_CONTEXT" ? { ok: true, sourceUrl: profile } : { ok: true, ...structuredClone(context) };
+      },
+      async create(options) { state.created.push(structuredClone(options)); return { id: 100 }; }
+    }
+  };
+  const scope = vm.createContext({ chrome, URL, TextEncoder, crypto: webcrypto, setTimeout, clearTimeout,
+    fetch() { state.network++; throw new Error("No implicit API calls"); } });
+  scope.importScripts = (...names) => names.forEach(name => vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src", name), "utf8"), scope));
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src/background.js"), "utf8"), scope);
+  return { state, before, context, send(message, sender = popup) {
+    return new Promise(resolve => {
+      let sent = false;
+      const pending = listener(message, sender, value => { sent = true; resolve(structuredClone(value)); });
+      if (!sent && pending !== true) resolve(undefined);
+    });
+  } };
+}
+
+test("startup and retired dialogue routes never read, migrate, overwrite or delete saved memories", async () => {
+  const f = fixture();
+  assert.deepEqual(f.state.reads, []);
+  for (const type of ["ZETA_MEMORY_GET", "ZETA_MEMORY_SAVE", "ZETA_MEMORY_AUTO_EXTRACT", "ZETA_MEMORY_JSON_IMPORT", "ZETA_HISTORY_COLLECT", "ZETA_PROBE_REPORT", "ZETA_PROBE_CONFIG_SAVE"]) {
+    const result = await f.send({ type, memories: [], reset: true });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "FEATURE_UNAVAILABLE");
+  }
+  assert.deepEqual(f.state.reads, []);
+  assert.deepEqual(f.state.writes, []);
+  assert.deepEqual(f.state.removals, []);
+  assert.equal(JSON.stringify(f.state.local), f.before);
+  assert.equal(f.state.network, 0);
+});
+
+test("real worker imports a public profile and reference image through a one-time options handoff", async () => {
+  const f = fixture();
+  assert.deepEqual(await f.send({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }), { ok: true, opened: true });
+  assert.equal(f.state.created.length, 1);
+  const url = f.state.created[0].url, token = new URL(url).hash.split("=")[1];
+  const options = { id, url, frameId: 0, tab: { id: 100 } };
+  const result = await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options);
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.context.fields, f.context.fields);
+  assert.deepEqual(result.context.profileImage, f.context.profileImage);
+  assert.equal((await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options)).code, "EXPIRED");
+  assert.ok(f.state.reads.every(item => item.name === "session" && item.keys === "zetaProbe.characterImport.v1"));
+  assert.ok(f.state.writes.every(item => item.name === "session" && item.keys.join() === "zetaProbe.characterImport.v1"));
+  assert.equal(JSON.stringify(f.state.local), f.before);
+  assert.equal(f.state.network, 0);
+});
+
+test("worker retains profile editing and lorebook routes with sender validation", async () => {
+  const f = fixture();
+  assert.equal((await f.send({ type: "ZETA_PROFILE_EDITOR_INSPECT" })).code, "SENDER");
+  const lorebook = await f.send({ type: "ZETA_CHARACTER_LOREBOOK_READ", url: "https://zeta-ai.io/ko/lorebooks/example" });
+  assert.equal(lorebook.ok, false);
+  assert.equal(f.state.created.length, 0);
+  assert.deepEqual(f.state.reads, []);
+  assert.deepEqual(f.state.writes, []);
+  assert.equal(f.state.network, 0);
+});
