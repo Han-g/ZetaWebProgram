@@ -27,6 +27,22 @@ function fixture(count = 3) {
   return { request, calls, state, client, input: { request, apiKey: key } };
 }
 
+test("revision transport requests exactly one character and preserves fixed edits through response validation", async () => {
+  const f = fixture(), original = outputFor(f.request);
+  const id = original.candidates[0].id;
+  const request = Design.buildRevisionRequest(fields, { sources }, original, id, { ability: "화염 마법", personality: "다정하다" });
+  const output = { ...original, requestId: request.requestId, candidates: [{ ...original.candidates[0],
+    ...request.revision.locked, target: `이름: ${request.revision.name}\n역할·직업: 화염 마법 실습생\n목표·배경: 안전 훈련을 받는다.` }] };
+  f.state.payload = envelope(output);
+  await f.client.recommend({ request, apiKey: key });
+  const body = JSON.parse(f.calls[0].options.body);
+  assert.equal(body.generationConfig.responseJsonSchema.properties.candidates.minItems, 1);
+  assert.equal(body.generationConfig.responseJsonSchema.properties.candidates.maxItems, 1);
+  assert.match(body.systemInstruction.parts[0].text, /선택한 인물 하나의 수정본/);
+  output.candidates[0].ability = "옛 능력을 유지함";
+  f.state.payload = envelope(output);
+  await assert.rejects(f.client.recommend({ request, apiKey: key }), { code: "INVALID_RESULT" });
+});
 
 test("reusable file separates stable source text from changing character requests without losing copy text", () => {
   const first = Design.buildRequest({ ...fields, target: "바다를 연구하는 학자" }, { sources, count: 3 });

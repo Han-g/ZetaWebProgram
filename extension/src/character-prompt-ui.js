@@ -52,6 +52,11 @@
   let contextProfileImages = [], exportJob = null, exportClosed = false;
   let designRequest = null, designResponse = null, designResponseText = "", selectedDesignId = "", appliedDesign = null;
   const designDrafts = new Map();
+  const designRevisions = new Map();
+  let revisionPending = null;
+  const revisionUI = Object.fromEntries(["design-revision-result", "design-revision-request", "copy-design-revision",
+    "design-revision-response", "apply-design-revision", "cancel-design-revision", "design-revision-status"]
+    .map(id => [id, document.getElementById(id)]));
   let designRequestSeed = null;
   let draftStore = null, draftRevision = 0, draftReady = !DraftStore?.createStore, draftRestoring = false;
   let draftInitialized = false, draftChanged = false, draftTimer = null, draftSaving = null, draftRestored = false;
@@ -94,7 +99,8 @@
       design: { count: hasDesignUI ? Number(designUI["design-count"].value || 3) : 3,
         requestSeed: designRequestSeed, responseText: hasDesignUI ? designUI["design-response-input"].value : "",
         validatedText: designResponseText, selectedId: selectedDesignId,
-        drafts: [...designDrafts].map(([id, edits]) => ({ id, edits })), applied: appliedDesign },
+        drafts: [...designDrafts].map(([id, edits]) => ({ id, edits })),
+        revisions: [...designRevisions].map(([id, candidate]) => ({ id, text: JSON.stringify(candidate) })), applied: appliedDesign },
       generated: { text: generated, inputs: generatedInputs }, imagePrompt: ui["image-prompt"].value,
       workflow: ui["workflow-mode"].value === "image" ? "image" : "prompt", profileDraft: preview
     };
@@ -176,6 +182,15 @@
         }
         designUI["design-response-input"].value = snapshot.design.responseText;
         for (const item of snapshot.design.drafts) designDrafts.set(item.id, { ...item.edits });
+        for (const item of snapshot.design.revisions || []) {
+          try {
+            const candidate = JSON.parse(item.text);
+            if (candidate.id !== item.id || !designResponse?.candidates.some(value => value.id === item.id)) continue;
+            const checked = Design.parseResponse(JSON.stringify({ ...designResponse,
+              candidates: designResponse.candidates.map(value => value.id === item.id ? candidate : value) }), designRequest);
+            designRevisions.set(item.id, checked.candidates.find(value => value.id === item.id));
+          } catch { /* An invalid stored revision never replaces the original recommendation. */ }
+        }
         if (snapshot.design.selectedId && designResponse?.candidates.some(item => item.id === snapshot.design.selectedId)) {
           selectedDesignId = snapshot.design.selectedId;
           const edits = designDrafts.get(selectedDesignId) || originalDesignEdits();
@@ -456,13 +471,29 @@
   }
   function clearDesignEditor() {
     designDrafts.clear();
+    designRevisions.clear(); revisionPending = null;
+    if (revisionUI["design-revision-result"]) revisionUI["design-revision-result"].hidden = true;
     designUI["design-editor"].hidden = true;
     for (const key of designEditFields) designUI[`design-edit-${key}`].value = "";
     designUI["design-editor-status"].textContent = "유형을 선택한 뒤 적용할 내용을 직접 수정할 수 있습니다.";
   }
   function selectedDesignValue() {
     if (!currentDesignResponse() || !selectedDesignId) throw new Error("현재 설정에 맞는 추천 유형을 먼저 선택해 주세요.");
-    return Design.selectCandidate(designResponse, selectedDesignId, designEdits());
+    return Design.selectCandidate(revisionResponse(), selectedDesignId, designEdits());
+  }
+  function revisionResponse() {
+    const revised = designRevisions.get(selectedDesignId);
+    return revised ? { ...designResponse, candidates: designResponse.candidates.map(item => item.id === selectedDesignId ? revised : item) } : designResponse;
+  }
+  function needsDesignRevision() {
+    const baseline = designRevisions.get(selectedDesignId) || originalDesignEdits();
+    if (!baseline) return false;
+    const edits = designEdits();
+    return ["personality", "ability"].some(key => Design.cleanProposalText(edits[key]).trim() !== baseline[key]);
+  }
+  function revisionStamp() {
+    return JSON.stringify({ fields: values(), options: designOptions(), id: selectedDesignId, edits: designEdits(),
+      response: designUI["design-response-input"].value, profile: globalThis.ZetaCharacterProfileUI?.getDraft?.() });
   }
   function updateDesignEditor(responseFresh) {
     const enabled = !!selectedDesignId && responseFresh && !designJob;
@@ -481,9 +512,12 @@
     let error = "";
     if (!responseFresh) error = "참고 설정이나 추천 결과가 바뀌었습니다. 편집 내용은 남겨 두었지만 현재 자료의 추천을 다시 받아야 적용할 수 있습니다.";
     else if (designJob) error = "추천 요청을 처리 중입니다. 완료 후 편집할 수 있습니다.";
-    else try { selectedDesignValue(); } catch (reason) { error = reason?.message || "편집한 내용을 확인해 주세요."; }
+    else try {
+      if (needsDesignRevision()) Design.candidateForEditing(revisionResponse(), selectedDesignId, designEdits());
+      else selectedDesignValue();
+    } catch (reason) { error = reason?.message || "편집한 내용을 확인해 주세요."; }
     designUI["design-editor-status"].textContent = error || (changed
-      ? "직접 편집한 내용입니다. 아래 적용 버튼을 눌러야 내 캐릭터와 프롬프트에 반영됩니다."
+      ? needsDesignRevision() ? "성격·능력이 바뀌었습니다. 아래 적용 버튼을 누르면 Gemini가 역할·배경·관계·장면을 다시 작성한 뒤 캐릭터와 프로필 미리보기에 반영합니다." : "직접 편집한 내용입니다. 아래 적용 버튼을 눌러야 내 캐릭터와 프롬프트에 반영됩니다."
       : "추천 내용은 여기에서 직접 수정할 수 있습니다. 적용하기 전까지 내 캐릭터 입력은 바뀌지 않습니다.");
     designUI["design-editor-status"].classList.toggle("error", !!error);
     return enabled && !error;
@@ -503,8 +537,13 @@
       designApiUI["recommend-design-api"].setAttribute("aria-busy", String(!!designJob));
     }
     const meaningfulDraft = ["target", "appearance", "scene", "constraints"].some(key => Core?.cleanCharacterField?.(key, ui[`prompt-${key}`].value));
-    designUI["apply-design-candidate"].textContent = meaningfulDraft
+    designUI["apply-design-candidate"].textContent = needsDesignRevision() ? "수정한 설정으로 전체 재작성 후 적용" : meaningfulDraft
       ? "기존 캐릭터 내용을 교체해 추천 적용" : "선택한 추천을 내 캐릭터에 적용";
+    if (revisionUI["cancel-design-revision"]) {
+      revisionUI["cancel-design-revision"].disabled = designJob?.kind !== "revision" || designJob.controller.signal.aborted;
+      revisionUI["apply-design-revision"].disabled = !!designJob || !revisionPending || !revisionUI["design-revision-response"].value.trim();
+      designUI["apply-design-candidate"].setAttribute("aria-busy", String(designJob?.kind === "revision"));
+    }
     if (announce && designRequest && !requestFresh) designMessage("참고 설정·원하는 특성·추천 개수가 바뀌었습니다. 요청문을 다시 만들고 그 요청의 추천 결과를 붙여 넣어 주세요. 작성 중인 내용은 유지했습니다.", true);
     else if (announce && designResponse && !responseFresh) designMessage("붙여 넣은 추천 결과가 바뀌었습니다. ‘추천 결과 불러오기’를 다시 눌러 주세요.", true);
     queueDraftSave();
@@ -522,6 +561,7 @@
     if (!designJob || designJob.invalidated) return;
     designJob.invalidated = true;
     designJob.controller.abort();
+    if (designJob.kind === "revision") revisionUI["design-revision-status"].textContent = "입력이나 선택이 바뀌어 전체 재작성을 취소했습니다. 늦게 도착한 결과는 적용하지 않습니다.";
     designApiMessage("입력이나 추천 결과가 바뀌어 진행 중인 요청을 취소했습니다. 늦게 도착하는 결과는 적용하지 않습니다.");
   }
   function prepareDesignRequest() {
@@ -553,6 +593,8 @@
     return response;
   }
   function designJobCurrent(job) {
+    if (job.kind === "revision") return !designClosed && designJob === job && !job.invalidated
+      && !job.controller.signal.aborted && currentDesignResponse() && revisionStamp() === job.stamp;
     return !designClosed && designJob === job && !job.invalidated && !job.controller.signal.aborted
       && designRequest === job.request && currentDesignRequest()
       && designUI["design-response-input"].value === job.responseText;
@@ -617,7 +659,7 @@
   }
   function selectedDesignPreview(loadEditor = false) {
     if (!currentDesignResponse()) throw new Error("현재 설정에 맞는 추천 결과를 먼저 확인해 주세요.");
-    const selected = Design.selectCandidate(designResponse, selectedDesignId);
+    const selected = Design.selectCandidate(revisionResponse(), selectedDesignId);
     if (loadEditor) {
       const draft = designDrafts.get(selectedDesignId) || originalDesignEdits();
       designDrafts.set(selectedDesignId, { ...draft });
@@ -650,6 +692,7 @@
       choose.addEventListener("click", () => {
         try {
           if (!currentDesignResponse()) throw new Error("입력이나 결과가 바뀌었습니다. 현재 설정의 추천 결과를 다시 확인해 주세요.");
+          invalidateDesignJob();
           selectedDesignId = candidate.id; selectedDesignPreview(true);
           designMessage("선택한 유형의 내용을 바로 수정할 수 있습니다. 후보를 바꿔도 후보별 편집 내용은 유지됩니다. 아래 적용 버튼을 눌러야 캐릭터 입력칸이 바뀝니다.");
         } catch (error) { designError(error); }
@@ -658,15 +701,139 @@
     });
     designUI["design-candidates"].replaceChildren(...nodes);
   }
+  function applySelectedDesign(selected, revisedCandidate = null) {
+    if (imageBusy()) throw new Error("이미지 요청을 마치거나 취소한 뒤 적용해 주세요.");
+    if (globalThis.ZetaCharacterProfileUI?.isApplying?.()) throw new Error("프로필 입력 요청을 마친 뒤 다시 적용해 주세요.");
+    const nextFields = { ...rawValues(), ...selected.fields };
+    const nextValues = Traits?.mergeFields ? Traits.mergeFields(nextFields, traitSelections, { strict: false }) : nextFields;
+    const designInputs = Design.fingerprint(nextValues, designOptions());
+    if (revisedCandidate) {
+      const profileCore = globalThis.ZetaCharacterProfileCore;
+      if (!profileCore) throw new Error("프로필 모듈을 불러오지 못했습니다. 화면을 다시 열어 주세요.");
+      profileCore.normalizeDraft(profileCore.fromFields(selected.fields));
+    }
+    const cleanedEdits = { title: selected.title, ...selected.fields,
+      personality: selected.recommendation.personality, ability: selected.recommendation.ability };
+    const boundSources = sourceFingerprint();
+    designDrafts.set(selectedDesignId, cleanedEdits);
+    if (revisedCandidate) designRevisions.set(selectedDesignId, { ...revisedCandidate, ...cleanedEdits });
+    for (const key of designEditFields) designUI[`design-edit-${key}`].value = cleanedEdits[key];
+    for (const [key, text] of Object.entries(selected.fields)) {
+      ui[`prompt-${key}`].value = text;
+      ui[`prompt-${key}`].dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    for (const key of recommendationFields) {
+      ui[`recommendation-${key}`].value = selected.recommendation[key]; updateRecommendationCount(key);
+    }
+    recommendation = { ...selected.recommendation, variant: 0 };
+    recommendationInputs = inputFingerprint(); recommendationEdited = true;
+    appliedDesign = { id: selectedDesignId, title: selected.title,
+      rationale: selected.rationale, uncertainties: [...selected.uncertainties],
+      referenceSummary: { ...selected.referenceSummary }, sourceFingerprint: boundSources,
+      requestId: designRequest.requestId, designInputs };
+    sourceFields.forEach(updateCount);
+    ui["recommendation-result"].hidden = false;
+    ui["recommendation-rationale"].textContent = selected.rationale;
+    ui["recommendation-warnings"].textContent = [
+      "외부 AI가 제안하고 사용자가 선택한 내용입니다. 원문 검증 결과가 아니며 이미지 요청에는 위 세계관·등장인물 요약과 설정집 링크를 사용합니다.",
+      ...selected.uncertainties
+    ].join("\n");
+    ui["recommendation-warnings"].hidden = false;
+    if (revisedCandidate) {
+      globalThis.ZetaCharacterProfileUI?.refreshFromFields?.();
+      selectedDesignPreview();
+    }
+    updateRecommendationState(); updateResultActions(); updateDesignState();
+    recommendationMessage("선택한 캐릭터 추천을 적용했습니다. 필요한 부분을 편집한 뒤 이미지 프롬프트를 생성하세요.");
+    designMessage(revisedCandidate
+      ? "새 성격·능력에 맞춰 역할·배경·관계·장면을 재작성하고 캐릭터와 프로필 미리보기에 반영했습니다. 내용을 확인한 뒤 ‘열린 프로필에 적용 준비’를 누르세요."
+      : "편집한 내용을 아래 캐릭터에 반영했습니다. ‘열린 프로필에 적용 준비’를 누르면 같은 내용으로 프로필을 준비합니다.");
+  }
+  function applyRevisionText(text, pending) {
+    if (!pending || pending.stamp !== revisionStamp() || !currentDesignResponse()) {
+      throw new Error("재작성 요청 뒤 입력이나 후보가 바뀌었습니다. 현재 편집 내용으로 다시 적용해 주세요.");
+    }
+    const response = Design.parseRevisionResponse(text, pending.request), candidate = response.candidates[0];
+    const updated = { ...designResponse, candidates: designResponse.candidates.map(item => item.id === candidate.id ? candidate : item) };
+    const selected = Design.selectCandidate(updated, candidate.id);
+    applySelectedDesign(selected, candidate);
+    revisionPending = null;
+    revisionUI["design-revision-result"].hidden = true;
+  }
+  async function reviseAndApplyDesign() {
+    let job;
+    try {
+      if (!currentDesignResponse() || imageBusy()) throw new Error("현재 추천과 이미지 요청 상태를 확인한 뒤 적용해 주세요.");
+      const input = { fields: cloneDraft(values()), sources: cloneDraft(contextSources), count: designOptions().count,
+        response: cloneDraft(revisionResponse()), id: selectedDesignId, edits: designEdits(),
+        reuseContext: hasContextUI && contextUI["design-reuse-context"].checked === true };
+      const request = Design.buildRevisionRequest(input.fields, { sources: input.sources, count: input.count }, input.response, input.id, input.edits);
+      revisionPending = { request, stamp: revisionStamp() };
+      revisionUI["design-revision-request"].value = request.text;
+      revisionUI["design-revision-response"].value = "";
+      revisionUI["design-revision-result"].hidden = false;
+      job = { ...revisionPending, kind: "revision", controller: new AbortController(), invalidated: false };
+      designJob = job; updateDesignState();
+      revisionUI["design-revision-status"].textContent = "Gemini가 수정한 성격·능력에 맞춰 역할·배경·관계·장면을 재작성하고 있습니다.";
+      if (!DesignService?.createService) throw new Error("unavailable");
+      designService ??= DesignService.createService({ chromeApi: globalThis.chrome });
+      const result = await designService.revise({ ...input, signal: job.controller.signal });
+      if (!designJobCurrent(job)) return;
+      if (result?.requestId !== request.requestId || typeof result.text !== "string") throw new Error("invalid result");
+      // Release the request before input events from the atomic local apply invalidate it.
+      designJob = null;
+      applyRevisionText(result.text, revisionPending);
+    } catch (error) {
+      if (!job) { designError(error); return; }
+      if (designJob && !designJobCurrent(job)) return;
+      let safe;
+      try { safe = DesignService?.safeError?.(error); } catch { /* Do not display raw provider errors. */ }
+      const reason = designJob === null && typeof error?.message === "string" && error.message.length <= 500
+        ? error.message : safe?.message || "전체 재작성을 완료하지 못했습니다. Google 키와 연결 상태를 확인해 주세요.";
+      revisionUI["design-revision-status"].textContent = `${reason} 기존 캐릭터·프로필은 유지했습니다. 재작성 요청문을 복사해 외부 AI의 JSON 결과를 붙여 넣을 수도 있습니다.`;
+      designMessage("전체 재작성을 완료하지 못해 이전 내용은 적용하지 않았습니다. 아래 재작성 안내를 확인해 주세요.", true);
+    } finally {
+      if (designJob === job) designJob = null;
+      updateDesignState();
+    }
+  }
   if (hasDesignUI) {
+    for (const id of ["profile-draft-name", "profile-draft-description"]) {
+      document.getElementById(id)?.addEventListener("input", () => {
+        if (designJob?.kind === "revision") invalidateDesignJob();
+      });
+    }
+    for (const id of ["profile-prepare", "profile-apply"]) {
+      document.getElementById(id)?.addEventListener("click", () => {
+        if (designJob?.kind === "revision") invalidateDesignJob();
+      });
+    }
+    if (revisionUI["copy-design-revision"]) {
+      revisionUI["copy-design-revision"].addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(revisionUI["design-revision-request"].value); }
+        catch { revisionUI["design-revision-request"].focus(); revisionUI["design-revision-request"].select(); }
+      });
+      revisionUI["design-revision-response"].addEventListener("input", () => updateDesignState());
+      revisionUI["apply-design-revision"].addEventListener("click", () => {
+        if (designJob) return;
+        try { applyRevisionText(revisionUI["design-revision-response"].value, revisionPending); }
+        catch (error) { designError(error); }
+      });
+      revisionUI["cancel-design-revision"].addEventListener("click", () => {
+        invalidateDesignJob(); updateDesignState();
+        revisionUI["design-revision-status"].textContent = "재작성을 취소했습니다. 편집 내용과 기존 캐릭터·프로필은 유지합니다.";
+      });
+    }
     for (const key of designEditFields) {
       const input = designUI[`design-edit-${key}`];
       input.addEventListener("input", () => {
+        if (designJob?.kind === "revision") invalidateDesignJob();
         if (!selectedDesignId || !currentDesignResponse() || designJob) return;
         designDrafts.set(selectedDesignId, designEdits());
         updateDesignState();
       });
       input.addEventListener("change", () => {
+        if (designJob?.kind === "revision") invalidateDesignJob();
         if (!selectedDesignId || !currentDesignResponse() || designJob) return;
         // Clean completed edits, without moving the caret during typing/IME composition.
         if (Design?.cleanProposalText) input.value = Design.cleanProposalText(input.value);
@@ -675,7 +842,7 @@
     }
     designUI["reset-design-edits"].addEventListener("click", () => {
       if (!selectedDesignId || !currentDesignResponse() || designJob) return;
-      designDrafts.delete(selectedDesignId); selectedDesignPreview(true);
+      designDrafts.delete(selectedDesignId); designRevisions.delete(selectedDesignId); selectedDesignPreview(true);
       designMessage("선택한 후보의 편집칸을 원래 추천으로 되돌렸습니다. 이미 적용한 내 캐릭터 입력은 바꾸지 않았습니다.");
     });
     designUI["design-count"].addEventListener("change", () => updateDesignState(true));
@@ -712,39 +879,11 @@
       }
     });
     designUI["apply-design-candidate"].addEventListener("click", () => {
-      if (designJob) return;
+      if (designClosed || designJob) return;
       try {
         if (imageBusy()) throw new Error("이미지 요청이 진행 중입니다. 완료하거나 취소한 뒤 캐릭터 추천을 적용해 주세요.");
-        const selected = selectedDesignValue();
-        const cleanedEdits = { title: selected.title, ...selected.fields,
-          personality: selected.recommendation.personality, ability: selected.recommendation.ability };
-        designDrafts.set(selectedDesignId, cleanedEdits);
-        for (const key of designEditFields) designUI[`design-edit-${key}`].value = cleanedEdits[key];
-        const boundSources = sourceFingerprint();
-        for (const [key, text] of Object.entries(selected.fields)) {
-          ui[`prompt-${key}`].value = text;
-          ui[`prompt-${key}`].dispatchEvent(new Event("input", { bubbles: true }));
-        }
-        for (const key of recommendationFields) {
-          ui[`recommendation-${key}`].value = selected.recommendation[key]; updateRecommendationCount(key);
-        }
-        recommendation = { ...selected.recommendation, variant: 0 };
-        recommendationInputs = inputFingerprint(); recommendationEdited = true;
-        appliedDesign = { id: selectedDesignId, title: selected.title,
-          rationale: selected.rationale, uncertainties: [...selected.uncertainties],
-          referenceSummary: { ...selected.referenceSummary }, sourceFingerprint: boundSources,
-          requestId: designRequest.requestId, designInputs: Design.fingerprint(values(), designOptions()) };
-        sourceFields.forEach(updateCount);
-        ui["recommendation-result"].hidden = false;
-        ui["recommendation-rationale"].textContent = selected.rationale;
-        ui["recommendation-warnings"].textContent = [
-          "외부 AI가 제안하고 사용자가 선택한 내용입니다. 원문 검증 결과가 아니며 이미지 요청에는 위 세계관·등장인물 요약과 설정집 링크를 사용합니다.",
-          ...selected.uncertainties
-        ].join("\n");
-        ui["recommendation-warnings"].hidden = false;
-        updateRecommendationState(); updateResultActions(); updateDesignState();
-        recommendationMessage("선택한 캐릭터 추천을 적용했습니다. 필요한 부분을 편집한 뒤 이미지 프롬프트를 생성하세요.");
-        designMessage("선택한 유형의 편집 내용을 캐릭터 입력칸에 적용했습니다. 원본 추천 JSON·참고 자료·프로필 이미지는 유지했습니다. 아래에서 이미지 프롬프트를 생성하세요.");
+        if (needsDesignRevision()) { void reviseAndApplyDesign(); return; }
+        applySelectedDesign(selectedDesignValue());
       } catch (error) { designError(error); }
     });
     if (!Design?.buildRequest) {

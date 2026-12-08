@@ -113,6 +113,18 @@
   });
   globalThis.ZetaCharacterProfileUI = Object.freeze({
     getDraft() { return { ...previewDraft(), visible: !ui["profile-preview"].hidden }; },
+    isApplying() { return activeJob?.kind === "apply"; },
+    refreshFromFields() {
+      if (activeJob?.kind === "apply") return false;
+      const draft = Core.fromFields(sourceFields());
+      activeJob = null; target = null; preparedInputs = ""; restoredPreview = false;
+      ui["profile-draft-name"].value = draft.name;
+      ui["profile-draft-description"].value = draft.description;
+      ui["profile-preview"].hidden = false;
+      ui["profile-target-info"].textContent = "재작성한 캐릭터로 갱신한 프로필 미리보기입니다.";
+      message("역할·배경을 포함한 수정 내용을 반영했습니다. 확인한 뒤 ‘열린 프로필에 적용 준비’를 눌러 적용 대상을 연결하세요.");
+      update(); return true;
+    },
     restoreDraft(value) {
       if (activeJob || !value || typeof value.name !== "string" || typeof value.description !== "string"
         || value.name.length > 40000 || value.description.length > 40000 || typeof value.visible !== "boolean") return false;

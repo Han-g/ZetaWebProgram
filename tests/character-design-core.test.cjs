@@ -216,7 +216,7 @@ test("candidate edits are cleaned and validated without rewriting response metad
   const beforeEdits = structuredClone(edits);
   const selected = Design.selectCandidate(response, "kind-2", edits);
   assert.equal(selected.title, "별빛 기록관");
-  assert.equal(selected.fields.target, edits.target);
+  assert.equal(selected.fields.target, `${edits.target}\n성격·말투: ${edits.personality}\n능력·특기: 별빛 관측. 흐린 날에는 사용할 수 없다.`);
   assert.equal(selected.fields.appearance, "은빛 머리와 흰 장갑");
   assert.equal(selected.recommendation.appearance, selected.fields.appearance);
   assert.equal(selected.recommendation.personality, edits.personality);
@@ -228,6 +228,47 @@ test("candidate edits are cleaned and validated without rewriting response metad
   assert.equal(Design.selectCandidate(response, "kind-1").title, response.candidates[0].title);
 });
 
+test("edited traits replace old target sections and reach the profile without editing target twice", () => {
+  const response = responseFor(Design.buildRequest(fields())), original = structuredClone(response);
+  const edits = { personality: "솔직하고 다정한 존댓말을 쓴다.", ability: "화염을 다룬다. 넓게 퍼져 세밀한 조절은 어렵다." };
+  const selected = Design.selectCandidate(response, "kind-1", edits);
+  const expected = "이름: 하린\n역할·직업: 항구 기록관\n성격·말투: 솔직하고 다정한 존댓말을 쓴다.\n대화 상대와의 관계: 경비대에 정보를 주는 협력자 제안\n능력·특기: 화염을 다룬다. 넓게 퍼져 세밀한 조절은 어렵다.";
+  assert.equal(selected.fields.target, expected);
+  const profile = Profile.fromFields(selected.fields);
+  assert.equal(profile.name, "하린");
+  for (const value of Object.values(edits)) assert.ok(profile.description.includes(value));
+  assert.doesNotMatch(profile.description, /신중하고 짧게|문서를 비교하는 관찰력/);
+  const again = Design.selectCandidate(response, "kind-1", { ...edits, target: selected.fields.target });
+  assert.equal(again.fields.target, expected);
+  assert.deepEqual(response, original);
+});
+
+test("trait synchronization handles aliases, repeated sections and multiline text while preserving other sections", () => {
+  const response = responseFor(Design.buildRequest(fields()));
+  const edits = {
+    target: "이름: 하린\n성격: 이전 성격\n이전 성격의 설명\n말투： 이전 말투\n취미: 지도 수집\n능력 / 특기: 이전 능력\n  제한: 이전 제한\n능력: 중복 능력\n목표·배경: 고향의 기록을 지킨다.",
+    personality: "따뜻하고 솔직하다.\n말투: 짧은 존댓말", ability: "화염 마법\n조건: 집중해야 한다.\n제한: 세밀한 조절이 어렵다."
+  };
+  const selected = Design.selectCandidate(response, "kind-1", edits);
+  assert.equal(selected.fields.target, "이름: 하린\n성격·말투: 따뜻하고 솔직하다.\n  말투: 짧은 존댓말\n취미: 지도 수집\n능력·특기: 화염 마법\n  조건: 집중해야 한다.\n  제한: 세밀한 조절이 어렵다.\n목표·배경: 고향의 기록을 지킨다.");
+  const again = Design.selectCandidate(response, "kind-1", { ...edits, target: selected.fields.target });
+  assert.equal(again.fields.target, selected.fields.target);
+  const changed = Design.selectCandidate(response, "kind-1", { ...edits, target: selected.fields.target, ability: "얼음 마법" });
+  assert.doesNotMatch(changed.fields.target, /화염|집중|세밀한/);
+  assert.match(changed.fields.target, /능력·특기: 얼음 마법/);
+});
+
+test("combined target limits are checked after replacement without truncating or modifying originals", () => {
+  const response = responseFor(Design.buildRequest(fields()));
+  const edits = { target: "이름: 하린\n성격·말투: " + "가".repeat(580) + "\n능력·특기: " + "나".repeat(580),
+    personality: "다정하다.", ability: "불을 다룬다." };
+  assert.doesNotThrow(() => Design.selectCandidate(response, "kind-1", edits), "old sections are replaced before counting");
+  edits.target = "이름: 하린\n목표·배경: " + "가".repeat(1180);
+  const before = structuredClone({ response, edits });
+  assert.throws(() => Design.selectCandidate(response, "kind-1", edits), /성격·능력을 반영한 캐릭터 내용.*1,200.*자동으로 자르지/);
+  assert.deepEqual({ response, edits }, before);
+});
+
 test("editing cannot forge metadata, erase required prose, or silently truncate an overlong value", () => {
   const request = Design.buildRequest(fields()), response = Design.parseResponse(JSON.stringify(responseFor(request)), request);
   for (const edits of [null, [], { id: "forged" }, { sourceIds: [] }, { referenceSummary: {} },
@@ -236,4 +277,41 @@ test("editing cannot forge metadata, erase required prose, or silently truncate 
   }
   const selected = Design.selectCandidate(response, "kind-1", { appearance: `(창작 제안) ${"가".repeat(600)}` });
   assert.equal(selected.fields.appearance.length, 600);
+});
+
+test("revision requests bind one chosen character and fixed edits while asking for coherent roles and history", () => {
+  const input = fields(), response = responseFor(Design.buildRequest(input));
+  const edits = { personality: "솔직하고 적극적이다.", ability: "화염 마법. 넓은 범위에 강하지만 세밀한 조절은 어렵다.", appearance: "사용자가 고른 붉은 코트" };
+  const before = structuredClone({ input, response, edits });
+  const request = Design.buildRevisionRequest(input, {}, response, "kind-1", edits);
+  assert.equal(request.kind, "revision"); assert.equal(request.count, 1);
+  assert.equal(request.revision.id, "kind-1"); assert.equal(request.revision.name, "하린");
+  assert.deepEqual(request.revision.locked, edits);
+  assert.match(request.text, /옛 능력을 괄호나 과거 이력으로 남기거나 두 능력을 합치지/);
+  assert.match(request.text, /역할·직업·소속·관계·목표·과거 사건·장면/);
+  assert.ok(request.text.includes(edits.ability));
+  assert.equal(request.contextText, Design.buildRequest(input).contextText);
+  assert.notEqual(request.requestId, Design.buildRevisionRequest(input, {}, response, "kind-2", edits).requestId);
+  assert.notEqual(request.requestId, Design.buildRevisionRequest(input, {}, response, "kind-1", { ...edits, ability: "얼음 마법" }).requestId);
+  assert.deepEqual({ input, response, edits }, before);
+});
+
+test("revision results preserve fixed edits, identity and source summaries and reject wrong or partial replies", () => {
+  const response = responseFor(Design.buildRequest(fields()));
+  const request = Design.buildRevisionRequest(fields(), {}, response, "kind-1", { personality: "솔직함", ability: "화염 마법" });
+  const output = { ...response, requestId: request.requestId, candidates: [{ ...response.candidates[0],
+    ...request.revision.locked, target: "이름: 하린\n역할·직업: 화염 마법 실습생\n목표·배경: 안전한 불꽃 제어를 훈련한다." }] };
+  const parsed = Design.parseRevisionResponse(JSON.stringify(output), request);
+  assert.match(parsed.candidates[0].target, /능력·특기: 화염 마법/);
+  for (const mutate of [
+    v => { v.requestId = response.requestId; }, v => { v.candidates.push(v.candidates[0]); },
+    v => { v.candidates[0].id = "kind-2"; }, v => { v.candidates[0].personality = "소심함"; },
+    v => { v.candidates[0].ability = "화염 마법과 물건 띄우기"; },
+    v => { v.candidates[0].target = "이름: 다른 사람\n역할: 실습생"; },
+    v => { v.worldSummary = "다른 세계관"; }, v => { v.candidates[0].sourceIds = ["unknown"]; }
+  ]) {
+    const value = structuredClone(output); mutate(value);
+    assert.throws(() => Design.parseRevisionResponse(JSON.stringify(value), request));
+  }
+  assert.throws(() => Design.parseResponse(JSON.stringify(output), { ...request, kind: undefined }), /요청문/);
 });

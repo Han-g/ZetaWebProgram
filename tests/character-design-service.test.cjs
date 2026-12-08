@@ -23,7 +23,44 @@ function fixture() {
   return { state, chromeApi, client, input, service: Service.createService({ chromeApi, client }) };
 }
 
+test("revision uses the existing key and one-candidate transport and rejects altered fixed traits", async () => {
+  const f = fixture(), initial = Design.buildRequest(f.input.fields), original = resultFor(initial).response;
+  const input = { ...f.input, response: original, id: "kind-1", edits: { personality: "다정함", ability: "화염 마법" } };
+  const expected = Design.buildRevisionRequest(input.fields, { sources: [], count: 3 }, original, input.id, input.edits);
+  f.client.recommend = async value => {
+    f.state.calls.push(value);
+    const response = { ...original, requestId: value.request.requestId, candidates: [{ ...original.candidates[0], ...input.edits,
+      target: "역할·직업: 화염 마법 실습생\n목표·배경: 안전한 불꽃을 연구한다." }] };
+    return { requestId: value.request.requestId, text: JSON.stringify(response) };
+  };
+  const result = await f.service.revise(input);
+  assert.equal(f.state.calls.length, 1); assert.equal(f.state.calls[0].request.count, 1);
+  assert.equal(f.state.calls[0].request.requestId, expected.requestId);
+  assert.equal(f.state.calls[0].apiKey, f.state.key);
+  assert.equal(result.response.candidates[0].ability, input.edits.ability);
+  assert.equal(JSON.stringify(result).includes(f.state.key), false);
+  f.client.recommend = async value => {
+    const response = { ...original, requestId: value.request.requestId, candidates: [original.candidates[0]] };
+    return { requestId: value.request.requestId, text: JSON.stringify(response) };
+  };
+  await assert.rejects(f.service.revise(input), { code: "INVALID_RESULT" });
+  f.state.allowed = false;
+  await assert.rejects(f.service.revise(input), { code: "PERMISSION_REQUIRED" });
+});
 
+test("revision snapshots edits before storage waits and shares the busy and cancellation guards", async () => {
+  const f = fixture(), original = resultFor(Design.buildRequest(f.input.fields)).response;
+  const controller = new AbortController(), input = { ...f.input, response: original, id: "kind-1", edits: { ability: "화염 마법" }, signal: controller.signal };
+  let release;
+  f.client.recommend = value => new Promise(resolve => { release = () => resolve(resultFor(value.request)); f.state.calls.push(value); });
+  const pending = f.service.revise(input);
+  input.edits.ability = "바뀐 능력";
+  await assert.rejects(f.service.recommend(f.input), { code: "BUSY" });
+  while (!release) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.calls[0].request.revision.locked.ability, "화염 마법");
+  controller.abort(); release();
+  await assert.rejects(pending, { code: "CANCELLED" });
+});
 test("service reuses only the Google session key without touching memory or image selections", async () => {
   const f = fixture(), result = await f.service.recommend(f.input);
   assert.equal(f.state.calls.length, 1); assert.equal(f.state.calls[0].apiKey, f.state.key);

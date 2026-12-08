@@ -28,6 +28,14 @@
       if (reuseContext) remoteSources.add(key);
       return { requestId: request.requestId, text: JSON.stringify(response), response,
         ...(reuseContext ? { context: { mode: "file", reused, expiresAt: 1800172800000 } } : {}) };
+    }, async revise(value) {
+      const request = ZetaCharacterDesignCore.buildRevisionRequest(value.fields, { sources: value.sources, count: value.count }, value.response, value.id, value.edits);
+      const candidate = ZetaCharacterDesignCore.candidateForEditing(value.response, value.id, value.edits);
+      const response = { ...value.response, requestId: request.requestId, candidates: [{ ...candidate,
+        target: `이름: ${request.revision.name}\n역할·직업: 신중한 협상가\n성격·말투: ${candidate.personality}\n능력·특기: ${candidate.ability}\n목표·배경: 새 성격에 맞춰 상대의 사정을 듣고 협상한다.`,
+        rationale: "수정한 성격에 맞춰 역할과 배경을 재작성했다."
+      }] };
+      return { requestId: request.requestId, text: JSON.stringify(response), response };
     } }; }
   };
   Object.defineProperty(navigator, "clipboard", { configurable: true,
@@ -151,7 +159,7 @@
       first.click(); selectSecond();
       assert(byId("design-edit-appearance").value.includes("은빛 단발"), "후보를 바꿨을 때 편집 초안 소실");
       assert(fields().appearance === original, "편집만으로 본 캐릭터 변경");
-      click("apply-design-candidate"); submitImagePrompt();
+      click("apply-design-candidate"); await turn(); submitImagePrompt();
       assert(fields().appearance === "은빛 단발과 여행용 코트", "정리한 외형 미적용");
       assert(byId("local-prompt-output").value.includes("상대의 말을 차분하게 듣는다."), "편집한 성격이 프롬프트에서 누락");
       assert(!byId("local-prompt-output").value.includes("창작제안"), "최종 프롬프트에 표식 잔존");

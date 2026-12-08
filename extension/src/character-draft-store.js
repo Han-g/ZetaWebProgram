@@ -87,15 +87,23 @@
       sourceFingerprint: string(value.sourceFingerprint, 200000), requestId: value.requestId, designInputs: string(value.designInputs, 200000) };
   }
   function design(value) {
-    shape(value, ["count", "requestSeed", "responseText", "validatedText", "selectedId", "drafts", "applied"]);
+    shape(value, ["count", "requestSeed", "responseText", "validatedText", "selectedId", "drafts", "applied",
+      ...(plain(value) && Object.hasOwn(value, "revisions") ? ["revisions"] : [])]);
     const seen = new Set();
     const drafts = list(value.drafts, 5, item => {
       shape(item, ["id", "edits"]);
       if (typeof item.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) || seen.has(item.id)) fail("INVALID");
       seen.add(item.id); return { id: item.id, edits: strings(item.edits, EDIT_KEYS) };
     });
+    const revisionIds = new Set();
     return { count: count(value.count), requestSeed: requestSeed(value.requestSeed), responseText: string(value.responseText, 200000),
-      validatedText: string(value.validatedText, 40000), selectedId: string(value.selectedId, 64), drafts, applied: applied(value.applied) };
+      validatedText: string(value.validatedText, 40000), selectedId: string(value.selectedId, 64), drafts, applied: applied(value.applied),
+      ...(Object.hasOwn(value, "revisions") ? { revisions: list(value.revisions, 5, item => {
+        shape(item, ["id", "text"]);
+        if (typeof item.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(item.id) || revisionIds.has(item.id)) fail("INVALID");
+        revisionIds.add(item.id);
+        return { id: item.id, text: string(item.text, 12000) };
+      }) } : {}) };
   }
   function normalize(snapshot) {
     shape(snapshot, ["fields", "traits", "context", "recommendation", "design", "generated", "imagePrompt", "workflow", "profileDraft"]);

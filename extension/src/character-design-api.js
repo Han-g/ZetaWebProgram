@@ -35,7 +35,7 @@
   function normalizeRequest(value) {
     const request = value?.request;
     if (!request || typeof request.text !== "string" || !request.text.trim() || request.text.length > 65000
-      || !/^design-[a-f0-9]{16}$/.test(request.requestId) || ![3, 5].includes(request.count)
+      || !/^design-[a-f0-9]{16}$/.test(request.requestId) || !(request.kind === "revision" ? request.count === 1 && request.revision : [3, 5].includes(request.count))
       || !Array.isArray(request.sourceIds) || !request.sourceIds.length || request.sourceIds.length > 8
       || request.sourceIds.some(id => !/^(concept|cast|profile|worldbook|lorebook-[1-5])$/.test(id))
       || new Set(request.sourceIds).size !== request.sourceIds.length) fail("INVALID_REQUEST");
@@ -50,7 +50,7 @@
       reference = { fileUri: value.reference.fileUri, mimeType: "text/plain" };
     }
     return { request: { text: request.text, requestId: request.requestId, count: request.count,
-      sourceIds: [...request.sourceIds], fileRequestText: request.fileRequestText }, reference, apiKey, signal: value.signal };
+      sourceIds: [...request.sourceIds], fileRequestText: request.fileRequestText, kind: request.kind, revision: request.revision }, reference, apiKey, signal: value.signal };
   }
   function responseSchema(request) {
     // Keep the provider schema within Gemini's supported JSON Schema subset;
@@ -81,7 +81,9 @@
       "실제로 본문이 제공된 concept·cast·worldbook만 근거로 사용하세요. profile과 lorebook-*는 후보 sourceIds에 넣지 마세요.",
       linked.length ? `unknowns에 다음 출처 ID 각각을 그대로 포함하여 본문을 읽지 못했음을 명시하세요: ${linked.join(", ")}.` : "미확인 정보는 unknowns에 적으세요.",
       "기존 설정에 없는 내용은 창작 제안으로 구분하고, 단순한 링크 주소로 세계관 내용을 추측하지 마세요.",
-      "각 후보는 요청한 특성과 제한을 지켜 서로 다른 역할로 추천하고, 외형·성격·능력과 능력의 한계를 작성하세요."
+      request.kind === "revision"
+        ? "선택한 인물 하나의 수정본만 작성하세요. 고정한 이름·성격·능력을 유지하고, 옛 능력을 전제로 한 역할·배경·관계·장면을 새 설정에 맞게 다시 쓰세요."
+        : "각 후보는 요청한 특성과 제한을 지켜 서로 다른 역할로 추천하고, 외형·성격·능력과 능력의 한계를 작성하세요."
     ].join("\n");
     return { systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: "user", parts: reference
@@ -115,7 +117,7 @@
   }
   function validateOutput(text, request) {
     let response;
-    try { response = Design.parseResponse(text, request); } catch { fail("INVALID_RESULT"); }
+    try { response = request.kind === "revision" ? Design.parseRevisionResponse(text, request) : Design.parseResponse(text, request); } catch { fail("INVALID_RESULT"); }
     const linked = request.sourceIds.filter(id => id === "profile" || id.startsWith("lorebook-"));
     if (response.candidates.some(candidate => candidate.sourceIds.some(id => linked.includes(id)))
       || linked.some(id => !response.unknowns.some(item => item.includes(id)))) fail("INVALID_RESULT");

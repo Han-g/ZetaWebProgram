@@ -295,7 +295,7 @@
             <h4>미확인 정보</h4><p id="design-unknowns" class="hint"></p>
             <div id="design-candidates" class="design-candidates" aria-label="추천받은 캐릭터 유형"></div>
             <h4 id="design-editor-heading">선택한 유형 · 적용할 내용</h4>
-            <p id="design-editor-help" class="hint">유형을 선택하면 아래에서 필요한 항목을 직접 수정할 수 있습니다. 적용 버튼을 눌러야 수정한 내용이 내 캐릭터에 반영됩니다. ‘창작 제안’·‘창작제안’ 표시는 주변 장식 기호와 함께 자동으로 정리하고, ‘창작’이나 ‘제안’이 따로 쓰인 내용은 유지합니다.</p>
+            <p id="design-editor-help" class="hint">성격·능력을 수정한 뒤 ‘전체 재작성 후 적용’을 누르면 Gemini가 역할·배경·관계·장면도 새 설정에 맞춰 다시 쓰고, 아래 캐릭터와 프로필 미리보기에 함께 반영합니다. 이름과 직접 지정한 성격·능력은 유지합니다. 현재 참고 자료와 선택한 캐릭터·수정 내용이 Google에 전송되며 텍스트 API 사용량이 발생합니다. 실패하면 기존 내용을 유지합니다. ‘창작 제안’·‘창작제안’ 표시는 자동으로 정리합니다.</p>
             <fieldset id="design-editor" class="design-editor" aria-labelledby="design-editor-heading" aria-describedby="design-editor-help" hidden disabled>
               <div class="prompt-fields">
                 <div class="full-width">
@@ -339,8 +339,21 @@
             <p id="design-editor-status" class="hint" role="status" aria-live="polite">유형을 선택하면 편집할 수 있습니다.</p>
             <h4>추천 근거·확인할 사항</h4>
             <pre id="design-selected-preview" class="design-selected-preview">유형을 선택하면 추천 근거와 확인할 사항을 보여 줍니다.</pre>
-            <p class="hint">추천 근거·출처·미확인 사항은 원래 응답의 정보를 유지합니다. 후보의 출처 표시는 AI가 제시한 근거이며 링크 열람이나 설정 준수를 확장 프로그램이 검증한 결과는 아닙니다. 적용 후에도 3·4번 항목에서 편집할 수 있습니다.</p>
+            <p class="hint">전체 재작성 후에는 수정 이유·출처·미확인 사항도 수정본 기준으로 표시합니다. 원래 추천 JSON은 유지합니다. 후보의 출처 표시는 AI가 제시한 근거이며 링크 열람이나 설정 준수를 확장 프로그램이 검증한 결과는 아닙니다. 적용 후에도 3·4번 항목에서 편집할 수 있습니다.</p>
             <div class="actions"><button id="apply-design-candidate" class="primary" type="button" disabled>선택한 추천을 내 캐릭터에 적용</button></div>
+            <div id="design-revision-result" class="discard-box" hidden>
+              <p id="design-revision-status" class="hint" role="status" aria-live="polite"></p>
+              <div class="actions"><button id="cancel-design-revision" class="secondary" type="button" disabled>전체 재작성 취소</button></div>
+              <details>
+                <summary>재작성 요청문 확인 · 외부 AI 결과로 적용</summary>
+                <label for="design-revision-request">역할·배경까지 재작성할 요청문</label>
+                <textarea id="design-revision-request" rows="8" readonly></textarea>
+                <button id="copy-design-revision" class="secondary" type="button">재작성 요청문 복사</button>
+                <label for="design-revision-response">이 요청에 대한 JSON 수정본</label>
+                <textarea id="design-revision-response" rows="6"></textarea>
+                <button id="apply-design-revision" class="secondary" type="button" disabled>재작성 결과를 캐릭터·프로필에 반영</button>
+              </details>
+            </div>
           </div>
         </section>
         <div class="target-settings" aria-labelledby="target-settings-heading">

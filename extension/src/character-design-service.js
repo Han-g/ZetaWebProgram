@@ -28,12 +28,16 @@
   function checkAbort(signal) { if (signal?.aborted) throw new Api.CharacterDesignApiError("CANCELLED"); }
   function createService({ chromeApi = globalThis.chrome, client = Api.createClient(), contextStore = null } = {}) {
     let active = false, files = contextStore;
-    async function recommend(value) {
+    async function run(value, revision = false) {
       if (active) fail("BUSY");
       active = true;
       try {
         let request;
-        try { request = Design.buildRequest(value?.fields, { sources: value?.sources ?? [], count: value?.count ?? 3 }); }
+        try {
+          const options = { sources: value?.sources ?? [], count: value?.count ?? 3 };
+          request = revision ? Design.buildRevisionRequest(value?.fields, options, value?.response, value?.id, value?.edits)
+            : Design.buildRequest(value?.fields, options);
+        }
         catch { throw new Api.CharacterDesignApiError("INVALID_REQUEST"); }
         // Build the detached request synchronously before permission/storage waits.
         const signal = value?.signal, reuseContext = value?.reuseContext === true;
@@ -69,7 +73,7 @@
           ...(reference ? { context: { mode: "file", reused: reference.reused === true, expiresAt: reference.expiresAt } } : {}) };
       } finally { active = false; }
     }
-    return Object.freeze({ recommend });
+    return Object.freeze({ recommend: value => run(value), revise: value => run(value, true) });
   }
   return Object.freeze({ MODEL_ID: Api.MODEL_ID, createService, safeError, CharacterDesignServiceError });
 });
