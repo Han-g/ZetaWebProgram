@@ -1,13 +1,12 @@
 "use strict";
 // Character setup only. Previous dialogue storage is neither loaded nor migrated.
-importScripts("image-settings-core.js", "image-settings-store.js", "lorebook-reader-service.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
+importScripts("image-settings-core.js", "image-settings-store.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
 
 const ImageSettingsCore = globalThis.ZetaImageSettingsCore;
 const imageSettingsTypes = new Set(["ZETA_IMAGE_SETTINGS_GET", "ZETA_IMAGE_SETTINGS_SAVE", "ZETA_IMAGE_KEY_SET", "ZETA_IMAGE_KEY_DELETE"]);
 const imageSettingsStore = globalThis.ZetaImageSettingsStore.createStore({
   localStorage: chrome.storage.local, sessionStorage: chrome.storage.session
 });
-let lorebookReader = null;
 let characterImporter = null;
 let characterProfileService = null;
 
@@ -35,6 +34,10 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: false, code: "FEATURE_UNAVAILABLE", error: "캐릭터 설정 전용 버전에서는 이 기능을 사용하지 않습니다. 제타 탭을 새로고침해 주세요." });
     return;
   }
+  if (message?.type === "ZETA_CHARACTER_LOREBOOK_READ") {
+    sendResponse({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 본문을 읽는 이전 연결은 사용하지 않습니다. 제타 탭을 새로고침한 뒤 다시 불러와 주세요." });
+    return;
+  }
   if (globalThis.ZetaCharacterProfileService?.TYPES.includes(message?.type)) {
     try {
       characterProfileService ??= globalThis.ZetaCharacterProfileService.createService({ chromeApi: chrome });
@@ -49,14 +52,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       characterImporter.handle(message, sender).then(result => sendResponse({ ok: true, ...result }))
         .catch(error => { const safe = globalThis.ZetaCharacterImportService.safeError(error); sendResponse({ ok: false, code: safe.code, error: safe.message }); });
     } catch { sendResponse({ ok: false, error: "설정 정보 전달을 시작하지 못했습니다. 확장을 새로고침해 주세요." }); }
-    return true;
-  }
-  if (message?.type === "ZETA_CHARACTER_LOREBOOK_READ") {
-    try {
-      lorebookReader ??= globalThis.ZetaLorebookReaderService.createService({ chromeApi: chrome });
-      lorebookReader.read({ url: message.url, sender }).then(result => sendResponse({ ok: true, ...result }))
-        .catch(error => sendResponse({ ok: false, error: error.message }));
-    } catch { sendResponse({ ok: false, error: "설정집 읽기를 시작하지 못했습니다. 확장을 새로고침해 주세요." }); }
     return true;
   }
   // Credentials are only accepted from our top-level options page, never a site panel.

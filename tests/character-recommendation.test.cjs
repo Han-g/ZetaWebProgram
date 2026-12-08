@@ -107,6 +107,22 @@ test("invalid inputs and overflow fail without silently cutting or reflecting se
   for (const variant of [-1, 0.2, NaN, "1", Infinity]) assert.throws(() => Core.recommend(sample(), { variant }), /0 이상의 정수/);
 });
 
+test("collected lorebook links are not evidence of an era, while manually added prose is retained", () => {
+  const sources = [{ label: "설정집", url: "https://zeta-ai.io/ko/lorebooks/SF-world" }];
+  const worldbook = `설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.\n설정집 1: ${sources[0].url}`;
+  const input = { worldbook, target: "사람을 돌보는 치유사" };
+  const linked = Core.recommend(input, { sources });
+  assert.match(linked.appearance, /시대는 새로 확정하지 않는다/);
+  assert.ok(linked.warnings.some(text => /세계관 본문이 없어/.test(text)));
+  assert.ok(linked.warnings.some(text => /링크만 수집/.test(text)));
+  assert.equal(linked.inputFingerprint, Core.fingerprint(input));
+  const manual = Core.recommend({ ...input, worldbook: `${worldbook}\n마법을 사용할 수 있는 중세 왕국` }, { sources });
+  assert.match(manual.ability, /치유 마법/);
+  assert.doesNotMatch(manual.appearance, /시대는 새로 확정하지 않는다/);
+  assert.ok(!manual.warnings.some(text => /세계관 본문이 없어/.test(text)));
+  assert.equal(input.worldbook, worldbook);
+});
+
 test("browser UMD works with no network, Chrome, storage or AI API modules", () => {
   const context = vm.createContext({});
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-core.js"), "utf8"), context);

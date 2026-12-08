@@ -59,38 +59,47 @@ test("own popup opens panel and current SPA URL is read on demand, without legac
   assert.equal(f.state.reads.length, reads);
 });
 
-test("linked lorebook and profile image are handed to the prompt tab only after a user action", async () => {
-  const f = fixture({ send: async message => message.type === "ZETA_CHARACTER_LOREBOOK_READ"
-    ? { ok: true, sourceUrl: lorebook, fields: { worldbook: "마법 금지" }, warnings: [] } : { ok: true, opened: true } });
-  f.state.source.lorebookUrls = [lorebook];
+test("all five lorebook links and profile image are handed off without any lorebook fetch", async () => {
+  const f = fixture({ send: async message => {
+    assert.notEqual(message.type, "ZETA_CHARACTER_LOREBOOK_READ");
+    return { ok: true, opened: true };
+  } });
+  const links = Array.from({ length: 5 }, (_, index) => lorebook + (index + 1));
+  f.state.source.lorebookUrls = links;
   f.state.source.profileImage = { url: "https://image.zeta-ai.io/profile-image/example/character/image.webp", sourceUrl: profile, label: "참고 이미지" };
   await f.state.callbacks.onImport();
-  assert.deepEqual(f.state.sends.map(item => item.type), ["ZETA_CHARACTER_LOREBOOK_READ", "ZETA_CHARACTER_CONTEXT_OPEN"]);
+  assert.deepEqual(f.state.sends.map(item => item.type), ["ZETA_CHARACTER_CONTEXT_OPEN"]);
   const context = f.state.sends.at(-1).context;
-  assert.match(context.fields.worldbook, /마법 금지/);
-  assert.equal(context.sources[1].url, lorebook);
+  for (const url of links) assert.ok(context.fields.worldbook.includes(url));
+  assert.deepEqual(context.sources.slice(1).map(item => item.url), links);
   assert.deepEqual(context.profileImage, f.state.source.profileImage);
   await f.state.callbacks.onOpenOptions();
   assert.deepEqual(f.state.sends.at(-1), { type: "ZETA_IMAGE_SETTINGS_OPEN" });
 });
 
-test("navigation during a pending lorebook read prevents a stale handoff", async () => {
-  let resolveLore;
-  const f = fixture({ send: () => new Promise(resolve => { resolveLore = resolve; }) });
+test("navigation before collected links are handed off prevents a stale handoff", async () => {
+  const f = fixture();
   f.state.source.lorebookUrls = [lorebook];
   const pending = f.state.callbacks.onImport();
   f.win.location.href = profile.replace("example", "another");
-  resolveLore({ ok: true, sourceUrl: lorebook, fields: { worldbook: "규칙" }, warnings: [] });
   await assert.rejects(pending, /페이지|설정/);
   assert.equal(f.state.sends.some(item => item.type === "ZETA_CHARACTER_CONTEXT_OPEN"), false);
 });
 
-test("lorebook read contract and page lifecycle stay isolated from dialogue observation", async () => {
+test("retired body-read messages never scan the page and standalone lorebooks use the normal collection route", async () => {
   const f = fixture();
-  assert.equal((await f.dispatch({ type: "ZETA_CHARACTER_SCREEN_READ", kind: "lorebook" })).ok, false);
+  assert.equal((await f.dispatch({ type: "ZETA_CHARACTER_SCREEN_READ", kind: "lorebook" })).code, "FEATURE_UNAVAILABLE");
+  assert.equal(f.state.reads.length, 0);
   f.win.location.href = lorebook;
   f.state.source = { kind: "lorebook", sourceUrl: lorebook, fields: { worldbook: "규칙" }, warnings: [], lorebookUrls: [] };
-  assert.equal((await f.dispatch({ type: "ZETA_CHARACTER_SCREEN_READ", kind: "lorebook" })).fields.worldbook, "규칙");
+  assert.equal((await f.dispatch({ type: "ZETA_CHARACTER_SCREEN_READ", kind: "lorebook" })).code, "FEATURE_UNAVAILABLE");
+  assert.equal(f.state.reads.length, 0);
+  const result = await f.dispatch({ type: "ZETA_CHARACTER_COLLECT" });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.sources.map(item => item.url), [lorebook]);
+  assert.ok(result.fields.worldbook.includes(lorebook));
+  assert.equal(result.fields.worldbook.includes("규칙"), false);
+  assert.deepEqual(f.state.sends, []);
   f.state.events.get("pagehide")({ persisted: true });
   assert.equal(f.state.destroyed, false);
   f.state.events.get("pagehide")({ persisted: false });

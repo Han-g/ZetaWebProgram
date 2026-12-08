@@ -156,16 +156,25 @@
   function recommend(value, options = {}) {
     const input = normalize(value);
     if (!options || typeof options !== "object" || Array.isArray(options)
-      || Object.keys(options).some(key => key !== "variant")
+      || Object.keys(options).some(key => !["variant", "sources"].includes(key))
       || !Number.isSafeInteger(options.variant ?? 0) || (options.variant ?? 0) < 0) {
       throw new TypeError("추천 순서는 0 이상의 정수여야 합니다.");
     }
+    const lorebooks = Prompt.getLorebookSources(Prompt.normalizeSources(options.sources));
     const variant = options.variant ?? 0, choice = variant % 2;
     // NPC facts never decide the new character's identity, innate ability or appearance.
-    const world = `${input.concept}\n${input.worldbook}`;
+    // Collection metadata and URL slugs are not evidence about a world's era or powers.
+    // Keep any manually provided prose, including text added below a collected link list.
+    const worldbookText = input.worldbook.split("\n").filter(line =>
+      line.trim() !== "설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.")
+      .map(line => line.replace(/https?:\/\/[^\s<>"']+/gi, "").trim())
+      .filter(line => line && !/^설정집\s+\d+:\s*$/.test(line) && !/^출처:\s*$/.test(line)
+        && !/^\[(?:연결 )?설정집(?: \d+)?\]$/.test(line)).join("\n");
+    const world = `${input.concept}\n${worldbookText}`;
     const role = ROLES.find(item => item.match.test(input.target));
     const era = chooseEra(world);
     const warnings = ["키워드와 역할을 조합한 로컬 추천 초안입니다. 문맥 전체의 모순이나 설정 준수를 자동으로 판단하지는 않습니다. 사용자 지정 특성과 세계관의 명시적 제한을 우선합니다."];
+    if (lorebooks.length) warnings.push("연결 설정집은 링크만 수집합니다. 링크의 본문을 확인했다고 가정하지 않으며, 화면에 직접 제공된 텍스트만 로컬 추천에 사용합니다.");
     const rationale = [`입력한 역할에서 ‘${role.label}’에 맞는 행동·기술 후보를 골랐습니다.`];
 
     let appearance;

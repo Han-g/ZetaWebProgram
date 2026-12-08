@@ -60,15 +60,20 @@ test("startup and retired dialogue routes never read, migrate, overwrite or dele
   assert.equal(f.state.network, 0);
 });
 
-test("real worker imports a public profile and reference image through a one-time options handoff", async () => {
+test("real worker imports five lorebook URLs and a reference image through only one options tab", async () => {
   const f = fixture();
+  const links = Array.from({ length: 5 }, (_, index) => `https://zeta-ai.io/ko/lorebooks/book-${index + 1}`);
+  f.context.fields.worldbook = `설정집 링크만 수집 · 본문 미수집\n${links.join("\n")}`;
+  f.context.sources.push(...links.map((url, index) => ({ label: `설정집 ${index + 1}`, url })));
   assert.deepEqual(await f.send({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }), { ok: true, opened: true });
   assert.equal(f.state.created.length, 1);
   const url = f.state.created[0].url, token = new URL(url).hash.split("=")[1];
+  assert.equal(new URL(url).pathname, "/options.html");
   const options = { id, url, frameId: 0, tab: { id: 100 } };
   const result = await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options);
   assert.equal(result.ok, true);
   assert.deepEqual(result.context.fields, f.context.fields);
+  assert.deepEqual(result.context.sources, f.context.sources);
   assert.deepEqual(result.context.profileImage, f.context.profileImage);
   assert.equal((await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options)).code, "EXPIRED");
   assert.ok(f.state.reads.every(item => item.name === "session" && item.keys === "zetaProbe.characterImport.v1"));
@@ -77,13 +82,20 @@ test("real worker imports a public profile and reference image through a one-tim
   assert.equal(f.state.network, 0);
 });
 
-test("worker retains profile editing and lorebook routes with sender validation", async () => {
+test("worker retains profile editing sender validation and rejects retired lorebook body routes without side effects", async () => {
   const f = fixture();
   assert.equal((await f.send({ type: "ZETA_PROFILE_EDITOR_INSPECT" })).code, "SENDER");
-  const lorebook = await f.send({ type: "ZETA_CHARACTER_LOREBOOK_READ", url: "https://zeta-ai.io/ko/lorebooks/example" });
-  assert.equal(lorebook.ok, false);
+  for (const sender of [popup, { id, url: profile, frameId: 0, tab: { id: 7 } }]) {
+    const lorebook = await f.send({ type: "ZETA_CHARACTER_LOREBOOK_READ", url: "https://zeta-ai.io/ko/lorebooks/example" }, sender);
+    assert.equal(lorebook.ok, false);
+    assert.equal(lorebook.code, "FEATURE_UNAVAILABLE");
+    assert.match(lorebook.error, /링크만/);
+  }
   assert.equal(f.state.created.length, 0);
+  assert.deepEqual(f.state.calls, []);
   assert.deepEqual(f.state.reads, []);
   assert.deepEqual(f.state.writes, []);
+  assert.deepEqual(f.state.removals, []);
+  assert.equal(JSON.stringify(f.state.local), f.before);
   assert.equal(f.state.network, 0);
 });

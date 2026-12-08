@@ -1,4 +1,4 @@
-/* Public, rendered profile/lorebook text and cover metadata. No network, storage or hidden app state. */
+/* Rendered profile text and cover metadata; lorebooks are collected as links only. */
 (function (root, factory) {
   const api = factory();
   if (typeof module === "object" && module.exports) module.exports = api;
@@ -39,10 +39,18 @@
     return { kind, fields: emptyFields(), lorebookUrls: [], sourceUrl, warnings: [message] };
   }
 
+  function lorebookLink(identity) {
+    return { kind: "lorebook", fields: emptyFields(), lorebookUrls: [identity.sourceUrl], sourceUrl: identity.sourceUrl,
+      warnings: ["설정집 링크만 수집했습니다. 본문은 읽지 않았습니다."] };
+  }
+
   function parseVisibleSections(tokens, value) {
     const identity = pageIdentity(value);
     if (!identity) return failure("unsupported", "", "캐릭터의 공개 프로필이나 설정집 화면에서 실행해 주세요. 대화 본문은 설정으로 사용하지 않습니다.");
     if (!Array.isArray(tokens)) throw new TypeError("설정 화면의 읽기 결과가 올바르지 않습니다.");
+    // A lorebook page supplies its canonical URL, not its text or access status.
+    // Do this before scanning tokens so even very large books cannot hit a text limit.
+    if (identity.kind === "lorebook") return lorebookLink(identity);
     const lines = tokens.map(token => ({ text: clean(token?.text), kind: token?.kind || "text", href: token?.href || "" })).filter(token => token.text);
     if (lines.reduce((size, token) => size + token.text.length, 0) > MAX_SCAN_CHARS) {
       throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 필요한 설정을 따로 확인해 주세요. 내용을 잘라내지 않습니다.");
@@ -91,27 +99,13 @@
               result.lorebookUrls.push(linked.sourceUrl);
             }
           }
-          if (!result.lorebookUrls.length) result.warnings.push("설정집 본문을 확인하지 못했습니다. 프로필의 카드 정보는 설정집 내용으로 사용하지 않습니다.");
+          if (!result.lorebookUrls.length) result.warnings.push("연결된 설정집 링크를 확인하지 못했습니다. 프로필의 카드 정보는 설정집 본문으로 사용하지 않습니다.");
           if (result.lorebookUrls.length > MAX_LINKED_LOREBOOKS) result.warnings.push(`연결된 설정집이 ${MAX_LINKED_LOREBOOKS}개를 초과했습니다. 내용을 임의로 제외하지 않고 읽기를 보류합니다.`);
         }
       }
-    } else {
-      const tabs = lines.map((token, index) => ({ ...token, index })).filter(token => token.kind === "control" && token.text === "설정집 정보");
-      if (tabs.length !== 1) return failure(identity.kind, identity.sourceUrl, "설정집 정보 구역을 하나로 확인하지 못했습니다. 로딩이 끝난 설정집 정보 탭에서 다시 실행해 주세요.");
-      const connectedTab = lines.findIndex((token, index) => index > tabs[0].index && token.kind === "control" && token.text === "연결 플롯");
-      const start = connectedTab >= 0 ? connectedTab : tabs[0].index;
-      const ends = lines.map((token, index) => ({ ...token, index })).filter(token => token.index > start
-        && /^출시일\s+\d{4}[./-]\d{1,2}[./-]\d{1,2}(?:\s*\/\s*수정일.*)?$/.test(token.text));
-      if (ends.length !== 1) return failure(identity.kind, identity.sourceUrl, "설정집 본문의 끝을 확인하지 못했습니다. 로딩이 끝난 설정집 정보 탭에서 다시 실행해 주세요.");
-      const body = lines.slice(start + 1, ends[0].index);
-      if (body.some(token => token.kind === "link" && /\/plots\//.test(token.href))) {
-        return failure(identity.kind, identity.sourceUrl, "설정집 본문과 연결 플롯 목록을 구분하지 못해 읽기를 보류했습니다.");
-      }
-      result.fields.worldbook = sectionText(start, ends[0].index);
-      if (!result.fields.worldbook) result.warnings.push("표시된 설정집 본문이 없습니다. 비공개 내용이나 아직 로드되지 않은 내용은 읽지 않습니다.");
     }
     if (Object.values(result.fields).reduce((count, text) => count + text.length, 0) > MAX_SOURCE_CHARS) {
-      throw new RangeError("읽은 설정이 40,000자를 초과했습니다. 내용을 잘라내거나 자동 요약하지 않았습니다.");
+      throw new RangeError("프로필 소개·캐릭터 설정의 합계가 40,000자를 초과했습니다. 내용을 잘라내거나 자동 요약하지 않았습니다.");
     }
     return result;
   }
@@ -119,6 +113,8 @@
   function readDocument(doc, value) {
     const identity = pageIdentity(value);
     if (!identity) return parseVisibleSections([], value);
+    // No DOM traversal, hidden tab, fetch, or body length check for a lorebook link.
+    if (identity.kind === "lorebook") return lorebookLink(identity);
     if (!doc?.querySelectorAll) throw new TypeError("설정 화면 문서를 읽을 수 없습니다.");
     const excludedCache = new WeakMap();
     function excluded(node) {

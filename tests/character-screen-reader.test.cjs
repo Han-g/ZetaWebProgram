@@ -77,24 +77,24 @@ test("profile accepts five unique lorebooks and reports six without discarding a
   assert.ok(overflow.warnings.some(value => /5개를 초과/.test(value)));
 });
 
-test("lorebook reads entries between tabs and publication metadata without recommended plots", () => {
+test("lorebook supplies only its canonical link, never body entries or recommended plots", () => {
   const result = Reader.parseVisibleSections(bookTokens(), bookUrl);
   assert.equal(result.kind, "lorebook");
-  assert.equal(result.fields.worldbook, "밤의 규칙\n별빛, 밤\n밤에는 등불을 켠다.\n서술 규칙\n관찰 가능한 사건만 기록한다.");
+  assert.equal(result.fields.worldbook, "");
   assert.equal(result.fields.concept, "");
   assert.equal(result.fields.character, "");
-  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.lorebookUrls, [bookUrl]);
+  assert.match(result.warnings[0], /링크만 수집.*본문은 읽지/);
 });
 
-test("lorebook waits for a clear closing boundary and rejects a mixed plot list", () => {
-  for (const data of [bookTokens().filter(item => !item.text.startsWith("출시일")), [control("설정집 정보"), control("연결 플롯")]]) {
+test("lorebook body size and layout do not affect link collection or imply content verification", () => {
+  for (const data of [[], [token("본문".repeat(200001))], bookTokens(),
+    [{ get text() { throw new Error("Body must never be inspected"); } }]]) {
     const result = Reader.parseVisibleSections(data, bookUrl);
     assert.equal(result.fields.worldbook, "");
-    assert.ok(result.warnings.length);
+    assert.deepEqual(result.lorebookUrls, [bookUrl]);
+    assert.match(result.warnings[0], /본문은 읽지 않았습니다/);
   }
-  const mixed = bookTokens();
-  mixed.splice(5, 0, link("추천 캐릭터", "/ko/plots/other/profile"));
-  assert.match(Reader.parseVisibleSections(mixed, bookUrl).warnings[0], /구분하지 못해/);
 });
 
 test("unknown routes and deceptive URLs never fall back to chat or page text", () => {
@@ -152,13 +152,19 @@ test("DOM reader omits hidden ancestors, editor values, chat and its own panel",
   assert.deepEqual(result.lorebookUrls, [bookUrl]);
 });
 
-test("DOM reader keeps lorebook tab markers and rejects missing or multiple roots", () => {
-  const root = e("main", [e("button", "설정집 정보"), e("button", "연결 플롯"), e("div", "본문 규칙"),
-    e("p", "출시일 2026.01.01 / 수정일 2026.01.02"), e("a", "추천", { href: "/ko/plots/other/profile" })]);
-  assert.equal(Reader.readDocument(documentFor([root]), bookUrl).fields.worldbook, "본문 규칙");
+test("lorebook link reading never traverses DOM, including huge or unloaded pages", () => {
+  const doc = new Proxy({}, { get() { throw new Error("No DOM access for link-only lorebook"); } });
+  const result = Reader.readDocument(doc, bookUrl + "/?tracking=1#chapter");
+  assert.equal(result.sourceUrl, bookUrl);
+  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "" });
+  assert.deepEqual(result.lorebookUrls, [bookUrl]);
+});
+
+test("profile DOM reader still rejects missing or multiple visible roots", () => {
+  const root = e("main", [e("h2", "소개"), e("p", "도시"), e("h2", "캐릭터"), e("p", "기록관"), e("h2", "에피소드")]);
   for (const roots of [[], [root, root]]) {
-    const result = Reader.readDocument(documentFor(roots), bookUrl);
-    assert.equal(result.fields.worldbook, "");
+    const result = Reader.readDocument(documentFor(roots), profileUrl);
+    assert.equal(result.fields.concept, "");
     assert.match(result.warnings[0], /하나로 확인/);
   }
 });

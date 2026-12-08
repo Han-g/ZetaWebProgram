@@ -335,6 +335,22 @@ test("settings import fills reference fields and opens prompt mode without gener
   assert.deepEqual(state.copied, []);
 });
 
+test("a standalone link-only lorebook can generate a prompt without treating its URL as world text", () => {
+  const { el, fire, importContext } = setup();
+  const sources = [{ label: "설정집", url: "https://zeta-ai.io/ko/lorebooks/SF-world" }];
+  const worldbook = `설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.\n설정집 1: ${sources[0].url}`;
+  assert.equal(importContext(importedContext({ fields: { concept: "", character: "", worldbook }, sources })), true);
+  fire("prompt-target", "input", "차분한 성인 기록관");
+  fire("local-prompt-form", "submit");
+  assert.ok(el["local-prompt-output"].value.includes(sources[0].url));
+  assert.match(el["recommendation-appearance"].value, /시대는 새로 확정하지 않는다/);
+  assert.match(el["recommendation-warnings"].textContent, /세계관 본문이 없어/);
+  assert.match(el["prompt-worldbook-count"].textContent, /본문 미수집/);
+  assert.match(el["local-prompt-status"].textContent, /API는 링크 본문을 자동으로 읽지 않습니다/);
+  assert.equal(el["prompt-worldbook"].value, worldbook);
+  assert.equal(el["copy-local-prompt"].disabled, false);
+});
+
 test("five lorebook texts stay local while all six source links survive final generation and image application", () => {
   const { el, state, fire, importContext } = setup();
   const sources = [...importedContext().sources, ...Array.from({ length: 5 }, (_, index) => ({
@@ -370,7 +386,7 @@ for (const length of [13048, 40000]) test(`linked ${length}-character lorebook b
   const worldbook = prefix + "원".repeat(length - prefix.length);
   importContext(importedContext({ fields: { concept: "", character: "", worldbook }, sources }));
   assert.equal(el["prompt-worldbook"].value, worldbook);
-  assert.match(el["prompt-worldbook-count"].textContent, /원문은 이 화면과 로컬 추천에 유지/);
+  assert.match(el["prompt-worldbook-count"].textContent, /본문 미수집 · 직접 입력한 텍스트는 유지/);
   assert.equal(el["prompt-worldbook-count"].textContent.includes("한도 초과"), false);
   fire("prompt-target", "input", "차분한 성인 기록관");
   fire("local-prompt-form", "submit");
@@ -381,7 +397,7 @@ for (const length of [13048, 40000]) test(`linked ${length}-character lorebook b
   assert.equal(el["prompt-worldbook"].value, worldbook);
   assert.equal(el["recommendation-result"].hidden, false);
   for (const source of sources) assert.ok(output.includes(source.url));
-  assert.match(el["local-prompt-status"].textContent, /원문은 이 화면에 보존/);
+  assert.match(el["local-prompt-status"].textContent, /직접 추가한 텍스트는 화면에 유지/);
   fire("copy-local-prompt", "click");
   await settle();
   assert.deepEqual(state.copied, [output]);

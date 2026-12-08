@@ -5,10 +5,20 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (PromptCore) {
   "use strict";
   const MAX_LINKED_LOREBOOKS = 5;
+  const LINK_ONLY_NOTICE = "설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.";
   function signature(value) {
     return JSON.stringify([value.kind, value.sourceUrl, value.fields, value.lorebookUrls, value.profileImage, value.profileImages]);
   }
-  function createService({ readCurrent, readLorebook, getIdentity }) {
+  function canonicalUrl(value, kind, origin) {
+    const url = PromptCore.normalizeSources([{ url: value }])[0].url;
+    const parsed = new URL(url);
+    if (!(kind === "lorebook" ? /\/lorebooks\// : /\/plots\//).test(parsed.pathname)
+      || (origin && parsed.origin !== origin)) {
+      throw new TypeError("현재 프로필과 같은 제타 사이트의 설정집 링크만 사용할 수 있습니다.");
+    }
+    return url;
+  }
+  function createService({ readCurrent, getIdentity }) {
     const origins = new WeakMap();
     let busy = false;
     function isCurrent(result) {
@@ -24,40 +34,32 @@
         if (!["profile", "lorebook"].includes(initial.kind)) {
           throw new Error("현재 화면은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 정보 불러오기’를 누르세요.");
         }
-        const fields = { concept: initial.fields.concept || "", worldbook: initial.fields.worldbook || "", character: initial.fields.character || "" };
-        if (initial.kind === "lorebook" && fields.worldbook.trim()) {
-          fields.worldbook = `[설정집]\n출처: ${initial.sourceUrl}\n${fields.worldbook}`;
-        }
-        const sources = [{ label: initial.kind === "profile" ? "캐릭터 프로필" : "설정집", url: initial.sourceUrl }];
+        const sourceUrl = canonicalUrl(initial.sourceUrl, initial.kind);
+        const fields = { concept: initial.kind === "profile" ? initial.fields.concept || "" : "",
+          worldbook: "", character: initial.kind === "profile" ? initial.fields.character || "" : "" };
+        const sources = [{ label: initial.kind === "profile" ? "캐릭터 프로필" : "설정집", url: sourceUrl }];
         const warnings = [...initial.warnings];
-        const links = [...new Set(initial.lorebookUrls || [])];
-        if (initial.kind === "profile" && links.length > MAX_LINKED_LOREBOOKS) {
+        const candidates = initial.kind === "lorebook" ? [sourceUrl] : initial.lorebookUrls || [];
+        if (!Array.isArray(candidates)) throw new TypeError("설정집 링크 목록 형식을 확인하지 못했습니다.");
+        const links = [...new Set(candidates.map(url => canonicalUrl(url, "lorebook", new URL(sourceUrl).origin)))];
+        if (links.length > MAX_LINKED_LOREBOOKS) {
           throw new Error(`연결된 설정집이 ${MAX_LINKED_LOREBOOKS}개를 초과했습니다. 일부를 임의로 제외하지 않았습니다. 필요한 설정집을 따로 확인해 주세요.`);
         }
-        if (initial.kind === "profile" && links.length) {
-          const books = [];
-          for (const [index, url] of links.entries()) {
-            if (identity !== getIdentity() || signature(readCurrent()) !== stamp) {
-              throw new Error("읽는 동안 페이지나 설정 내용이 바뀌었습니다. 현재 화면에서 다시 눌러 주세요.");
-            }
-            const lore = await readLorebook(url);
-            if (lore.sourceUrl !== url || !lore.fields?.worldbook?.trim()) {
-              throw new Error("연결된 설정집의 공개 본문을 확인하지 못했습니다. 설정집을 열어 접근 가능한지 확인해 주세요.");
-            }
-            books.push(`[연결 설정집 ${index + 1}]\n출처: ${url}\n${lore.fields.worldbook}`);
-            fields.worldbook = books.join("\n\n");
-            if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
-              throw new RangeError("읽은 설정이 합계 40,000자를 초과했습니다. 내용을 잘라내거나 일부 설정집을 제외하지 않았습니다.");
-            }
-            sources.push({ label: links.length === 1 ? "연결된 설정집" : `연결된 설정집 ${index + 1}`, url: lore.sourceUrl });
-            warnings.push(...(lore.warnings || []));
+        if (links.length) {
+          fields.worldbook = [LINK_ONLY_NOTICE, ...links.map((url, index) => `설정집 ${index + 1}: ${url}`)].join("\n");
+          if (initial.kind === "profile") {
+            links.forEach((url, index) => sources.push({ label: `연결된 설정집 ${index + 1}`, url }));
           }
+          warnings.push(LINK_ONLY_NOTICE);
+          warnings.push("링크 본문과 접근 가능 여부는 확인하지 않았습니다. 현재 API 연결은 링크 내용을 자동으로 열람하지 않습니다. 반드시 반영할 규칙은 직접 입력해 주세요.");
         }
+        // Keep the asynchronous handoff guarded against re-entrant requests and SPA changes.
+        await Promise.resolve();
         if (identity !== getIdentity() || signature(readCurrent()) !== stamp) {
           throw new Error("읽는 동안 페이지나 설정 내용이 바뀌었습니다. 현재 화면에서 다시 눌러 주세요.");
         }
         if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
-          throw new RangeError("읽은 설정이 합계 40,000자를 초과했습니다. 내용을 잘라내거나 일부 설정집을 제외하지 않았습니다.");
+          throw new RangeError("프로필 소개·캐릭터 설정과 참고 링크의 합계가 40,000자를 초과했습니다. 설정집 본문은 수집하지 않았으며, 읽은 내용을 잘라내지 않았습니다.");
         }
         for (const [key, label] of [["concept", "소개·기본 컨셉"], ["worldbook", "설정집"], ["character", "캐릭터 설정"]]) {
           if (!fields[key]) warnings.push(`${label} 미확인: 이 항목은 프롬프트에 포함하지 않았습니다.`);

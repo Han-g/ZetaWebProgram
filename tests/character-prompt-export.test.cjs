@@ -70,6 +70,20 @@ test("JSON preserves literal user text and valid public image URL metadata witho
   assert.equal(Object.hasOwn(document, "apiKey"), false);
 });
 
+test("link-only lorebooks export every URL and a body-not-collected notice with optional user text", () => {
+  const sources = Array.from({ length: 5 }, (_, n) => ({ label: `설정집 ${n + 1}`, url: `https://zeta-ai.io/ko/lorebooks/source-${n + 1}` }));
+  const worldbook = "설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.\n"
+    + sources.map((source, n) => `설정집 ${n + 1}: ${source.url}`).join("\n") + "\n직접 작성한 추가 규칙";
+  const input = fixture({ fields: { ...fixture().fields, worldbook }, sources });
+  const document = Export.createFiles(input, metadata).document;
+  assert.equal(document.fields.worldbook, worldbook);
+  assert.deepEqual(document.sources.map(source => source.url), sources.map(source => source.url));
+  assert.match(document.lorebookNotice, /링크만 수집하며 본문을 자동으로 읽지 않/);
+  assert.match(document.lorebookNotice, /사용자가 직접 제공한 텍스트/);
+  for (const source of sources) assert.ok(document.imagePrompt.includes(source.url));
+  assert.equal(document.imagePrompt.includes("직접 작성한 추가 규칙"), false);
+});
+
 test("unknown payload keys and arbitrary images cannot leak keys, memories or files into exports", () => {
   const valid = fixture();
   for (const extra of [{ apiKey: "secret" }, { memories: [{ text: "pinned" }] }, { imageBytes: "base64" }]) {

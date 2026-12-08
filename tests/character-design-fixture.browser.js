@@ -36,7 +36,8 @@
   const imported = {
     fields: {
       concept: "은빛 항구의 기록관과 탐험가가 공존하는 도시. 마법은 존재하지 않는다.",
-      worldbook: "링크로만전달할설정집원문. ".repeat(700),
+      worldbook: ["설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.",
+        ...sourceUrls.slice(1).map((source, index) => `설정집 ${index + 1}: ${source.url}`)].join("\n"),
       character: "보존해야할긴등장인물원문. ".repeat(500)
     }, sources: sourceUrls, profileImages: [], profileImage: null, warnings: [], createdAt: 1800000000000
   };
@@ -83,7 +84,7 @@
       request = requestFromCurrent(); click("build-design-request");
       assert(byId("design-request-output").value === request.text, "실제 UI 요청문과 코어 결과가 다름");
       for (const source of sourceUrls) assert(request.text.includes(source.url), "출처 링크 누락");
-      assert(!request.text.includes("링크로만전달할설정집원문"), "링크 전용 설정집 원문이 요청에 포함됨");
+      assert(!request.text.includes(imported.fields.worldbook), "수집 안내가 설정집 본문처럼 요청에 포함됨");
       assert(request.text.includes(imported.fields.character.trim()), "기존 인물 원문이 임의로 잘림");
       click("copy-design-request"); await turn();
       assert(copied.length === 1 && copied[0] === request.text, "가상 클립보드에 다른 요청문 복사");

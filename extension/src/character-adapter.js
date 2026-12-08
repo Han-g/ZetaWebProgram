@@ -23,12 +23,7 @@
         if (!active()) throw new Error("이 페이지의 연결이 종료되었습니다. 현재 화면에서 다시 불러와 주세요.");
         return reader.readDocument(doc, win.location.href);
       },
-      getIdentity: () => active() ? win.location.href : "",
-      readLorebook: async url => {
-        const response = await chromeApi.runtime.sendMessage({ type: "ZETA_CHARACTER_LOREBOOK_READ", url });
-        if (!response?.ok) throw new Error(response?.error || "연결된 설정집을 읽지 못했습니다.");
-        return response;
-      }
+      getIdentity: () => active() ? win.location.href : ""
     });
     async function collect() {
       const context = await service.collect();
@@ -62,10 +57,7 @@
         return true;
       }
       if (message?.type === "ZETA_CHARACTER_SCREEN_READ" && message.kind === "lorebook") {
-        try {
-          const result = reader.readDocument(doc, win.location.href);
-          respond({ ok: result.kind === "lorebook", ...result });
-        } catch { respond({ ok: false, error: "공개 설정집 본문을 읽지 못했습니다." }); }
+        respond({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 설정 정보 불러오기를 다시 실행해 주세요." });
       }
     }
     chromeApi.runtime.onMessage.addListener(receive);

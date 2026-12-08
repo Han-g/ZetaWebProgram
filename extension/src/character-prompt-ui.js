@@ -76,7 +76,7 @@
   function makeRecommendation(nextVariant = false) {
     if (!Recommendation?.recommend || !Recommendation?.fingerprint) throw new Error("캐릭터 추천 모듈을 불러오지 못했습니다. 확장을 새로고침한 뒤 다시 열어 주세요.");
     const variant = nextVariant && recommendation ? recommendation.variant + 1 : 0;
-    const next = Recommendation.recommend(values(), { variant });
+    const next = Recommendation.recommend(values(), { variant, sources: contextSources });
     appliedDesign = null;
     sourceFields.forEach(updateCount);
     for (const key of recommendationFields) { ui[`recommendation-${key}`].value = next[key]; updateRecommendationCount(key); }
@@ -385,7 +385,7 @@
     const linked = key === "worldbook" && (Core?.getLorebookSources?.(contextSources).length || 0);
     const summarized = !!appliedDesign && currentDesignSummary() && sourceFields.includes(key);
     const limit = linked || summarized ? Core.MAX_SOURCE_CHARS : Core?.CHARACTER_FIELD_LIMITS?.[key];
-    const label = linked ? `${count.toLocaleString("ko-KR")}자 · 원문은 이 화면과 로컬 추천에 유지 · 최종 프롬프트에는 설정집 ${linked}개 링크만 첨부`
+    const label = linked ? `${count.toLocaleString("ko-KR")}자 · 설정집 ${linked}개 링크만 수집 · 본문 미수집 · 직접 입력한 텍스트는 유지`
       : summarized ? `${count.toLocaleString("ko-KR")}자 · 원문 보존 · 최종 요청문에는 선택한 요약 사용`
       : sourceFields.includes(key)
       ? `${count.toLocaleString("ko-KR")}자 · 최종 프롬프트 합계 6,000자 이내`
@@ -451,7 +451,7 @@
       ui["local-prompt-count"].textContent = `${generated.length.toLocaleString("ko-KR")} / 6,000자`;
       const linked = Core.getLorebookSources(contextSources).length;
       message(linked
-        ? `추천 외형·성격·능력과 설정집 ${linked}개 링크를 반영했습니다. 설정집 원문은 이 화면에 보존되며 최종 프롬프트에 포함하지 않습니다. 링크 자동 열람은 보장하지 않습니다.`
+        ? `추천 외형·성격·능력과 설정집 ${linked}개 링크를 반영했습니다. 연결 설정집의 본문은 수집하지 않습니다. 이 칸에 직접 추가한 텍스트는 화면에 유지되지만 최종 요청문에는 링크만 사용하므로, 반드시 전달할 규칙은 ‘유지·제외할 요소’에도 적어 주세요. 현재 API는 링크 본문을 자동으로 읽지 않습니다.`
         : `추천 외형·성격·능력${contextSources.length ? "과 참고 링크를" : "을"} 최종 프롬프트에 반영했습니다. 내용을 확인한 뒤 복사하거나 이미지 요청문에 적용하세요.`);
     } catch (error) {
       message(typeof error?.message === "string" && error.message.length <= 300
