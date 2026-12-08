@@ -547,18 +547,22 @@
       if (!closed && epoch === profileEpoch) { updateControls(); flushProfileWork(); }
     }
   }
-  function importProfileImages(images, defaultUrl) {
+  function importProfileImages(images, defaultUrl, { load = true } = {}) {
     abortProfileRead(); releaseProfilePreview();
     if (referenceKind === "profile") clearReference();
     profileImages = (Array.isArray(images) ? images.slice(0, 40) : []).filter(meta => meta && typeof meta.url === "string"
       && typeof meta.sourceUrl === "string" && typeof meta.label === "string" && meta.url.length <= 2048 && meta.label.length <= 100)
       .map(meta => ({ url: meta.url, sourceUrl: meta.sourceUrl, label: meta.label }));
     selectedProfile = profileImages.find(meta => meta.url === defaultUrl) || profileImages[0] || null;
-    profileAutoUse = !!selectedProfile && referenceKind !== "manual";
+    profileAutoUse = load && !!selectedProfile && referenceKind !== "manual";
     profileSaveFailed = false;
     ui["profile-image-card"].hidden = !selectedProfile;
     fillSelect(ui["profile-image-choice"], profileImages.map((meta, index) => ({ id: String(index), label: meta.label })), String(profileImages.indexOf(selectedProfile)));
     if (!selectedProfile) { flushProfileWork(); updateControls(); return; }
+    if (!load) {
+      profileStatus("저장된 프로필 사진 목록을 불러왔습니다. 사진을 보려면 프로필 이미지 불러오기 버튼을 눌러 주세요.");
+      flushProfileWork(); updateControls(); return;
+    }
     readSelectedProfile();
   }
   function stopProfileReference() {

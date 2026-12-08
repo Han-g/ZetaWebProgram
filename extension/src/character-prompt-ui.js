@@ -32,6 +32,13 @@
   const designApiUI = Object.fromEntries(designApiIds.map(id => [id, document.getElementById(id)]));
   const hasDesignApiUI = hasDesignUI && designApiIds.every(id => designApiUI[id]);
   const DesignService = globalThis.ZetaCharacterDesignService;
+  const ContextStore = globalThis.ZetaCharacterContextStore;
+  const contextUI = Object.fromEntries(["design-reuse-context", "forget-design-context", "design-context-status"]
+    .map(id => [id, document.getElementById(id)]));
+  const hasContextUI = Object.values(contextUI).every(Boolean);
+  let contextStore = null, sourceRevision = 0, contextStoreBusy = false;
+  let contextMeta = { warnings: [], createdAt: null };
+  const incomingContext = (globalThis.location?.hash || "").startsWith("#character-context=");
   let designService = null, designJob = null, designClosed = false;
   let generated = "", generatedInputs = null, pendingContext = null;
   let contextSources = [], recommendation = null, recommendationInputs = null, recommendationEdited = false;
@@ -51,6 +58,22 @@
     ui["character-import-status"].classList.toggle("error", error);
   }
   function values() { return Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value])); }
+  function contextMessage(text, error = false) {
+    if (!hasContextUI) return;
+    contextUI["design-context-status"].textContent = text;
+    contextUI["design-context-status"].classList.toggle("error", error);
+  }
+  function sourceSnapshot(input = values()) {
+    return { fields: Object.fromEntries(sourceFields.map(key => [key, input[key]])),
+      sources: contextSources.map(source => ({ ...source })), profileImages: contextProfileImages.map(image => ({ ...image })),
+      warnings: [...contextMeta.warnings], createdAt: contextMeta.createdAt };
+  }
+  function updateContextControls() {
+    if (!hasContextUI) return;
+    const busy = !contextStore || contextStoreBusy || designClosed || !!designJob;
+    contextUI["design-reuse-context"].disabled = busy;
+    contextUI["forget-design-context"].disabled = busy;
+  }
   function recommendationValues() { return Object.fromEntries(recommendationFields.map(key => [key, ui[`recommendation-${key}`].value])); }
   function effectivePromptInput(input, summary = appliedDesign) {
     return summary ? { ...input,
@@ -174,6 +197,7 @@
     const existing = ui["image-prompt"].value.trim();
     ui["apply-local-prompt"].textContent = existing && existing !== generated
       ? "기존 이미지 요청문을 교체해 적용" : "이미지 요청문에 적용";
+
   }
   function designMessage(text, error = false) {
     if (!hasDesignUI) return;
@@ -241,6 +265,7 @@
   function updateDesignState(announce = false) {
     if (!hasDesignUI) return;
     if (announce) invalidateDesignJob();
+    updateContextControls();
     const requestFresh = currentDesignRequest(), responseFresh = currentDesignResponse();
     designUI["copy-design-request"].disabled = !requestFresh;
     designUI["parse-design-response"].disabled = !!designJob || !requestFresh || !designUI["design-response-input"].value.trim();
@@ -256,6 +281,7 @@
       ? "기존 캐릭터 내용을 교체해 추천 적용" : "선택한 추천을 내 캐릭터에 적용";
     if (announce && designRequest && !requestFresh) designMessage("참고 설정·원하는 특성·추천 개수가 바뀌었습니다. 요청문을 다시 만들고 그 요청의 추천 결과를 붙여 넣어 주세요. 작성 중인 내용은 유지했습니다.", true);
     else if (announce && designResponse && !responseFresh) designMessage("붙여 넣은 추천 결과가 바뀌었습니다. ‘추천 결과 불러오기’를 다시 눌러 주세요.", true);
+
   }
   function designError(error) {
     designMessage(typeof error?.message === "string" && error.message.length <= 500
@@ -318,8 +344,22 @@
       if (!DesignService?.createService) throw new Error("unavailable");
       designService ??= DesignService.createService({ chromeApi: globalThis.chrome });
       const options = designOptions();
-      const result = await designService.recommend({ fields: values(), sources: options.sources.map(source => ({ ...source })),
-        count: options.count, signal: job.controller.signal });
+      const requestFields = values(), sources = options.sources.map(source => ({ ...source }));
+      const reuseContext = hasContextUI && contextUI["design-reuse-context"].checked === true;
+      sourceRevision++;
+      if (reuseContext) {
+        try {
+          if (!contextStore) throw new Error("unavailable");
+          const saved = await contextStore.save(sourceSnapshot(requestFields));
+          if (!designJobCurrent(job)) return;
+          contextMessage(`다음 창에서도 사용할 참고 설정을 보관했습니다: ${new Date(saved.savedAt).toLocaleString("ko-KR")}. Gemini 파일 연결을 확인하고 있습니다.`);
+        } catch {
+          contextMessage("참고 설정을 보관하지 못해 파일 재사용 요청을 시작하지 않았습니다. 브라우저 저장소를 확인하거나 재사용을 끄고 다시 요청하세요.", true);
+          throw new Error("context storage unavailable");
+        }
+      }
+      const result = await designService.recommend({ fields: requestFields, sources,
+        count: options.count, signal: job.controller.signal, reuseContext });
       if (!designJobCurrent(job)) return;
       if (result?.requestId !== request.requestId || typeof result.text !== "string") throw new Error("invalid result");
       // Validate before replacing the editable response; never trust a remote
@@ -328,6 +368,10 @@
       designUI["design-response-input"].value = result.text;
       const response = adoptDesignResponse(result.text);
       designApiMessage(`Gemini 추천 ${response.candidates.length}개를 받았습니다. 후보와 미확인 정보를 검토한 뒤 선택해 적용하세요.`);
+      if (result.context?.mode === "file") {
+        const expiry = new Date(result.context.expiresAt);
+        contextMessage(`${result.context.reused ? "이전에 업로드한 설정 파일을 재사용했습니다." : "설정을 새 Gemini 참조 파일로 업로드했습니다."}${Number.isFinite(expiry.getTime()) ? ` 만료: ${expiry.toLocaleString("ko-KR")}.` : ""} 파일 내용도 입력 토큰·한도에 포함됩니다.`);
+      } else if (!reuseContext) contextMessage("이번 추천은 설정 본문을 요청문에 포함해 전송했습니다. 보관한 참고 설정은 변경하지 않았습니다.");
     } catch (error) {
       if (!job) { updateDesignState(); designError(error); return; }
       if (!designJobCurrent(job)) return;
@@ -506,7 +550,8 @@
       : sourceFields.includes(key)
       ? `${count.toLocaleString("ko-KR")}자 · 최종 프롬프트 합계 6,000자 이내`
       : `${count.toLocaleString("ko-KR")} / ${limit?.toLocaleString("ko-KR") || "?"}자`;
-    ui[`prompt-${key}-count`].textContent = label + (count > limit ? " · 한도 초과: 내용을 줄여 주세요. 자동으로 자르지 않습니다." : "");
+    ui[`prompt-${key}-count`].textContent = label
+      + (count > limit ? " · 한도 초과: 내용을 줄여 주세요. 자동으로 자르지 않습니다." : "");
   }
   function showWorkflow() {
     const local = ui["workflow-mode"].value === "prompt";
@@ -535,6 +580,10 @@
   ui["image-prompt"].addEventListener("input", updateResultActions);
   for (const key of fields) {
     ui[`prompt-${key}`].addEventListener("input", () => {
+      if (sourceFields.includes(key)) {
+        sourceRevision++;
+        if (contextStore) contextMessage("참고 설정을 수정했습니다. 재사용을 켜고 다음 추천을 요청하면 변경된 설정을 보관하고 새 파일로 연결합니다.");
+      }
       if (sourceFields.includes(key)) sourceFields.forEach(updateCount); else updateCount(key);
       updateRecommendationState(); updateResultActions(); updateDesignState(true);
       if (generated) message(fresh() ? "현재 입력에 맞는 결과입니다." : "입력이 바뀌었습니다. 아래 결과는 이전 입력 기준입니다. 다시 생성한 뒤 복사하거나 적용해 주세요.");
@@ -684,14 +733,14 @@
       warnings: (Array.isArray(value.warnings) ? value.warnings : []).filter(item => typeof item === "string").slice(0, 10).map(item => item.slice(0, 400)),
       createdAt: Number.isFinite(value.createdAt) && value.createdAt > 0 ? value.createdAt : null };
   }
-  function applyContext(value) {
+  function applyContext(value, { restore = false } = {}) {
     if (imageBusy()) {
       importMessage("이미지 요청을 처리 중입니다. 완료하거나 취소한 뒤 ‘불러온 설정 적용’을 눌러 주세요.", true);
       return false;
     }
     for (const key of sourceFields) { ui[`prompt-${key}`].value = value.fields[key]; updateCount(key); }
     let templateCount = 0;
-    for (const [key, template] of Object.entries(Core?.CHARACTER_TEMPLATES || {})) {
+    for (const [key, template] of Object.entries(restore ? {} : Core?.CHARACTER_TEMPLATES || {})) {
       const field = ui[`prompt-${key}`];
       if (field && !field.value.trim()) {
         field.value = template; updateCount(key); templateCount++;
@@ -699,10 +748,12 @@
     }
     contextSources = value.sources.map(source => ({ ...source }));
     contextProfileImages = value.profileImages.map(meta => ({ ...meta }));
+    contextMeta = { warnings: [...value.warnings], createdAt: value.createdAt };
     sourceFields.forEach(updateCount);
     updateDesignState(true);
-    // Only applied context reaches the image bridge; a pending draft must not start a fetch.
-    globalThis.ZetaImageReferenceUI?.importProfileImages?.(value.profileImages, value.profileImage?.url);
+    // Restored metadata enables manual preview/copy without downloading images
+    // on page load. A pending replacement never reaches the image bridge.
+    globalThis.ZetaImageReferenceUI?.importProfileImages?.(value.profileImages, value.profileImage?.url, { load: !restore });
     updateRecommendationState();
     const links = value.sources.map(source => {
       const link = document.createElement("a");
@@ -726,6 +777,7 @@
     return true;
   }
   function importContext(value) {
+    sourceRevision++;
     const normalized = normalizeContext(value);
     const hasDraft = sourceFields.some(key => ui[`prompt-${key}`].value.trim());
     if (hasDraft || imageBusy()) {
@@ -742,7 +794,51 @@
     pendingContext = null; ui["character-import-pending"].hidden = true;
     importMessage("현재 입력을 유지했습니다. 필요하면 제타에서 설정 정보를 다시 불러오세요.");
   });
-  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext });
+  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, getFields() { return values(); } });
+
+  if (hasContextUI) {
+    if (ContextStore?.createStore) {
+      try { contextStore = ContextStore.createStore(); } catch { /* Recover through inline or copied requests. */ }
+    }
+    if (!contextStore) {
+      contextUI["design-reuse-context"].checked = false;
+      contextMessage("설정 재사용 모듈을 불러오지 못했습니다. 확장을 다시 로드해 주세요. 기존 추천 요청문 방식은 사용할 수 있습니다.", true);
+    } else {
+      contextUI["design-reuse-context"].addEventListener("change", () => {
+        if (designJob) invalidateDesignJob();
+        contextMessage(contextUI["design-reuse-context"].checked
+          ? "다음 추천에서 같은 설정의 Gemini 참조 파일을 확인해 재사용합니다. 만료되었거나 설정이 바뀌면 새로 업로드합니다."
+          : "다음 추천에는 설정 본문을 요청문에 포함합니다. 보관한 참고 설정과 원격 파일은 이 선택만으로 삭제하지 않습니다.");
+      });
+      contextUI["forget-design-context"].addEventListener("click", async () => {
+        if (designJob || contextStoreBusy || designClosed) return;
+        sourceRevision++; contextStoreBusy = true; updateContextControls();
+        try {
+          await contextStore.clear();
+          contextUI["design-reuse-context"].checked = false;
+          contextMessage("별도 참고 설정 보관본을 지웠습니다. 현재 입력은 유지하며 Gemini 파일 재사용을 껐습니다. Google에 업로드한 파일은 원래 만료 시각에 삭제됩니다.");
+        } catch { contextMessage("보관한 참고 설정을 지우지 못했습니다. 브라우저 저장소를 확인해 주세요.", true); }
+        finally { contextStoreBusy = false; updateContextControls(); }
+      });
+      // A new page handoff always wins. Restore never starts an API request or image download.
+      const revision = sourceRevision;
+      if (!incomingContext) contextStore.load().then(saved => {
+        if (designClosed || sourceRevision !== revision || pendingContext || imageBusy()
+          || sourceFields.some(key => ui[`prompt-${key}`].value.trim())) return;
+        if (!saved) {
+          contextMessage("보관한 참고 설정이 없어 빈 화면으로 시작했습니다. 직접 입력하거나 제타 프로필에서 설정을 불러올 수 있습니다.");
+          importMessage("설정을 불러오지 않아도 이 화면을 사용할 수 있습니다. 참고 자료와 만들 캐릭터를 직접 입력해 주세요.");
+          return;
+        }
+        if (applyContext(normalizeContext(saved.context), { restore: true })) {
+          contextMessage(`브라우저에 보관한 참고 설정을 불러왔습니다: ${new Date(saved.savedAt).toLocaleString("ko-KR")}. 다음 추천 버튼을 누를 때 Gemini 파일을 확인합니다. 프로필 이미지는 후보 주소만 복원하며, 위 이미지 사용 버튼을 누르면 사진을 불러옵니다.`);
+          importMessage("보관한 AI 참고 설정을 불러왔습니다. 새 캐릭터 입력과 추천 결과는 빈 상태로 시작합니다.");
+        }
+      }).catch(() => contextMessage("보관한 참고 설정을 읽지 못했습니다. 제타에서 다시 불러오거나 직접 입력할 수 있습니다.", true));
+      else contextMessage("제타에서 새로 전달하는 설정을 기다립니다. 이전 참고 설정은 자동으로 덮어씌우지 않습니다.");
+    }
+    updateContextControls();
+  }
 
   if (!Core?.buildCharacterPrompt) {
     ui["build-local-prompt"].disabled = true;

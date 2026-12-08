@@ -5,6 +5,7 @@ const Design = require("../extension/src/character-design-core.js");
 const Api = require("../extension/src/character-design-api.js");
 const Settings = require("../extension/src/image-settings-core.js");
 const Service = require("../extension/src/character-design-service.js");
+const Files = require("../extension/src/character-context-files.js");
 function resultFor(request) {
   const response = { schemaVersion: 1, requestId: request.requestId, worldSummary: "항구 도시", castSummary: "경비대장",
     unknowns: request.sourceIds.filter(id => id === "profile" || id.startsWith("lorebook-")).map(id => `${id}: 미열람`),
@@ -21,6 +22,8 @@ function fixture() {
   const input = { fields: { concept: "마법 없는 항구", character: "경비대장", worldbook: "증기 기관 시대" }, sources: [], count: 3 };
   return { state, chromeApi, client, input, service: Service.createService({ chromeApi, client }) };
 }
+
+
 test("service reuses only the Google session key without touching memory or image selections", async () => {
   const f = fixture(), result = await f.service.recommend(f.input);
   assert.equal(f.state.calls.length, 1); assert.equal(f.state.calls[0].apiKey, f.state.key);
@@ -88,4 +91,47 @@ test("storage and unknown errors are sanitized without credential leakage", asyn
     assert.equal(safe.code, "KEY_READ"); assert.equal(JSON.stringify(safe).includes(f.state.key), false); return true;
   });
   assert.equal(JSON.stringify(Service.safeError(new Error(f.state.key))).includes(f.state.key), false);
+});
+
+test("reference mode ensures the stable context before generation and returns only status metadata", async () => {
+  const f = fixture(), uploads = [], reference = { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/context-123",
+    mimeType: "text/plain", name: "files/context-123", reused: true, expiresAt: Date.now() + 3600000 };
+  const service = Service.createService({ chromeApi: f.chromeApi, client: f.client, contextStore: {
+    async ensure(value) { uploads.push(value); return reference; }
+  } });
+  const controller = new AbortController();
+  const input = { ...f.input, reuseContext: true, signal: controller.signal };
+  const pending = service.recommend(input);
+  input.fields = { concept: "later" }; input.reuseContext = false;
+  const result = await pending;
+  assert.equal(uploads.length, 1);
+  assert.equal(uploads[0].text, Design.buildRequest(f.input.fields).contextText);
+  assert.equal(uploads[0].apiKey, f.state.key);
+  assert.equal(uploads[0].signal, controller.signal);
+  assert.equal(f.state.calls[0].reference, reference);
+  assert.deepEqual(result.context, { mode: "file", reused: true, expiresAt: reference.expiresAt });
+  assert.equal(JSON.stringify(result).includes(reference.fileUri), false);
+  assert.equal(JSON.stringify(result).includes(f.state.key), false);
+});
+
+test("reference permission, key, upload limits and cancellation do not silently resend full source", async () => {
+  for (const code of ["AUTH", "RATE_LIMIT", "STORAGE", "NETWORK", "TIMEOUT"]) {
+    const f = fixture(); let attempts = 0;
+    const service = Service.createService({ chromeApi: f.chromeApi, client: f.client, contextStore: {
+      async ensure() { attempts++; throw new Files.CharacterContextFilesError(code); }
+    } });
+    await assert.rejects(service.recommend({ ...f.input, reuseContext: true }), error => {
+      assert.equal(Service.safeError(error).code, code); return true;
+    });
+    assert.equal(attempts, 1); assert.equal(f.state.calls.length, 0);
+    await service.recommend({ ...f.input, reuseContext: false });
+    assert.equal(attempts, 1); assert.equal(f.state.calls.length, 1);
+    assert.equal(f.state.calls[0].reference, undefined);
+  }
+  const f = fixture(), controller = new AbortController();
+  const service = Service.createService({ chromeApi: f.chromeApi, client: f.client, contextStore: {
+    async ensure() { controller.abort(); return {}; }
+  } });
+  await assert.rejects(service.recommend({ ...f.input, reuseContext: true, signal: controller.signal }), { code: "CANCELLED" });
+  assert.equal(f.state.calls.length, 0);
 });

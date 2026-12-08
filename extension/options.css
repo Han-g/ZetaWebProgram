@@ -115,3 +115,6 @@ textarea { resize: vertical; min-height: 150px; }
 .profile-image-card { margin: 18px 0; }
 .profile-image-preview-wrap { margin: 14px 0; }
 .profile-image-preview-wrap img { display: block; max-width: min(100%, 300px); max-height: 340px; object-fit: contain; border-radius: 12px; }
+/* Keep the reuse option readable without stretching its checkbox. */
+.context-reuse-choice { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.context-reuse-choice input[type="checkbox"] { width: auto; margin: 0; flex: 0 0 auto; }

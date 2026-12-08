@@ -26,6 +26,52 @@ function fixture(count = 3) {
   } });
   return { request, calls, state, client, input: { request, apiKey: key } };
 }
+
+
+test("reusable file separates stable source text from changing character requests without losing copy text", () => {
+  const first = Design.buildRequest({ ...fields, target: "바다를 연구하는 학자" }, { sources, count: 3 });
+  const next = Design.buildRequest({ ...fields, target: "육지를 연구하는 학자" }, { sources, count: 5 });
+  assert.equal(first.contextText, next.contextText);
+  assert.notEqual(first.requestId, next.requestId);
+  assert.notEqual(first.fileRequestText, next.fileRequestText);
+  const context = JSON.parse(first.contextText);
+  assert.equal(context.kind, "zeta-character-context");
+  assert.equal(context.references.find(ref => ref.id === "concept").text, fields.concept);
+  assert.equal(context.references.find(ref => ref.id === "lorebook-1").url, sources[0].url);
+  assert.equal(context.references.some(ref => ref.text === fields.worldbook), false);
+  assert.equal(first.contextText.includes("바다를 연구하는 학자"), false);
+  assert.equal(first.fileRequestText.includes(fields.concept), false);
+  assert.equal(first.fileRequestText.includes(fields.character), false);
+  assert.ok(first.fileRequestText.includes("바다를 연구하는 학자"));
+  assert.ok(first.text.includes(fields.concept));
+  assert.ok(first.text.includes("바다를 연구하는 학자"));
+  assert.notEqual(first.contextText, Design.buildRequest({ ...fields, concept: "새로운 항구" }, { sources }).contextText);
+});
+
+test("Gemini reusable reference requests send fileData and new traits, never duplicate source text", async () => {
+  const f = fixture();
+  const reference = { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/reference-123", mimeType: "text/plain" };
+  await f.client.recommend({ ...f.input, reference });
+  const body = JSON.parse(f.calls[0].options.body);
+  assert.deepEqual(body.contents[0].parts, [{ fileData: reference }, { text: f.request.fileRequestText }]);
+  assert.equal(f.calls[0].options.body.includes(fields.concept), false);
+  assert.equal(f.calls[0].options.body.includes(fields.character), false);
+  assert.match(body.systemInstruction.parts[0].text, /リンク|링크/);
+  assert.equal(body.generationConfig.responseJsonSchema.properties.requestId.enum[0], f.request.requestId);
+});
+
+test("untrusted reference locations and missing short request are rejected before network access", async () => {
+  for (const fileUri of ["https://example.com/v1beta/files/reference", "https://generativelanguage.googleapis.com/v1beta/files/a?key=secret",
+    "https://generativelanguage.googleapis.com/v1beta/files/../a", "http://generativelanguage.googleapis.com/v1beta/files/a"]) {
+    const f = fixture();
+    await assert.rejects(f.client.recommend({ ...f.input, reference: { fileUri, mimeType: "text/plain" } }), { code: "INVALID_REQUEST" });
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fixture();
+  await assert.rejects(f.client.recommend({ ...f.input, request: { ...f.request, fileRequestText: "" },
+    reference: { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/a", mimeType: "text/plain" } }), { code: "INVALID_REQUEST" });
+  assert.equal(f.calls.length, 0);
+});
 test("Gemini character requests use a fixed text model and strict 3/5 candidate schemas without images or tools", async () => {
   for (const count of [3, 5]) {
     const f = fixture(count), result = await f.client.recommend(f.input);

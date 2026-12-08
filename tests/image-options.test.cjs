@@ -110,7 +110,7 @@ function setup(overrides = {}) {
     finally { state.gesture = false; }
   }
   return { elements, state, fire,
-    importProfileImages: (images, defaultUrl) => context.ZetaImageReferenceUI.importProfileImages(images, defaultUrl) };
+    importProfileImages: (images, defaultUrl, options) => context.ZetaImageReferenceUI.importProfileImages(images, defaultUrl, options) };
 }
 
 async function readyForRequests(harness) {
@@ -610,4 +610,18 @@ test("page close aborts a pending image read and ignores its late result", async
   pending.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
   assert.equal(h.state.objectUrls.length, 0);
   assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+});
+
+test("cached photo metadata waits for explicit loading without attaching an API reference", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta()], undefined, { load: false }); await settle();
+  assert.equal(h.elements["profile-image-card"].hidden, false);
+  assert.equal(h.state.profileReads.length, 0);
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
+  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+  h.fire("use-profile-image", "click"); await settle();
+  assert.equal(h.state.profileReads.length, 1);
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, false);
+  assert.equal(h.state.networkRequests.length, 0);
 });

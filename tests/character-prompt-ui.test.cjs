@@ -8,6 +8,8 @@ const Core = require("../extension/src/character-prompt-core.js");
 const Recommendation = require("../extension/src/character-recommendation-core.js");
 const Design = require("../extension/src/character-design-core.js");
 const Export = require("../extension/src/character-prompt-export-core.js");
+const Traits = undefined;
+const DraftStore = undefined;
 const html = fs.readFileSync(path.join(__dirname, "../extension/options.html"), "utf8");
 const script = fs.readFileSync(path.join(__dirname, "../extension/src/character-prompt-ui.js"), "utf8");
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -28,11 +30,12 @@ class Element {
   set innerHTML(_) { throw new Error("User input must never be interpreted as HTML"); }
 }
 
-function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService,
-  download, exportCore = Export } = {}) {
+function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService, profile = false,
+  download, exportCore = Export, contextStore, draftStore, hash = "" } = {}) {
   const el = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element(id)]));
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden\b[^>]*>/g)) el[id].hidden = true;
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bdisabled\b[^>]*>/g)) el[id].disabled = true;
+  for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bchecked\b[^>]*>/g)) el[id].checked = true;
   el["image-prompt"].disabled = false; // Normal tests model options.js after its settings load.
   el["workflow-mode"].value = "image";
   if (el["design-count"]) el["design-count"].value = "3";
@@ -45,9 +48,14 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     ZetaCharacterPromptCore: core,
     ZetaCharacterRecommendationCore: recommendation,
     ZetaCharacterDesignCore: design,
+    ZetaCharacterProfileCore: require("../extension/src/character-profile-core.js"),
     ZetaCharacterPromptExportCore: exportCore,
+    ZetaCharacterTraitsCore: Traits,
     ZetaCharacterDesignService: designService,
-    ZetaImageReferenceUI: { importProfileImages: (images, selectedUrl) => state.imageImports.push({ images, selectedUrl }) },
+    ZetaCharacterContextStore: contextStore,
+    ZetaCharacterDraftStore: draftStore,
+    location: { hash },
+    ZetaImageReferenceUI: { importProfileImages: (images, selectedUrl, options) => state.imageImports.push({ images, selectedUrl, options }) },
     document: { getElementById: id => el[id], createElement: tag => new Element(tag) },
     URL: class TestURL extends URL {
       static createObjectURL(blob) { const url = `blob:export-${state.blobs.length}`; state.blobs.push({ url, blob }); return url; }
@@ -69,7 +77,26 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     downloads: { download: options => { state.downloads.push(options); return download(options); } },
     get storage() { throw new Error("Character file export must not access browser storage"); }
   };
+  if (profile) {
+    state.profileMessages = [];
+    context.ZetaCharacterProfileCore = require("../extension/src/character-profile-core.js");
+    context.chrome ??= {};
+    context.chrome.runtime ??= {};
+    context.chrome.runtime.sendMessage = async message => {
+      state.profileMessages.push(structuredClone(message));
+      return message.type === "ZETA_PROFILE_EDITOR_INSPECT" ? { ok: true, target: {
+        token: "prepared-editor-1", tabId: 5, label: "제타 대화 프로필", name: "기존 이름",
+        descriptionChars: 125, nameMaxLength: 30, descriptionMaxLength: 1000
+      } } : { ok: true, applied: true, saved: false };
+    };
+  }
   vm.runInNewContext(script, context, { filename: "character-prompt-ui.js" });
+  if (profile) vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../extension/src/character-profile-ui.js"), "utf8"), context);
+  const registerTraits = node => {
+    if (node.id.startsWith("trait-")) el[node.id] = node;
+    for (const child of node.children) registerTraits(child);
+  };
+  if (el["character-traits-groups"]) registerTraits(el["character-traits-groups"]);
   function fire(id, type, value) {
     if (value !== undefined) el[id].value = value;
     el[id].dispatchEvent({ type, preventDefault() {} });
@@ -81,6 +108,8 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     fire("local-prompt-form", "submit");
   }
   return { el, state, fire, build, importContext: value => context.ZetaCharacterPromptUI.importContext(value),
+    getFields: () => context.ZetaCharacterPromptUI.getFields(),
+    flushDraft: () => context.ZetaCharacterPromptUI.flushDraft(),
     pagehide: () => { for (const listener of windowListeners.pagehide || []) listener(); } };
 }
 
@@ -768,6 +797,9 @@ function recommendationResponse(request) {
       rationale: "기존 경비대장과 역할이 겹치지 않는 정보 협력자다.", sourceIds: request.sourceIds.filter(id => id === "concept"),
       uncertainties: ["경비대와의 관계는 창작 제안이다."] })) };
 }
+function appliedTarget(candidate) {
+  return `${candidate.target}\n성격·말투: ${candidate.personality}\n능력·특기: ${candidate.ability}`;
+}
 function prepareDesign(h, data = importedContext(), count = 3) {
   h.importContext(data);
   h.fire("design-count", "change", String(count));
@@ -787,6 +819,21 @@ function chooseDesign(h, id = "candidate-1") {
   button.dispatchEvent({ type: "click" });
   return button;
 }
+
+function workingDraftStore() {
+  const data = {}, writes = [];
+  const area = {
+    async get(key) { return { [key]: data[key] && structuredClone(data[key]) }; },
+    async set(value) { Object.assign(data, structuredClone(value)); writes.push(structuredClone(value)); }
+  };
+  return { data, writes, module: { createStore: () => DraftStore.createStore({ storage: area, now: () => 1800000000000 }) } };
+}
+
+
+
+
+
+
 
 test("applied summary budget matches generation, updates for edited traits, and never changes original references", () => {
   const h = setup(), data = importedContext({ fields: { concept: "긴소개".repeat(2400), worldbook: "설정집 링크 참고", character: "등장인물".repeat(1700) } });
@@ -1005,11 +1052,22 @@ test("type request clipboard fallback preserves the request and missing design m
   missing.build(); assert.ok(missing.el["local-prompt-output"].value);
 });
 
-function fakeDesignService(recommend) {
-  const calls = [];
-  return { calls, createService: () => ({ recommend(value) { calls.push(value); return recommend(value); } }),
+function fakeDesignService(recommend, revise = revisionApiResult) {
+  const calls = [], revisionCalls = [];
+  return { calls, revisionCalls, createService: () => ({ recommend(value) { calls.push(value); return recommend(value); },
+    revise(value) { revisionCalls.push(value); return revise(value); } }),
     safeError: error => ({ code: error?.code || "NETWORK", message: error?.code === "KEY_REQUIRED"
       ? "Google API 키를 먼저 등록해 주세요." : "추천 요청을 처리하지 못했습니다." }) };
+}
+function revisionApiResult(value) {
+  const request = Design.buildRevisionRequest(value.fields, { sources: value.sources, count: value.count }, value.response, value.id, value.edits);
+  const candidate = Design.candidateForEditing(value.response, value.id, value.edits);
+  const response = { ...value.response, requestId: request.requestId, candidates: [{ ...candidate,
+    target: `이름: ${request.revision.name}\n역할·직업: 수정한 능력을 연구하는 실습생\n성격·말투: ${candidate.personality}\n대화 상대와의 관계: 실습을 도와주는 선배와 협력한다.\n능력·특기: ${candidate.ability}\n목표·배경: 새 능력을 안전하게 사용할 수 있도록 훈련한다.`,
+    scene: request.revision.locked.scene ?? "안전한 훈련장에서 연습하는 모습",
+    rationale: "수정한 성격·능력에 맞춰 역할과 배경을 정리했다."
+  }] };
+  return { requestId: request.requestId, text: JSON.stringify(response), response };
 }
 function apiResult(value) {
   const request = Design.buildRequest(value.fields, { sources: value.sources, count: value.count });
@@ -1050,6 +1108,111 @@ test("Gemini recommendation loads 3 or 5 candidates for explicit review and appl
     assert.equal(h.state.paidSubmissions, 0);
     assert.deepEqual(h.state.copied, []);
   }
+});
+
+function fakeContextStore(initial = null) {
+  const state = { saved: initial, writes: [], clears: 0, loads: 0 };
+  return { state, createStore: () => ({
+    async load() { state.loads++; return state.saved; },
+    async save(context) { state.writes.push(context); state.saved = { savedAt: 1796700000000, context }; return state.saved; },
+    async clear() { state.saved = null; state.clears++; }
+  }) };
+}
+
+
+
+
+
+
+
+
+
+
+
+test("Gemini reference mode saves only sources and reopens them without draft restore, image download or API calls", async () => {
+  const store = fakeContextStore(), service = fakeDesignService(async value => ({ ...apiResult(value),
+    context: { mode: "file", reused: false, expiresAt: 1796800000000 } }));
+  const first = setup({ contextStore: store, designService: service });
+  await settle(); first.importContext(importedContext());
+  first.fire("prompt-target", "input", "이 값은 영구 저장하지 않는 새 캐릭터 초안");
+  first.fire("recommend-design-api", "click");
+  assert.equal(first.el["design-reuse-context"].disabled, true);
+  assert.equal(first.el["forget-design-context"].disabled, true);
+  await settle();
+  assert.equal(service.calls[0].reuseContext, true);
+  assert.deepEqual(Object.keys(store.state.writes[0].fields), ["concept", "worldbook", "character"]);
+  assert.equal(JSON.stringify(store.state.saved).includes("영구 저장하지 않는"), false);
+  assert.match(first.el["design-context-status"].textContent, /새 Gemini 참조 파일/);
+  assert.match(first.el["design-context-status"].textContent, /만료/);
+  first.pagehide();
+  const reopened = setup({ contextStore: store, designService: service });
+  await settle();
+  assert.equal(reopened.el["prompt-concept"].value, importedContext().fields.concept);
+  assert.equal(reopened.el["prompt-target"].value, "");
+  assert.equal(reopened.el["design-response-input"].value, "");
+  assert.equal(reopened.el["local-prompt-output"].value, "");
+  assert.equal(reopened.state.imageImports.length, 1);
+  assert.equal(reopened.state.imageImports[0].options.load, false);
+  assert.equal(service.calls.length, 1);
+  assert.match(reopened.el["design-context-status"].textContent, /다음 추천 버튼/);
+  reopened.fire("build-design-request", "click");
+  assert.match(reopened.el["design-request-output"].value, /불러온 도시/);
+});
+
+test("restored settings report remote reuse and edited settings reach the next request unchanged", async () => {
+  const store = fakeContextStore({ savedAt: 1796700000000, context: importedContext() });
+  const service = fakeDesignService(async value => ({ ...apiResult(value),
+    context: { mode: "file", reused: true, expiresAt: 1796800000000 } }));
+  const h = setup({ contextStore: store, designService: service }); await settle();
+  h.fire("recommend-design-api", "click"); await settle();
+  assert.match(h.el["design-context-status"].textContent, /이전에 업로드한 설정 파일을 재사용/);
+  h.fire("prompt-character", "input", "사용자가 새로 고친 등장인물 설정 전체");
+  h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls[1].fields.character, "사용자가 새로 고친 등장인물 설정 전체");
+  assert.equal(store.state.saved.context.fields.character, service.calls[1].fields.character);
+});
+
+test("source restore yields to edits, incoming context and closing the page while storage is pending", async () => {
+  for (const action of ["edit", "import", "close", "clear-input"]) {
+    const pending = deferred();
+    const store = { createStore: () => ({ load: () => pending.promise }) };
+    const h = setup({ contextStore: store });
+    if (action === "edit" || action === "clear-input") {
+      h.fire("prompt-concept", "input", "새로 입력한 설정");
+      if (action === "clear-input") h.fire("prompt-concept", "input", "");
+    } else if (action === "import") h.importContext(importedContext({ fields: { concept: "새 프로필", worldbook: "", character: "" } }));
+    else h.pagehide();
+    pending.resolve({ savedAt: 1796700000000, context: importedContext() }); await settle();
+    assert.equal(h.el["prompt-concept"].value, action === "edit" ? "새로 입력한 설정" : action === "import" ? "새 프로필" : "");
+  }
+  const store = fakeContextStore({ savedAt: 1796700000000, context: importedContext() });
+  const h = setup({ contextStore: store, hash: "#character-context=new-handoff" }); await settle();
+  assert.equal(store.state.loads, 0); assert.equal(h.el["prompt-concept"].value, "");
+});
+
+test("source storage failure stops remote reuse without silently falling back to inline settings", async () => {
+  const store = { createStore: () => ({ async load() { return null; }, async save() { throw new Error("private provider text"); } }) };
+  const service = fakeDesignService(async value => apiResult(value)), h = setup({ contextStore: store, designService: service });
+  h.importContext(importedContext()); h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls.length, 0);
+  assert.match(h.el["design-context-status"].textContent, /요청을 시작하지 않았습니다/);
+  assert.equal(h.el["design-context-status"].textContent.includes("private"), false);
+  assert.equal(h.el["copy-design-request"].disabled, false);
+  h.el["design-reuse-context"].checked = false; h.fire("design-reuse-context", "change");
+  h.fire("recommend-design-api", "click"); await settle();
+  assert.equal(service.calls.length, 1); assert.equal(service.calls[0].reuseContext, false);
+});
+
+test("forgetting the saved source keeps current inputs, disables reuse and blocks late restoration", async () => {
+  const pending = deferred(), store = fakeContextStore();
+  const original = store.createStore(); store.createStore = () => ({ ...original, load: () => pending.promise });
+  const h = setup({ contextStore: store });
+  h.fire("prompt-target", "input", "작성 중인 새 인물");
+  h.fire("forget-design-context", "click"); await settle();
+  pending.resolve({ savedAt: 1796700000000, context: importedContext() }); await settle();
+  assert.equal(store.state.clears, 1); assert.equal(h.el["design-reuse-context"].checked, false);
+  assert.equal(h.el["prompt-target"].value, "작성 중인 새 인물"); assert.equal(h.el["prompt-concept"].value, "");
+  assert.match(h.el["design-context-status"].textContent, /Google에 업로드한 파일은 원래 만료/);
 });
 
 test("quota failure keeps a copyable prompt and manual JSON route with no retry or automatic clipboard action", async () => {
@@ -1173,6 +1336,12 @@ test("editable candidate fields clean combined proposal markers and reach prompt
   assert.equal(saved.selectedDesign.rationale, response.candidates[0].rationale);
   assert.equal(h.state.paidSubmissions, 0);
 });
+
+
+
+
+
+
 
 test("candidate-specific edits survive switching and reset restores only the selected editor", () => {
   const h = setup(), { response } = prepareDesign(h);

@@ -2,17 +2,32 @@
 (() => {
   const copied = [], imageImports = [], targetEvents = [];
   let paidSubmissions = 0, networkCalls = 0;
-  const api = { calls: 0, mode: "success", release: null };
+  const api = { calls: 0, mode: "success", release: null, reuseModes: [], requests: [] }, remoteSources = new Set();
+  // Exercise the real source-only store with an isolated in-memory storage area.
+  // This fixture never reads or writes Chrome's user storage.
+  const SourceStore = globalThis.ZetaCharacterContextStore, stored = {};
+  const sourceStorage = {
+    async get(key) { return { [key]: structuredClone(stored[key]) }; },
+    async set(values) { Object.assign(stored, structuredClone(values)); },
+    async remove(key) { delete stored[key]; }
+  };
+  globalThis.ZetaCharacterContextStore = { ...SourceStore,
+    createStore: () => SourceStore.createStore({ storage: sourceStorage, now: () => 1800000000000 }) };
   globalThis.ZetaCharacterDesignService = {
     safeError(error) { return { code: error?.code || "NETWORK", message: error?.code === "RATE_LIMIT"
       ? "Google 요청 한도에 도달했습니다. 추천 요청문을 복사해 이어가세요." : "테스트 요청 실패" }; },
-    createService() { return { async recommend({ fields, sources, count }) {
+    createService() { return { async recommend({ fields, sources, count, reuseContext }) {
       api.calls++;
+      api.reuseModes.push(reuseContext);
       const request = ZetaCharacterDesignCore.buildRequest(fields, { sources, count });
+      api.requests.push(request);
       if (api.mode === "limit") throw Object.assign(new Error("fake 429"), { code: "RATE_LIMIT" });
       if (api.mode === "deferred") await new Promise(resolve => { api.release = resolve; });
       const response = responseFor(request);
-      return { requestId: request.requestId, text: JSON.stringify(response), response };
+      const key = request.contextText, reused = remoteSources.has(key);
+      if (reuseContext) remoteSources.add(key);
+      return { requestId: request.requestId, text: JSON.stringify(response), response,
+        ...(reuseContext ? { context: { mode: "file", reused, expiresAt: 1800172800000 } } : {}) };
     } }; }
   };
   Object.defineProperty(navigator, "clipboard", { configurable: true,
@@ -56,7 +71,7 @@
         sourceIds: ["concept", "cast"], uncertainties: ["이름과 업무 관계는 창작 제안임"] })) };
   }
   function requestFromCurrent() {
-    return ZetaCharacterDesignCore.buildRequest(fields(), { sources: sourceUrls, count: Number(byId("design-count").value) });
+    return ZetaCharacterDesignCore.buildRequest(ZetaCharacterPromptUI.getFields(), { sources: sourceUrls, count: Number(byId("design-count").value) });
   }
   function selectSecond() {
     const button = byId("design-candidates").querySelector('[data-design-candidate-id="fixture-2"]');
@@ -203,6 +218,29 @@
       assert(fields().target.includes("내가 직접 수정한"), "오래된 API 응답이 초안 변경");
       assert(byId("design-response-input").value === responseBefore, "오래된 응답을 화면에 로드함");
       assert(api.calls === 3 && networkCalls === 0 && paidSubmissions === 0, "예상 밖 외부 호출");
+    });
+    await check("Gemini 설정 파일 재사용 선택·참고 정보만 저장·재사용 상태 표시", async () => {
+      api.mode = "success";
+      assert(byId("design-reuse-context").checked, "참고 파일 재사용 기본 선택 누락");
+      assert(api.reuseModes.every(Boolean), "이전 Gemini 요청에 재사용 선택이 전달되지 않음");
+      const beforeCalls = api.calls, beforeImages = imageImports.length;
+      click("recommend-design-api"); await turn(); await turn();
+      assert(api.calls === beforeCalls + 1 && api.reuseModes.at(-1) === true, "재사용 선택이 서비스에 전달되지 않음");
+      assert(byId("design-context-status").textContent.includes("이전에 업로드한 설정 파일을 재사용"), "원격 파일 재사용 상태 미표시");
+      assert(byId("design-context-status").textContent.includes("만료:"), "원격 파일 만료 시각 미표시");
+      const reopened = await SourceStore.createStore({ storage: sourceStorage }).load();
+      assert(reopened && Object.keys(reopened.context.fields).join(",") === sourceFields.join(","), "새 캐릭터 초안까지 저장됨");
+      for (const key of sourceFields) assert(reopened.context.fields[key] === fields()[key], "보관한 참고 설정이 원문과 다름");
+      assert(reopened.context.sources.length === 6, "저장된 출처 링크 누락");
+      assert(imageImports.length === beforeImages && networkCalls === 0 && paidSubmissions === 0, "참고 설정 재사용 중 실제 외부 요청 발생");
+      byId("design-reuse-context").checked = false;
+      byId("design-reuse-context").dispatchEvent(new Event("change"));
+      click("recommend-design-api"); await turn(); await turn();
+      assert(api.reuseModes.at(-1) === false, "재사용 해제가 서비스에 미전달");
+      assert(byId("design-context-status").textContent.includes("설정 본문을 요청문에 포함"), "본문 전송 상태 미표시");
+      const before = JSON.stringify(fields()); click("forget-design-context"); await turn(); await turn();
+      assert(await SourceStore.createStore({ storage: sourceStorage }).load() === null, "참고 정보 지우기 실패");
+      assert(JSON.stringify(fields()) === before, "보관 정보 삭제가 현재 입력 변경");
     });
     byId("design-fixture-summary").textContent = `${results.filter(item => item.ok).length}/${results.length} 통과 · 외부 API 호출 ${networkCalls}회 · 유료 생성 ${paidSubmissions}회 · 사용자 저장소 사용 없음`;
     document.title = results.every(item => item.ok) ? "캐릭터 설계 통합 테스트 · 모두 통과" : "캐릭터 설계 통합 테스트 · 실패";

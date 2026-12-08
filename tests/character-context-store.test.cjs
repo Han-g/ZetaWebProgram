@@ -1,0 +1,41 @@
+"use strict";
+const test = require("node:test"), assert = require("node:assert/strict");
+const Store = require("../extension/src/character-context-store.js");
+const source = () => ({ fields: { concept: " 원문\n 그대로 ", worldbook: "규칙", character: "등장인물" },
+  sources: [{ url: "https://zeta-ai.io/ko/plots/12345678-1234-4123-8123-123456789abc/profile" }], warnings: ["본문 미수집"], createdAt: 1000 });
+function storage(initial = {}) {
+  const data = { ...initial };
+  return { data, async get(key) { return { [key]: data[key] }; }, async set(values) { Object.assign(data, structuredClone(values)); },
+    async remove(key) { delete data[key]; } };
+}
+test("source-only storage preserves text and links, excludes arbitrary draft/key fields, and survives a new store", async () => {
+  const area = storage({ unrelated: { pinned: true } }), first = Store.createStore({ storage: area, now: () => 2000 });
+  const input = source(); input.apiKey = "private-key"; input.target = "new draft"; input.fields.target = "new draft";
+  await first.save(input);
+  const second = Store.createStore({ storage: area }), loaded = await second.load();
+  assert.equal(loaded.context.fields.concept, input.fields.concept);
+  assert.equal(loaded.savedAt, 2000);
+  assert.deepEqual(Object.keys(loaded.context.fields), ["concept", "worldbook", "character"]);
+  assert.equal(JSON.stringify(area.data).includes("private-key"), false);
+  assert.equal(JSON.stringify(area.data).includes("new draft"), false);
+  assert.equal(loaded.context.sources[0].url, input.sources[0].url);
+  assert.deepEqual(area.data.unrelated, { pinned: true });
+  await second.clear(); assert.equal(await first.load(), null); assert.deepEqual(area.data.unrelated, { pinned: true });
+});
+test("oversized or malformed source snapshots reject instead of cutting content or restoring arbitrary URLs", async () => {
+  const area = storage(), store = Store.createStore({ storage: area });
+  assert.throws(() => store.save({ ...source(), fields: { concept: "가".repeat(40001), worldbook: "", character: "" } }));
+  assert.throws(() => store.save({ ...source(), sources: [{ url: "https://attacker.invalid/private" }] }));
+  assert.throws(() => store.save({ ...source(), profileImages: [{ url: "https://attacker.invalid/image.png", label: "image" }] }));
+  area.data[Store.STORAGE_KEY] = { schemaVersion: 7, savedAt: 2000, context: source() };
+  await assert.rejects(store.load());
+  assert.equal(Object.keys(area.data).length, 1);
+});
+test("a queued clear wins over a pending save and removes only this source snapshot", async () => {
+  const area = storage({ unrelated: "keep" });
+  let release; const pending = new Promise(resolve => { release = resolve; });
+  const set = area.set; area.set = async value => { await pending; return set(value); };
+  const store = Store.createStore({ storage: area, now: () => 2000 });
+  const save = store.save(source()), clear = store.clear(); release();
+  await Promise.all([save, clear]); assert.equal(await store.load(), null); assert.equal(area.data.unrelated, "keep");
+});
