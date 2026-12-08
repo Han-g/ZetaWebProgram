@@ -40,6 +40,15 @@
     "이미지에 요청하지 않은 글자나 로고를 넣지 마세요."
   ].join("\n");
   const LINKED_LOREBOOK_RULE = "설정집·세계관에는 참고할 설정집 링크만 첨부되어 있으며 본문은 포함되지 않았습니다. 링크를 열 수 없는 경우 내용을 확인했다고 가정하지 말고, 제공된 나머지 설정과 실제 첨부 이미지만 참고하세요.";
+  const PROFILE_IMAGE_RULE = [
+    "[캐릭터 이미지 필수 참고]",
+    "이미지 생성 전에 [참고 설정 링크]의 ‘캐릭터 설정’ 프로필을 열고, 그 안에 공개된 캐릭터 이미지들을 반드시 확인하여 시각적 참고 자료로 사용하세요. 텍스트 설정만으로 이미지 참고를 대신하지 마세요.",
+    "확인한 이미지들의 화풍·선화·색감·신체 비율·의상 표현을 참고하되, 만들 캐릭터에 직접 지정한 외형과 정체성을 우선하세요. 참고 인물을 주인공으로 대신 그리거나 여러 인물의 외형을 하나로 섞지 마세요.",
+    "실제 첨부된 참조 이미지가 있으면 반드시 함께 참고하세요. 프로필 링크를 열 수 없을 때는 실제 첨부 이미지를 기준으로 삼으세요. 링크의 이미지와 첨부 이미지를 모두 확인할 수 없다면 이미지를 확인했다고 가정하지 말고, 생성을 진행하기 전에 참고 이미지 첨부를 요청하세요."
+  ].join("\n");
+  function hasProfileSource(sources) {
+    return sources.some(source => /\/plots\/[^/]+\/profile$/.test(new URL(source.url).pathname));
+  }
 
   function validateSourceLength(fields) {
     if (["concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > MAX_SOURCE_CHARS) {
@@ -76,7 +85,8 @@
       .filter(field => fields[field])
       .map(field => `[${LABELS[field]}]\n${fields[field]}`);
     if (sources.length) sections.push(`[참고 설정 링크]\n${sources.map(source => `${source.label}: ${source.url}`).join("\n")}`);
-    const rules = lorebooks.length ? `${RULES}\n${LINKED_LOREBOOK_RULE}` : RULES;
+    const rules = [RULES, ...(lorebooks.length ? [LINKED_LOREBOOK_RULE] : []),
+      ...(hasProfileSource(sources) ? [PROFILE_IMAGE_RULE] : [])].join("\n");
     const prompt = `${rules}\n\n${sections.join("\n\n")}`;
     if (prompt.length > MAX_PROMPT_CHARS) {
       throw new RangeError("완성된 프롬프트는 6,000자 이내여야 합니다. 설정 내용을 줄여 주세요. 내용을 자동으로 잘라내지 않습니다.");
@@ -190,9 +200,10 @@
       "추천 성격은 표정·자세·분위기로 표현하고, 추천 능력은 세계관에서 허용되는 범위의 소품·행동·효과로 표현하세요. 기존 등장인물의 능력이나 관계를 새 인물의 확정된 사실로 옮기지 마세요."
     );
     if (sources.length) rules.push(
-      "[참고 설정 링크]는 설정과 그림을 확인할 수 있는 출처입니다. 링크 첨부는 이미지 파일 첨부나 자동 열람을 뜻하지 않습니다. 링크를 열 수 없으면 이미지를 확인했다고 가정하지 말고, 제공된 텍스트와 실제 첨부 이미지가 있는 경우 그 이미지를 참고하세요."
+      "[참고 설정 링크]는 자료의 출처입니다. 링크 첨부는 이미지 파일 첨부나 자동 열람을 뜻하지 않습니다."
     );
     if (lorebooks.length) rules.push(LINKED_LOREBOOK_RULE);
+    if (hasProfileSource(sources)) rules.push(PROFILE_IMAGE_RULE);
     const sections = Object.keys(CHARACTER_FIELD_LIMITS).filter(key => input[key])
       .map(key => `[${CHARACTER_LABELS[key]}]\n${input[key]}`);
     for (const [key, label] of Object.entries(RECOMMENDATION_LABELS)) {

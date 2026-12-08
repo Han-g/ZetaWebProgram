@@ -133,6 +133,30 @@ test("source links are canonical, deduplicated, named safely and attached as ref
   assert.match(result, /이미지를 확인했다고 가정하지 말고/);
 });
 
+test("profile links require visual references and an attachment request if no image can be viewed", () => {
+  const sources = [{ url: "https://zeta-ai.io/ko/plots/reference-cast/profile" }];
+  for (const prompt of [Core.buildCharacterPrompt({ concept: "밤의 항구", target: "새 기록관" }, { sources }),
+    Core.buildScreenPrompt({ concept: "밤의 항구", character: "기록관" }, { sources })]) {
+    assert.match(prompt, /\[캐릭터 이미지 필수 참고\]/);
+    assert.match(prompt, /공개된 캐릭터 이미지들을 반드시 확인/);
+    assert.match(prompt, /텍스트 설정만으로 이미지 참고를 대신하지 마세요/);
+    assert.match(prompt, /실제 첨부된 참조 이미지가 있으면 반드시 함께 참고/);
+    assert.match(prompt, /프로필 링크를 열 수 없을 때는 실제 첨부 이미지를 기준/);
+    assert.match(prompt, /생성을 진행하기 전에 참고 이미지 첨부를 요청/);
+    assert.match(prompt, /만들 캐릭터에 직접 지정한 외형과 정체성을 우선/);
+    assert.match(prompt, /여러 인물의 외형을 하나로 섞지 마세요/);
+    assert.ok(prompt.includes(sources[0].url));
+    assert.ok(prompt.length <= 6000);
+  }
+});
+
+test("lorebook-only and manual prompts never demand nonexistent character-profile images", () => {
+  for (const sources of [[], [{ url: "https://zeta-ai.io/ko/lorebooks/rules" }]]) {
+    const prompt = Core.buildCharacterPrompt({ concept: "밤의 항구", target: "새 기록관" }, { sources });
+    assert.equal(prompt.includes("[캐릭터 이미지 필수 참고]"), false);
+  }
+});
+
 test("unsafe or unsupported source URLs are rejected without echoing their values", () => {
   const paths = [
     "http://zeta-ai.io/ko/plots/p/profile", "https://zeta-ai.io.evil.test/ko/plots/p/profile",

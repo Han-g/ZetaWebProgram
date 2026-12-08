@@ -39,6 +39,8 @@ test("portable JSON and exact TXT use versioned schemas and a fixed safe downloa
   assert.deepEqual(document.fields, input.fields);
   assert.deepEqual(document.recommendation, input.recommendation);
   assert.equal(document.imagePrompt, files.txt.text);
+  assert.match(files.txt.text, /\[캐릭터 이미지 필수 참고\]/);
+  assert.match(document.imagePrompt, /생성을 진행하기 전에 참고 이미지 첨부를 요청/);
   assert.deepEqual(document.profileImages, []);
   assert.equal(document.selectedDesign, null);
   assert.match(document.referenceNotice, /이미지 파일이나 API 첨부 상태를 포함하지 않/);

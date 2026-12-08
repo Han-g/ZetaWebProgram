@@ -24,6 +24,8 @@ test("five long lorebooks remain local while their links reach both image provid
     const built = Images.buildGenerationRequest({ providerId: provider.id, modelId: model.id, operation: "generate", prompt }, "test-only-not-a-real-api-key");
     const body = JSON.parse(built.body), sent = provider.id === "openai" ? body.prompt : body.input[0].text;
     for (const source of sources) assert.ok(sent.includes(source.url));
+    assert.match(sent, /공개된 캐릭터 이미지들을 반드시 확인/);
+    assert.match(sent, /생성을 진행하기 전에 참고 이미지 첨부를 요청/);
     for (const book of books) assert.ok(!sent.includes(book));
     assert.ok(sent.includes(input.target));
     assert.ok(sent.includes(input.constraints));
@@ -57,7 +59,8 @@ test("recommended traits and canonical source links reach each provider's image 
 
 test("a separately attached reference image does not instruct the model to replace the requested new character", () => {
   const prompt = Prompts.buildCharacterPrompt({ concept: "현대 판타지", target: "내가 만들 새로운 성인 남성 탐정" },
-    { recommendation: { appearance: "짙은 회색 코트", personality: "신중하고 침착하다", ability: "흔적 분석에 능하다" } });
+    { recommendation: { appearance: "짙은 회색 코트", personality: "신중하고 침착하다", ability: "흔적 분석에 능하다" },
+      sources: [{ url: "https://zeta-ai.io/ko/plots/reference-detective/profile" }] });
   const referenceImage = { mimeType: "image/png", dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=" };
   for (const provider of Settings.PROVIDERS) {
     const built = Images.buildGenerationRequest({ providerId: provider.id, modelId: provider.models[0].id,
@@ -66,6 +69,8 @@ test("a separately attached reference image does not instruct the model to repla
     const sent = provider.id === "openai" ? body.prompt : body.input[0].text;
     assert.ok(sent.endsWith(prompt));
     assert.match(sent, /do not replace them with the person in the reference/);
+    assert.match(sent, /공개된 캐릭터 이미지들을 반드시 확인/);
+    assert.match(sent, /실제 첨부된 참조 이미지가 있으면 반드시 함께 참고/);
     if (provider.id === "openai") assert.equal(body.images.length, 1);
     else assert.equal(body.input[1].data, referenceImage.dataBase64);
   }
