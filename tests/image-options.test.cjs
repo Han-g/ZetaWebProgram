@@ -36,7 +36,7 @@ function setup(overrides = {}) {
   const state = {
     settings: clone(core.DEFAULT_SETTINGS), credentials: { google: { hasKey: false }, openai: { hasKey: false } },
     messages: [], permissions: new Set(), permissionCalls: [], gesture: false, saveError: null, keyError: null,
-    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: [], clipboardWrites: [], contactPreparations: []
+    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: [], clipboardWrites: [], contactPreparations: [], thumbnailGalleries: []
   };
   const chrome = {
     runtime: { async sendMessage(message) {
@@ -86,6 +86,16 @@ function setup(overrides = {}) {
     }
   };
   const context = { ZetaImageSettingsCore: core,
+    ZetaProfileImageThumbnails: overrides.missingThumbnails ? undefined : {
+      createGallery: ({ container }) => {
+        const gallery = { container, entries: [], disposed: false,
+          attach(meta, refs) { this.entries.push({ meta: clone(meta), ...refs }); },
+          dispose() { this.disposed = true; }
+        };
+        state.thumbnailGalleries.push(gallery);
+        return gallery;
+      }
+    },
     ZetaProfileImageClipboard: {
       MAX_CONTACT_IMAGES: 9,
       preparePng: image => overrides.preparePng ? overrides.preparePng(image) : Promise.resolve(new Blob([Buffer.from(image.dataBase64, "base64")], { type: "image/png" })),
@@ -873,4 +883,86 @@ test("contact copy permission failure can retry while duplicate clicks and selec
   pending.resolve(); await settle();
   assert.equal(h.elements["copy-profile-contact"].disabled, false);
   assert.match(h.elements["profile-contact-status"].textContent, /복사했습니다/);
+});
+
+test("each contact checkbox contains its own named image preview and a separate retry action", async () => {
+  const h = setup(); await settle();
+  const metas = [profileMeta("portrait"), profileMeta("landscape")];
+  h.importProfileImages(metas, undefined, { load: false });
+  const gallery = h.state.thumbnailGalleries[0];
+  assert.equal(gallery.container, h.elements["profile-contact-choices"]);
+  assert.equal(gallery.entries.length, 2);
+  gallery.entries.forEach((entry, index) => {
+    assert.deepEqual(entry.meta, metas[index]);
+    const label = entry.card.children[0], input = h.contactInput(index);
+    assert.equal(entry.card.tagName, "ARTICLE");
+    assert.equal(label.tagName, "LABEL");
+    assert.equal(label.children.includes(input), true);
+    assert.equal(input.attributes["aria-label"], `${index + 1}. ${metas[index].label}`);
+    assert.equal(entry.image.alt, `${metas[index].label} 미리보기`);
+    assert.equal(entry.image.hidden, true);
+    assert.equal(label.children[1].children.includes(entry.image), true);
+    assert.equal(label.children[1].children.includes(entry.status), true);
+    assert.equal(entry.retry.type, "button");
+    assert.equal(entry.retry.hidden, true);
+    assert.match(entry.retry.attributes["aria-label"], /미리보기 다시 불러오기/);
+    assert.equal(entry.card.children.includes(entry.retry), true);
+    assert.equal(label.children.includes(entry.retry), false, "retry must not toggle the wrapping checkbox label");
+  });
+  assert.equal(h.state.profileReads.length, 0, "full-size API preview stays opt-in on cached imports");
+  assert.equal(h.state.networkRequests.length, 0);
+  assert.match(h.elements["profile-image-status"].textContent, /작은 사진/);
+});
+
+test("thumbnail completion and failure leave selection, combined result and API choices unchanged", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta("first"), profileMeta("second")], undefined, { load: false });
+  h.chooseContact(0); h.chooseContact(1);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  const preview = h.elements["profile-contact-preview"].src;
+  const messageCount = h.state.messages.length, settings = clone(h.state.settings);
+  const [first, second] = h.state.thumbnailGalleries[0].entries;
+  first.image.src = "blob:thumbnail-only"; first.image.hidden = false; first.status.textContent = "";
+  second.status.textContent = "사진을 불러오지 못했습니다."; second.retry.hidden = false;
+  assert.equal(h.contactInput(0).checked, true); assert.equal(h.contactInput(1).checked, true);
+  assert.equal(first.card.classes.has("selected"), true); assert.equal(second.card.classes.has("selected"), true);
+  assert.equal(h.elements["profile-contact-count"].textContent, "선택 2 / 9장");
+  assert.equal(h.elements["profile-contact-preview"].src, preview);
+  assert.equal(h.elements["copy-profile-contact"].disabled, false);
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
+  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
+  assert.equal(h.state.messages.length, messageCount); assert.deepEqual(h.state.settings, settings);
+  h.chooseContact(0, false);
+  assert.equal(first.card.classes.has("selected"), false);
+  assert.equal(second.card.classes.has("selected"), true);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("replacing or closing the profile list disposes its thumbnail gallery", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta("first")], undefined, { load: false });
+  const first = h.state.thumbnailGalleries[0];
+  h.chooseContact(0);
+  h.importProfileImages([profileMeta("second")], undefined, { load: false });
+  const second = h.state.thumbnailGalleries[1];
+  assert.equal(first.disposed, true); assert.equal(second.disposed, false);
+  assert.equal(second.entries.length, 1); assert.equal(second.entries[0].meta.label, "second · 사진 1");
+  assert.equal(h.contactInput(0).checked, false);
+  assert.equal(h.elements["profile-contact-count"].textContent, "선택 0 / 9장");
+  for (const callback of h.state.pageListeners.pagehide) callback();
+  assert.equal(second.disposed, true);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("missing thumbnail module reports a fallback while checkbox selection and copying remain usable", async () => {
+  const h = setup({ missingThumbnails: true }); await settle();
+  h.importProfileImages([profileMeta()], undefined, { load: false });
+  const card = h.elements["profile-contact-choices"].children[0];
+  const thumbStatus = card.children[0].children[1].children[1];
+  assert.match(thumbStatus.textContent, /미리보기를 사용할 수 없습니다/);
+  h.chooseContact(0); h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.elements["copy-profile-contact"].disabled, false);
+  h.fire("copy-profile-contact", "click"); await settle();
+  assert.equal(h.state.clipboardWrites.length, 1);
+  assert.equal(h.state.networkRequests.length, 0);
 });

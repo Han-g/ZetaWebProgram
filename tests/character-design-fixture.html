@@ -90,7 +90,7 @@
       <p class="hint">‘선택 이미지 복사’는 사진 한 장을 실제 PNG 이미지로 복사합니다. 외부 AI의 이미지 첨부가 가능한 입력창에 Ctrl+V로 붙여넣은 뒤, 프롬프트를 복사해 함께 붙여넣으세요. API 키는 필요하지 않으며 복사만으로 외부 AI에 전송하지 않습니다.</p>
       <fieldset class="profile-contact">
         <legend>여러 이미지 모아 복사</legend>
-        <p id="profile-contact-help" class="hint">이름 옆의 체크박스로 최대 9장을 선택하고 ‘합친 이미지 준비’를 누르세요. 목록 순서대로 번호를 붙이며 비율을 유지하고 자르지 않습니다.</p>
+        <p id="profile-contact-help" class="hint">작은 사진이나 이름을 눌러 최대 9장을 선택하고 ‘합친 이미지 준비’를 누르세요. 목록을 스크롤하면 다음 사진도 자동으로 불러옵니다. 미리보기와 합성 이미지 모두 비율을 유지하고 자르지 않습니다. 합성은 목록 순서대로 번호를 붙이고 각 사진을 최대 768 × 768 픽셀에 맞추며, 남는 공간은 흰색으로 채웁니다.</p>
         <div id="profile-contact-choices" class="profile-contact-choices" aria-describedby="profile-contact-help"></div>
         <p id="profile-contact-count" class="hint">선택 0 / 9장</p>
         <div class="actions">
@@ -269,7 +269,7 @@
           </section>
           <label class="context-reuse-choice"><input id="design-reuse-context" type="checkbox" checked aria-describedby="design-context-help"> 읽은 설정을 Gemini 참조 파일로 재사용</label>
           <p id="design-context-help" class="hint">켜 두고 추천을 요청하면 소개·등장인물 설정·설정집 링크를 Google에 한 번 업로드합니다. 이후 같은 설정은 파일 참조로 전달하며, 설정 변경·파일 만료 시 다음 추천 요청에서 다시 올립니다. Google 파일은 48시간 보관되며 파일 내용도 입력 토큰·한도에 포함됩니다. 링크만 있는 설정집의 본문을 읽지는 않습니다. 끄면 매번 설정 본문을 요청문에 포함합니다.</p>
-          <p class="hint">생성 화면을 다시 열면 AI 결과와 작성한 캐릭터 작업을 우선 복원합니다. 작업 초안이 없으면 참고 설정을 불러오고, 둘 다 없으면 빈 화면으로 시작합니다. 참고 사진은 주소 목록만 복원하며 ‘프로필 이미지 불러오기’를 누르면 사진을 받습니다. Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
+          <p class="hint">생성 화면을 다시 열면 AI 결과와 작성한 캐릭터 작업을 우선 복원합니다. 작업 초안이 없으면 마지막 참고 설정을 불러오고, 둘 다 없으면 빈 화면으로 시작합니다. 참고 사진은 주소 목록만 보관하며 목록의 작은 사진은 자동으로 불러옵니다. 큰 미리보기와 한 장 복사는 ‘프로필 이미지 불러오기’를 누르세요. 쿠키나 로그인 정보는 사용하지 않으며 Gemini 파일 참조는 다른 AI와 공유되지 않습니다.</p>
           <div class="actions"><button id="forget-design-context" class="secondary" type="button">참고 설정 캐시만 지우기</button></div>
           <p class="hint">별도로 보관한 참고 설정만 지웁니다. 작업 초안에 들어 있는 AI 결과·캐릭터·참고 자료는 유지됩니다.</p>
           <p id="design-context-status" class="hint" role="status" aria-live="polite"></p>
@@ -453,6 +453,7 @@
 
     <footer>AI 추천 결과·캐릭터 입력·선택과 편집·프롬프트는 마지막 작업 초안으로 이 브라우저에 자동 저장합니다. 사진 파일과 API 키는 초안에 넣지 않습니다. API 키는 세션에만 보관하며 추천·이미지 생성 버튼을 누를 때 자료를 선택한 제공자에게 전송합니다.</footer>
   </main>
+
 
 
 

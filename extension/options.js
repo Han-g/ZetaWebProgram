@@ -23,6 +23,7 @@
   let profileClipboardPng = null, profileCopyJob = null;
   let contactSelection = new Set(), contactInputs = [], contactEpoch = 0, contactJob = null;
   let contactResult = null, contactPreviewUrl = null, contactCopyJob = null;
+  let contactGallery = null;
   const maxContactImages = globalThis.ZetaProfileImageClipboard?.MAX_CONTACT_IMAGES || 9;
 
   function status(message, error = false) {
@@ -520,14 +521,28 @@
   }
   function renderContactChoices() {
     invalidateContact();
+    contactGallery?.dispose(); contactGallery = null;
     contactSelection = new Set(); contactInputs = [];
     ui["profile-contact-choices"].replaceChildren();
+    if (globalThis.ZetaProfileImageThumbnails?.createGallery) {
+      contactGallery = globalThis.ZetaProfileImageThumbnails.createGallery({ container: ui["profile-contact-choices"] });
+    }
     profileImages.forEach((meta, index) => {
-      const label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
-      label.className = "profile-contact-choice";
+      const card = document.createElement("article"), label = document.createElement("label"), input = document.createElement("input"), text = document.createElement("span");
+      const preview = document.createElement("span"), image = document.createElement("img"), thumbStatus = document.createElement("span"), retry = document.createElement("button");
+      card.className = "profile-contact-choice";
+      preview.className = "profile-contact-thumbnail";
+      image.alt = `${meta.label} 미리보기`; image.hidden = true;
+      thumbStatus.className = "profile-contact-thumbnail-status";
+      thumbStatus.textContent = "미리보기 대기";
+      retry.type = "button"; retry.className = "text-button profile-contact-retry";
+      retry.textContent = "미리보기 다시 불러오기"; retry.hidden = true;
+      retry.setAttribute("aria-label", `${meta.label} 미리보기 다시 불러오기`);
+      preview.append(image, thumbStatus);
       input.type = "checkbox"; input.value = String(index); input.checked = false;
       input.setAttribute("aria-label", `${index + 1}. ${meta.label}`);
       text.textContent = `${index + 1}. ${meta.label}`;
+      text.className = "profile-contact-label";
       input.addEventListener("change", () => {
         if (closed || contactCopyJob) { input.checked = contactSelection.has(index); return; }
         if (input.checked && contactSelection.size >= maxContactImages) {
@@ -536,12 +551,15 @@
           updateControls(); return;
         }
         if (input.checked) contactSelection.add(index); else contactSelection.delete(index);
+        card.classList.toggle("selected", input.checked);
         invalidateContact();
         contactStatus(contactSelection.size ? "선택한 사진으로 ‘합친 이미지 준비’를 눌러 미리보기를 확인하세요." : "모아 복사할 이미지를 선택하세요.");
         updateControls();
       });
-      contactInputs.push(input); label.append(input, text);
-      ui["profile-contact-choices"].append(label);
+      contactInputs.push(input); label.append(input, preview, text); card.append(label, retry);
+      ui["profile-contact-choices"].append(card);
+      if (contactGallery) contactGallery.attach(meta, { card, image, status: thumbStatus, retry });
+      else thumbStatus.textContent = "미리보기를 사용할 수 없습니다. 설정 화면을 다시 열어 주세요.";
     });
     contactStatus("모아 복사할 이미지를 선택하세요.");
   }
@@ -711,7 +729,7 @@
     fillSelect(ui["profile-image-choice"], profileImages.map((meta, index) => ({ id: String(index), label: meta.label })), String(profileImages.indexOf(selectedProfile)));
     if (!selectedProfile) { flushProfileWork(); updateControls(); return; }
     if (!load) {
-      profileStatus("저장된 프로필 사진 목록을 불러왔습니다. ‘프로필 이미지 불러오기’를 누르면 선택한 사진을 받아 미리보기와 복사를 준비합니다.");
+      profileStatus("저장된 프로필 사진 목록을 불러왔습니다. 목록의 작은 사진은 보이는 순서대로 불러옵니다. ‘프로필 이미지 불러오기’를 누르면 위에서 선택한 사진을 크게 보고 한 장씩 복사할 수 있습니다.");
       flushProfileWork(); updateControls(); return;
     }
     readSelectedProfile();
@@ -837,6 +855,7 @@
   globalThis.addEventListener?.("pagehide", () => {
     closed = true;
     invalidateContact();
+    contactGallery?.dispose(); contactGallery = null;
     manualFileEpoch++;
     abortProfileRead(); releaseProfilePreview();
     activeJob?.controller.abort();

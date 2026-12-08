@@ -1,6 +1,6 @@
 {
   "name": "zeta-web-program",
-  "version": "0.24.4",
+  "version": "0.24.5",
   "private": true,
   "description": "Zeta character setup, prompt export and image generation.",
   "scripts": {
