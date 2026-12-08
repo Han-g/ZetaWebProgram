@@ -78,6 +78,12 @@ a { color: #c7d2fe; text-underline-offset: 3px; }
 .design-candidate.selected, .design-candidate:has(button[aria-pressed="true"]) { border-color: #c4b5fd; background: #25263e; }
 .design-summary, #design-unknowns, #design-source-summary { white-space: pre-wrap; overflow-wrap: anywhere; }
 .design-selected-preview { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; padding: 16px; border: 1px solid #4b5971; border-radius: 8px; background: #0c1422; }
+.design-editor { min-width: 0; margin: 12px 0; padding: 0 16px 16px; border: 1px solid #4b5971; border-radius: 8px; background: #111b2b; }
+.design-editor .prompt-fields > div { min-width: 0; }
+.design-editor .hint { margin-bottom: 2px; }
+.design-editor .actions { margin-top: 14px; }
+.design-editor textarea { resize: vertical; }
+#design-editor-status.error { color: #fecdd3; }
 #design-status.error { color: #fecdd3; }
 .context-sources { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; }
 #character-import-warnings { white-space: pre-wrap; color: #fde4b4; }

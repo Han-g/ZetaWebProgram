@@ -1051,3 +1051,94 @@ test("invalid and wrong-request service replies preserve editable JSON and enabl
     assert.equal(h.el["copy-design-request"].disabled, false);
   }
 });
+
+test("editable candidate fields clean combined proposal markers and reach prompt and JSON only after apply", async () => {
+  const h = setup({ download: async () => 91 }), { response } = prepareDesign(h);
+  parseDesign(h, response); chooseDesign(h);
+  const pasted = h.el["design-response-input"].value, before = currentDesignFields(h);
+  const edits = {
+    title: "[창작 제안] 별빛 지도 제작자", target: "이름: 다온\n역할: 창작 활동을 하는 기록관",
+    appearance: "(창작제안) 은빛 머리와 초록 코트", personality: "※창작 제안※ 제안을 신중히 검토하는 성격",
+    ability: "[창작제안] 별을 관측한다. 흐린 날에는 사용할 수 없다.",
+    scene: "저녁의 항구", constraints: "총기 제외"
+  };
+  assert.equal(h.el["design-editor"].hidden, false);
+  assert.equal(h.el["design-editor"].disabled, false);
+  for (const [key, value] of Object.entries(edits)) h.fire(`design-edit-${key}`, "input", value);
+  assert.deepEqual(currentDesignFields(h), before);
+  assert.equal(h.el["design-edit-appearance"].value, edits.appearance, "typing does not move the caret by replacing text");
+  assert.equal(h.el["design-response-input"].value, pasted);
+  assert.equal(h.el["apply-design-candidate"].disabled, false);
+  h.fire("apply-design-candidate", "click");
+  assert.equal(h.el["prompt-appearance"].value, "은빛 머리와 초록 코트");
+  assert.equal(h.el["recommendation-appearance"].value, h.el["prompt-appearance"].value);
+  assert.equal(h.el["recommendation-personality"].value, "제안을 신중히 검토하는 성격");
+  assert.equal(h.el["prompt-target"].value, edits.target);
+  assert.equal(h.el["design-response-input"].value, pasted);
+  h.fire("local-prompt-form", "submit");
+  assert.ok(h.el["local-prompt-output"].value.includes("은빛 머리와 초록 코트"));
+  assert.ok(h.el["local-prompt-output"].value.includes("창작 활동"));
+  h.fire("export-character-json", "click"); await settle();
+  assert.equal(h.state.downloads.length, 1);
+  const saved = JSON.parse(await h.state.blobs[0].blob.text());
+  assert.equal(saved.selectedDesign.title, "별빛 지도 제작자");
+  assert.equal(saved.fields.appearance, "은빛 머리와 초록 코트");
+  assert.equal(saved.recommendation.personality, "제안을 신중히 검토하는 성격");
+  assert.equal(saved.selectedDesign.rationale, response.candidates[0].rationale);
+  assert.equal(h.state.paidSubmissions, 0);
+});
+
+test("candidate-specific edits survive switching and reset restores only the selected editor", () => {
+  const h = setup(), { response } = prepareDesign(h);
+  parseDesign(h, response); chooseDesign(h);
+  const before = currentDesignFields(h);
+  h.fire("design-edit-appearance", "input", "직접 고른 흰 코트");
+  chooseDesign(h, "candidate-2");
+  h.fire("design-edit-personality", "input", "단호하게 거절하는 성격");
+  chooseDesign(h, "candidate-1");
+  assert.equal(h.el["design-edit-appearance"].value, "직접 고른 흰 코트");
+  h.fire("reset-design-edits", "click");
+  assert.equal(h.el["design-edit-appearance"].value, response.candidates[0].appearance);
+  chooseDesign(h, "candidate-2");
+  assert.equal(h.el["design-edit-personality"].value, "단호하게 거절하는 성격");
+  assert.deepEqual(currentDesignFields(h), before);
+  h.fire("build-design-request", "click");
+  parseDesign(h, response); chooseDesign(h, "candidate-2");
+  assert.equal(h.el["design-edit-personality"].value, response.candidates[1].personality);
+});
+
+test("invalid candidate edits cannot partially replace the character and stale sources disable the preserved editor", () => {
+  const h = setup(), { response } = prepareDesign(h);
+  parseDesign(h, response); chooseDesign(h);
+  const before = currentDesignFields(h);
+  h.fire("design-edit-appearance", "input", "가".repeat(601));
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  assert.match(h.el["design-edit-appearance-count"].textContent, /한도 초과/);
+  h.fire("apply-design-candidate", "click");
+  assert.deepEqual(currentDesignFields(h), before);
+  h.fire("design-edit-appearance", "input", "새로운 외형");
+  h.fire("design-edit-ability", "input", "[창작 제안]");
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  h.fire("apply-design-candidate", "click");
+  assert.deepEqual(currentDesignFields(h), before);
+  h.fire("design-edit-ability", "input", "길 찾기");
+  assert.equal(h.el["apply-design-candidate"].disabled, false);
+  h.fire("prompt-concept", "input", "변경된 세계관");
+  assert.equal(h.el["design-editor"].disabled, true);
+  assert.equal(h.el["design-edit-appearance"].value, "새로운 외형");
+  assert.equal(h.el["apply-design-candidate"].disabled, true);
+  h.fire("apply-design-candidate", "click");
+  assert.equal(h.el["prompt-appearance"].value, before.appearance);
+});
+
+test("completed editor changes clean labels while preserving separate words and never mutate pasted JSON", () => {
+  const h = setup(), { response } = prepareDesign(h);
+  response.candidates[0].appearance = "[창작 제안] 검은 머리";
+  parseDesign(h, response); chooseDesign(h);
+  assert.equal(h.el["design-edit-appearance"].value, "검은 머리");
+  const originalJson = h.el["design-response-input"].value;
+  h.fire("design-edit-target", "input", "(창작제안) 창작을 좋아하며 제안에 귀 기울인다.");
+  h.fire("design-edit-target", "change");
+  assert.equal(h.el["design-edit-target"].value, "창작을 좋아하며 제안에 귀 기울인다.");
+  assert.equal(h.el["design-response-input"].value, originalJson);
+});

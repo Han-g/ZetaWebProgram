@@ -97,7 +97,7 @@
       assert(byId("design-candidates").querySelectorAll("button").length === 3, "추천 유형 3개 미표시");
       assert(byId("design-world-summary").textContent.includes(response.worldSummary), "세계관 요약 미표시");
       selectSecond();
-      assert(byId("design-selected-preview").textContent.includes(selected.personality), "선택한 성격 미리보기 누락");
+      assert(byId("design-edit-personality").value === selected.personality, "선택한 성격 편집칸 누락");
       assert(JSON.stringify(fields()) === before && targetEvents.length === eventsBefore, "파싱·선택만으로 초안 변경");
     });
     await check("명시적 추천 적용은 캐릭터·외형·성격·능력과 프로필 입력 변경 이벤트에 연결", async () => {
@@ -121,6 +121,22 @@
       click("apply-local-prompt");
       assert(byId("image-prompt").value === prompt && byId("workflow-mode").value === "image", "기존 이미지 요청문 적용 경로 실패");
       assert(networkCalls === 0 && paidSubmissions === 0, "요청문 적용이 유료 생성까지 실행함");
+    });
+    await check("선택 유형을 직접 편집하고 표식을 정리한 수정본만 명시적으로 적용", async () => {
+      const original = fields().appearance;
+      set("design-edit-appearance", "[창작 제안] 은빛 단발과 여행용 코트");
+      set("design-edit-personality", "(창작제안) 상대의 말을 차분하게 듣는다.");
+      const first = [...byId("design-candidates").querySelectorAll("button")].find(button => button.dataset.designCandidateId === "fixture-1");
+      first.click(); selectSecond();
+      assert(byId("design-edit-appearance").value.includes("은빛 단발"), "후보를 바꿨을 때 편집 초안 소실");
+      assert(fields().appearance === original, "편집만으로 본 캐릭터 변경");
+      click("apply-design-candidate"); submitImagePrompt();
+      assert(fields().appearance === "은빛 단발과 여행용 코트", "정리한 외형 미적용");
+      assert(byId("local-prompt-output").value.includes("상대의 말을 차분하게 듣는다."), "편집한 성격이 프롬프트에서 누락");
+      assert(!byId("local-prompt-output").value.includes("창작제안"), "최종 프롬프트에 표식 잔존");
+      click("reset-design-edits"); click("apply-design-candidate"); submitImagePrompt();
+      assert(fields().appearance === selected.appearance, "원래 후보 복원 실패");
+      assert(networkCalls === 0 && paidSubmissions === 0, "직접 편집 중 외부 요청");
     });
     await check("잘못된 JSON을 붙여 넣으면 이전 후보 적용을 차단하고 기존 초안을 보존", async () => {
       byId("workflow-mode").value = "prompt"; byId("workflow-mode").dispatchEvent(new Event("change"));

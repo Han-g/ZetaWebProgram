@@ -259,9 +259,52 @@
             <h4>기존 등장인물·관계 요약</h4><p id="design-cast-summary" class="design-summary"></p>
             <h4>미확인 정보</h4><p id="design-unknowns" class="hint"></p>
             <div id="design-candidates" class="design-candidates" aria-label="추천받은 캐릭터 유형"></div>
-            <h4>선택한 유형 · 적용할 내용</h4>
-            <pre id="design-selected-preview" class="design-selected-preview">유형을 선택하면 적용할 내용을 보여 줍니다.</pre>
-            <p class="hint">적용 버튼을 누르기 전까지 기존 캐릭터 입력은 바뀌지 않습니다. 적용 후 3·4번 항목에서 자유롭게 편집하세요. 후보의 출처 표시는 AI가 제시한 근거이며 링크 열람이나 설정 준수를 확장 프로그램이 검증한 결과는 아닙니다.</p>
+            <h4 id="design-editor-heading">선택한 유형 · 적용할 내용</h4>
+            <p id="design-editor-help" class="hint">유형을 선택하면 아래에서 필요한 항목을 직접 수정할 수 있습니다. 적용 버튼을 눌러야 수정한 내용이 내 캐릭터에 반영됩니다. ‘창작 제안’·‘창작제안’ 표시는 주변 장식 기호와 함께 자동으로 정리하고, ‘창작’이나 ‘제안’이 따로 쓰인 내용은 유지합니다.</p>
+            <fieldset id="design-editor" class="design-editor" aria-labelledby="design-editor-heading" aria-describedby="design-editor-help" hidden disabled>
+              <div class="prompt-fields">
+                <div class="full-width">
+                  <label for="design-edit-title">유형 이름 · 최대 80자</label>
+                  <input id="design-edit-title" type="text" autocomplete="off" aria-describedby="design-edit-title-count" disabled>
+                  <p id="design-edit-title-count" class="hint">0 / 80자</p>
+                </div>
+                <div class="full-width">
+                  <label for="design-edit-target">역할·성격·관계 · 최대 1,200자</label>
+                  <textarea id="design-edit-target" rows="6" aria-describedby="design-edit-target-count" disabled></textarea>
+                  <p id="design-edit-target-count" class="hint">0 / 1,200자</p>
+                </div>
+                <div>
+                  <label for="design-edit-appearance">외형·의상·특징 · 최대 600자</label>
+                  <textarea id="design-edit-appearance" rows="4" aria-describedby="design-edit-appearance-count" disabled></textarea>
+                  <p id="design-edit-appearance-count" class="hint">0 / 600자</p>
+                </div>
+                <div>
+                  <label for="design-edit-personality">성격·말투 · 최대 600자</label>
+                  <textarea id="design-edit-personality" rows="4" aria-describedby="design-edit-personality-count" disabled></textarea>
+                  <p id="design-edit-personality-count" class="hint">0 / 600자</p>
+                </div>
+                <div class="full-width">
+                  <label for="design-edit-ability">능력·특기·제한 · 최대 600자</label>
+                  <textarea id="design-edit-ability" rows="4" aria-describedby="design-edit-ability-count" disabled></textarea>
+                  <p id="design-edit-ability-count" class="hint">0 / 600자</p>
+                </div>
+                <div>
+                  <label for="design-edit-scene">장면·구도·화풍 · 선택 · 최대 500자</label>
+                  <textarea id="design-edit-scene" rows="4" aria-describedby="design-edit-scene-count" disabled></textarea>
+                  <p id="design-edit-scene-count" class="hint">0 / 500자</p>
+                </div>
+                <div>
+                  <label for="design-edit-constraints">유지·제외할 요소 · 선택 · 최대 500자</label>
+                  <textarea id="design-edit-constraints" rows="4" aria-describedby="design-edit-constraints-count" disabled></textarea>
+                  <p id="design-edit-constraints-count" class="hint">0 / 500자</p>
+                </div>
+              </div>
+              <div class="actions"><button id="reset-design-edits" class="secondary" type="button" disabled>이 유형의 편집 취소 · 추천으로 복원</button></div>
+            </fieldset>
+            <p id="design-editor-status" class="hint" role="status" aria-live="polite">유형을 선택하면 편집할 수 있습니다.</p>
+            <h4>추천 근거·확인할 사항</h4>
+            <pre id="design-selected-preview" class="design-selected-preview">유형을 선택하면 추천 근거와 확인할 사항을 보여 줍니다.</pre>
+            <p class="hint">추천 근거·출처·미확인 사항은 원래 응답의 정보를 유지합니다. 후보의 출처 표시는 AI가 제시한 근거이며 링크 열람이나 설정 준수를 확장 프로그램이 검증한 결과는 아닙니다. 적용 후에도 3·4번 항목에서 편집할 수 있습니다.</p>
             <div class="actions"><button id="apply-design-candidate" class="primary" type="button" disabled>선택한 추천을 내 캐릭터에 적용</button></div>
           </div>
         </section>
@@ -368,6 +411,7 @@
   <script src="src/character-prompt-core.js"></script>
   <script src="src/character-prompt-export-core.js"></script>
   <script src="src/character-recommendation-core.js"></script>
+  <script src="src/character-text-cleanup.js"></script>
   <script src="src/character-design-core.js"></script>
   <script src="src/character-design-api.js"></script>
   <script src="src/character-design-service.js"></script>
