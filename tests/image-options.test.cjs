@@ -36,7 +36,7 @@ function setup(overrides = {}) {
   const state = {
     settings: clone(core.DEFAULT_SETTINGS), credentials: { google: { hasKey: false }, openai: { hasKey: false } },
     messages: [], permissions: new Set(), permissionCalls: [], gesture: false, saveError: null, keyError: null,
-    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: [], clipboardWrites: []
+    permissionListeners: { added: [], removed: [] }, keyValues: {}, networkRequests: [], objectUrls: [], revokedUrls: [], pageListeners: {}, storageListeners: [], profileReads: [], clipboardWrites: [], contactPreparations: []
   };
   const chrome = {
     runtime: { async sendMessage(message) {
@@ -87,7 +87,14 @@ function setup(overrides = {}) {
   };
   const context = { ZetaImageSettingsCore: core,
     ZetaProfileImageClipboard: {
+      MAX_CONTACT_IMAGES: 9,
       preparePng: image => overrides.preparePng ? overrides.preparePng(image) : Promise.resolve(new Blob([Buffer.from(image.dataBase64, "base64")], { type: "image/png" })),
+      prepareContactSheet: images => {
+        state.contactPreparations.push(clone(images));
+        return overrides.prepareContactSheet ? overrides.prepareContactSheet(images, state) : Promise.resolve({
+          blob: new Blob(["contact sheet"], { type: "image/png" }), width: 1584, height: 1640, count: images.length
+        });
+      },
       writePng: blob => {
         state.clipboardWrites.push({ blob, gesture: state.gesture });
         return overrides.writePng ? overrides.writePng(blob) : Promise.resolve();
@@ -117,7 +124,19 @@ function setup(overrides = {}) {
     try { for (const callback of elements[id].listeners[type] || []) callback({ preventDefault() {} }); }
     finally { state.gesture = false; }
   }
-  return { elements, state, fire,
+  function chooseContact(index, checked = true) {
+    const input = contactInput(index);
+    input.checked = checked;
+    state.gesture = true;
+    try { for (const callback of input.listeners.change || []) callback({ preventDefault() {} }); }
+    finally { state.gesture = false; }
+    return input;
+  }
+  function contactInput(index) {
+    const find = element => element.type === "checkbox" ? element : element.children.map(find).find(Boolean);
+    return find(elements["profile-contact-choices"].children[index]);
+  }
+  return { elements, state, fire, chooseContact, contactInput,
     importProfileImages: (images, defaultUrl, options) => context.ZetaImageReferenceUI.importProfileImages(images, defaultUrl, options) };
 }
 
@@ -690,4 +709,168 @@ test("page close aborts a pending image read and ignores its late result", async
   pending.resolve({ mimeType: "image/png", dataBase64: pngBase64 }); await settle();
   assert.equal(h.state.objectUrls.length, 0);
   assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+});
+
+test("contact sheet uses source order and reuses the current loaded image without changing API settings", async () => {
+  const h = setup(), { elements: el, state, fire, chooseContact } = h;
+  await settle();
+  h.importProfileImages([profileMeta("first"), profileMeta("second"), profileMeta("third")]); await settle();
+  const settings = clone(state.settings), messageCount = state.messages.length, singlePreview = el["profile-image-preview"].src;
+  chooseContact(2); chooseContact(0); chooseContact(1);
+  assert.equal(el["profile-contact-count"].textContent, "선택 3 / 9장");
+  assert.equal(el["copy-profile-contact"].disabled, true);
+  assert.equal(state.profileReads.length, 1, "checking boxes alone never loads additional full-size API references");
+  fire("prepare-profile-contact", "click"); await settle();
+  assert.deepEqual(state.profileReads.map(read => read.meta.label), ["first · 사진 1", "second · 사진 1", "third · 사진 1"]);
+  assert.equal(state.contactPreparations.length, 1);
+  assert.equal(state.contactPreparations[0].length, 3);
+  assert.equal(state.contactPreparations[0][0].dataBase64, pngBase64);
+  assert.deepEqual(state.contactPreparations[0].slice(1).map(image => image.name), ["second · 사진 1", "third · 사진 1"]);
+  assert.equal(el["profile-contact-preview-wrap"].hidden, false);
+  assert.match(el["profile-contact-status"].textContent, /3장.*1584 × 1640/);
+  assert.equal(state.clipboardWrites.length, 0, "preparation does not write the clipboard");
+  assert.deepEqual(state.settings, settings); assert.equal(state.messages.length, messageCount);
+  assert.equal(el["profile-image-preview"].src, singlePreview); assert.equal(el["profile-image-choice"].value, "0");
+  fire("copy-profile-contact", "click");
+  assert.equal(state.clipboardWrites.length, 1); assert.equal(state.clipboardWrites[0].gesture, true);
+  assert.equal(state.clipboardWrites[0].blob, state.objectUrls.find(item => item.url === el["profile-contact-preview"].src).blob);
+  await settle();
+  assert.match(el["profile-contact-status"].textContent, /3장을 모은 이미지 1장을 복사했습니다/);
+  assert.equal(state.networkRequests.length, 0); assert.equal(state.permissionCalls.length, 0);
+});
+
+test("contact preparation from cached metadata does not enable API references or save settings", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta("first"), profileMeta("second")], undefined, { load: false });
+  h.chooseContact(1); h.chooseContact(0);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.state.profileReads.length, 2);
+  assert.equal(h.elements.operation.value, "generate");
+  assert.equal(h.elements["profile-image-preview-wrap"].hidden, true);
+  assert.equal(h.elements["reference-preview-wrap"].hidden, true);
+  assert.equal(h.state.messages.some(message => message.type === "ZETA_IMAGE_SETTINGS_SAVE"), false);
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
+test("changing contact selection releases the old preview and disables copying until rebuilt", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta("first"), profileMeta("second")], undefined, { load: false });
+  h.chooseContact(0); h.chooseContact(1); h.fire("prepare-profile-contact", "click"); await settle();
+  const oldPreview = h.elements["profile-contact-preview"].src;
+  h.chooseContact(0, false);
+  assert.equal(h.elements["profile-contact-preview-wrap"].hidden, true);
+  assert.equal(h.state.revokedUrls.includes(oldPreview), true);
+  assert.equal(h.elements["copy-profile-contact"].disabled, true);
+  h.fire("copy-profile-contact", "click"); assert.equal(h.state.clipboardWrites.length, 0);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.state.contactPreparations[1].length, 1);
+  assert.equal(h.state.contactPreparations[1][0].name, "second · 사진 1");
+});
+
+test("changing contact selection aborts downloads and ignores late reads and conversions", async () => {
+  for (const phase of ["download", "conversion"]) {
+    const late = deferred();
+    const h = setup(phase === "download" ? { loadProfile: () => late.promise } : { prepareContactSheet: () => late.promise });
+    await settle(); h.importProfileImages([profileMeta("first"), profileMeta("second")], undefined, { load: false });
+    h.chooseContact(0); h.fire("prepare-profile-contact", "click"); await settle();
+    const signal = h.state.profileReads[0].signal;
+    h.chooseContact(1);
+    assert.equal(signal.aborted, true);
+    late.resolve(phase === "download" ? { mimeType: "image/png", dataBase64: pngBase64 }
+      : { blob: new Blob(["late sheet"], { type: "image/png" }), width: 800, height: 828, count: 1 });
+    await settle();
+    assert.equal(h.state.objectUrls.length, 0);
+    assert.equal(h.elements["profile-contact-preview-wrap"].hidden, true);
+    assert.equal(h.elements["copy-profile-contact"].disabled, true);
+    assert.equal(h.elements["prepare-profile-contact"].disabled, false);
+    h.fire("copy-profile-contact", "click"); assert.equal(h.state.clipboardWrites.length, 0);
+  }
+});
+
+test("contact image failure never produces an incomplete sheet and can be retried", async () => {
+  let failed = false;
+  const h = setup({ loadProfile: async meta => {
+    if (meta.url.includes("second") && !failed) { failed = true; throw new Error("private image source"); }
+    return { mimeType: "image/png", dataBase64: pngBase64, name: meta.label };
+  } });
+  await settle(); h.importProfileImages([profileMeta("first"), profileMeta("second"), profileMeta("third")], undefined, { load: false });
+  h.chooseContact(0); h.chooseContact(1); h.chooseContact(2);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.state.profileReads.length, 2); assert.equal(h.state.contactPreparations.length, 0);
+  assert.equal(h.elements["copy-profile-contact"].disabled, true);
+  assert.match(h.elements["profile-contact-status"].textContent, /second.*일부 사진을 제외한 합성본은 만들지 않았습니다/);
+  assert.doesNotMatch(h.elements["profile-contact-status"].textContent, /private/);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.state.contactPreparations.length, 1); assert.equal(h.state.contactPreparations[0].length, 3);
+  assert.equal(h.elements["copy-profile-contact"].disabled, false);
+});
+
+test("contact conversion failure allows a full retry without exposing decoder details", async () => {
+  let attempts = 0;
+  const h = setup({ prepareContactSheet: async images => {
+    if (++attempts === 1) throw new Error("private decoder detail");
+    return { blob: new Blob(["sheet"], { type: "image/png" }), width: 800, height: 828, count: images.length };
+  } });
+  await settle(); h.importProfileImages([profileMeta()], undefined, { load: false }); h.chooseContact(0);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.elements["prepare-profile-contact"].disabled, false);
+  assert.equal(h.elements["copy-profile-contact"].disabled, true);
+  assert.doesNotMatch(h.elements["profile-contact-status"].textContent, /private/);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.elements["copy-profile-contact"].disabled, false); assert.equal(attempts, 2);
+});
+
+test("contact choices exclude duplicate URLs and enforce a nine-image selection limit", async () => {
+  const h = setup(); await settle();
+  h.importProfileImages([profileMeta("same"), profileMeta("same"), ...Array.from({ length: 9 }, (_, index) => profileMeta(`photo-${index}`))], undefined, { load: false });
+  const choices = h.elements["profile-contact-choices"].children;
+  assert.equal(choices.length, 10);
+  for (let index = 0; index < 9; index++) h.chooseContact(index);
+  assert.equal(h.contactInput(9).disabled, true);
+  assert.equal(h.chooseContact(9).checked, false, "even dispatched changes cannot exceed the cap");
+  assert.equal(h.elements["profile-contact-count"].textContent, "선택 9 / 9장");
+  assert.match(h.elements["profile-contact-status"].textContent, /최대 9장/);
+  h.chooseContact(0, false);
+  assert.equal(h.contactInput(9).disabled, false);
+  h.chooseContact(9); h.fire("prepare-profile-contact", "click"); await settle();
+  assert.equal(h.state.contactPreparations[0].length, 9);
+});
+
+test("page close cancels pending contact reads and conversions and releases a completed preview", async () => {
+  for (const phase of ["download", "conversion", "completed"]) {
+    const late = deferred();
+    const h = setup(phase === "download" ? { loadProfile: () => late.promise } : phase === "conversion" ? { prepareContactSheet: () => late.promise } : {});
+    await settle(); h.importProfileImages([profileMeta()], undefined, { load: false }); h.chooseContact(0);
+    h.fire("prepare-profile-contact", "click"); await settle();
+    const preview = h.elements["profile-contact-preview"].src, urlsBefore = h.state.objectUrls.length;
+    for (const listener of h.state.pageListeners.pagehide) listener();
+    if (phase !== "completed") assert.equal(h.state.profileReads[0].signal.aborted, true);
+    if (preview) assert.equal(h.state.revokedUrls.includes(preview), true);
+    late.resolve(phase === "download" ? { mimeType: "image/png", dataBase64: pngBase64 }
+      : { blob: new Blob(["late sheet"], { type: "image/png" }), width: 800, height: 828, count: 1 });
+    await settle();
+    assert.equal(h.state.objectUrls.length, urlsBefore);
+    assert.equal(h.elements["profile-contact-preview-wrap"].hidden, true);
+    h.fire("copy-profile-contact", "click"); assert.equal(h.state.clipboardWrites.length, 0);
+  }
+});
+
+test("contact copy permission failure can retry while duplicate clicks and selection changes are blocked", async () => {
+  const pending = deferred(); let attempts = 0;
+  const h = setup({ writePng: () => ++attempts === 1 ? Promise.reject(Object.assign(new Error("private denied"), { name: "NotAllowedError" })) : pending.promise });
+  await settle(); h.importProfileImages([profileMeta()], undefined, { load: false }); h.chooseContact(0);
+  h.fire("prepare-profile-contact", "click"); await settle();
+  const preview = h.elements["profile-contact-preview"].src;
+  h.fire("copy-profile-contact", "click"); await settle();
+  assert.equal(h.elements["copy-profile-contact"].disabled, false);
+  assert.match(h.elements["profile-contact-status"].textContent, /다시 눌러/);
+  assert.doesNotMatch(h.elements["profile-contact-status"].textContent, /private/);
+  h.fire("copy-profile-contact", "click"); h.fire("copy-profile-contact", "click");
+  assert.equal(h.state.clipboardWrites.length, 2); assert.equal(h.state.clipboardWrites[1].gesture, true);
+  assert.equal(h.elements["copy-profile-contact"].disabled, true);
+  assert.equal(h.chooseContact(0, false).checked, true);
+  assert.equal(h.elements["profile-contact-preview"].src, preview);
+  pending.resolve(); await settle();
+  assert.equal(h.elements["copy-profile-contact"].disabled, false);
+  assert.match(h.elements["profile-contact-status"].textContent, /복사했습니다/);
 });

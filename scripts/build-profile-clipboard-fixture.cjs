@@ -10,6 +10,7 @@ const banner = `<aside id="clipboard-fixture-banner" style="max-width:760px;marg
   <p>테스트용 그림만 사용합니다. 사용자 설정·키·저장소·외부 API는 사용하지 않습니다.</p>
   <p id="clipboard-fixture-conversions" role="status">PNG·JPEG·WebP 변환 검사 중…</p>
   <p>한 장 검증: 아래 사진 선택 → ‘선택 이미지 복사’ → 이 입력칸에 Ctrl+V.</p>
+  <p>합성 검증: 아래 세 사진을 모두 체크 → ‘합친 이미지 준비’ → ‘모아 복사’ → 이 입력칸에 Ctrl+V. 세로·가로·정사각형의 네 모서리와 가장자리, 여백을 실제 붙여넣은 PNG에서 검사합니다.</p>
   <div id="clipboard-fixture-paste" role="textbox" aria-label="테스트 이미지 붙여넣기" contenteditable="true" tabindex="0" style="min-height:52px;border:2px dashed #6ee7b7;padding:12px;background:#0b1824">여기를 클릭한 뒤 Ctrl+V</div>
   <p id="clipboard-fixture-result" role="status">이미지 붙여넣기 대기</p>
   <img id="clipboard-fixture-pasted-image" alt="클립보드에서 붙여넣은 실제 이미지" hidden style="max-width:100%;max-height:360px;object-fit:contain">

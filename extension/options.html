@@ -82,6 +82,21 @@
       </div>
       <p id="profile-copy-status" class="hint" role="status" aria-live="polite"></p>
       <p class="hint">‘선택 이미지 복사’는 사진 한 장을 실제 PNG 이미지로 복사합니다. 외부 AI의 이미지 첨부가 가능한 입력창에 Ctrl+V로 붙여넣은 뒤, 프롬프트를 복사해 함께 붙여넣으세요. API 키는 필요하지 않으며 복사만으로 외부 AI에 전송하지 않습니다.</p>
+      <fieldset class="profile-contact">
+        <legend>여러 이미지 모아 복사</legend>
+        <p id="profile-contact-help" class="hint">이름 옆의 체크박스로 최대 9장을 선택하고 ‘합친 이미지 준비’를 누르세요. 목록 순서대로 번호를 붙이며 비율을 유지하고 자르지 않습니다.</p>
+        <div id="profile-contact-choices" class="profile-contact-choices" aria-describedby="profile-contact-help"></div>
+        <p id="profile-contact-count" class="hint">선택 0 / 9장</p>
+        <div class="actions">
+          <button id="prepare-profile-contact" class="secondary" type="button" disabled>합친 이미지 준비</button>
+          <button id="copy-profile-contact" class="secondary" type="button" disabled>모아 복사</button>
+        </div>
+        <p id="profile-contact-status" class="hint" role="status" aria-live="polite"></p>
+        <div id="profile-contact-preview-wrap" class="profile-contact-preview-wrap" hidden>
+          <img id="profile-contact-preview" alt="선택한 이미지를 비율에 맞게 모은 복사용 이미지">
+        </div>
+        <p class="hint">‘모아 복사’ 후 외부 AI에 Ctrl+V로 붙여넣으면 한 장의 이미지로 첨부됩니다. 그다음 프롬프트를 복사하세요. 합친 이미지는 외부 AI에 붙여넣기 위한 용도이며, 위의 API 참조 이미지 선택과 별개입니다.</p>
+      </fieldset>
       <p class="hint">프롬프트는 프로필 링크의 캐릭터 이미지들을 필수 참고하도록 지시합니다. 현재 API 연결은 링크를 직접 열지 않으므로, 여기에서 선택한 사진 한 장을 ‘프로필 이미지를 참조로 사용’으로 연결하세요. 참조에 사용 중이면 ‘이미지 1장 생성 (유료)’을 누를 때 실제 사진과 요청문이 함께 전달됩니다. 링크만 있는 요청으로 이미지 열람·반영을 보장하지는 않습니다.</p>
     </section>
 

@@ -53,6 +53,9 @@
   byId("copy-profile-image").addEventListener("click", () => {
     copied = { mode: "single", indices: [Number(byId("profile-image-choice").value)] };
   });
+  byId("copy-profile-contact").addEventListener("click", () => {
+    copied = { mode: "contact", indices: [...byId("profile-contact-choices").querySelectorAll("input:checked")].map(input => Number(input.value)) };
+  });
   function assertPixel(ctx, x, y, expected, label, tolerance = 30) {
     const pixel = ctx.getImageData(Math.floor(x), Math.floor(y), 1, 1).data;
     if (expected.some((channel, i) => Math.abs(channel - pixel[i]) > tolerance) || pixel[3] !== 255) throw new Error(`${label} 픽셀 불일치`);
@@ -66,6 +69,24 @@
     edges.forEach(([px, py], index) => assertPixel(ctx, x + px * sx, y + py * sy, colors.edge, `${value.meta.label} 가장자리 ${index + 1}`));
     assertPixel(ctx, x + width / 2, y + height / 2, colors.background, `${value.meta.label} 중앙`);
   }
+  function verifyContact(ctx, bitmap, indices) {
+    const count = indices.length, columns = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / columns);
+    const width = 32 + columns * 768 + (columns - 1) * 16;
+    const height = 32 + rows * 796 + (rows - 1) * 16;
+    if (bitmap.width !== width || bitmap.height !== height) throw new Error(`합성 크기 불일치: ${bitmap.width} × ${bitmap.height}, 예상 ${width} × ${height}`);
+    assertPixel(ctx, 0, 0, [255, 255, 255], "바깥 여백", 0);
+    for (let n = 0; n < count; n++) {
+      const value = variants[indices[n]];
+      const left = 16 + (n % columns) * 784, top = 16 + Math.floor(n / columns) * 812 + 28;
+      const scale = Math.min(1, 768 / value.width, 768 / value.height);
+      const drawWidth = value.width * scale, drawHeight = value.height * scale;
+      const x = left + (768 - drawWidth) / 2, y = top + (768 - drawHeight) / 2;
+      verifyImageBox(ctx, value, x, y, drawWidth, drawHeight);
+      if (drawWidth < 768) assertPixel(ctx, left + 1, top + 384, [255, 255, 255], `${value.meta.label} 좌우 여백`, 0);
+      if (drawHeight < 768) assertPixel(ctx, left + 384, top + 1, [255, 255, 255], `${value.meta.label} 상하 여백`, 0);
+    }
+    return `${width} × ${height}`;
+  }
   byId("clipboard-fixture-paste").addEventListener("paste", async event => {
     event.preventDefault();
     const file = Array.from(event.clipboardData?.items || []).find(item => item.kind === "file" && item.type === "image/png")?.getAsFile();
@@ -78,7 +99,10 @@
       const ctx = verify.getContext("2d"); ctx.drawImage(bitmap, 0, 0);
       if (!copied?.indices.length) throw new Error("먼저 이 페이지의 이미지 복사 버튼을 눌러 주세요");
       let summary;
-      {
+      if (copied.mode === "contact") {
+        const resolution = verifyContact(ctx, bitmap, copied.indices);
+        summary = `합성 ${copied.indices.length}장 · ${resolution} · 전체 모서리·가장자리·비율·흰 여백 확인`;
+      } else {
         const value = variants[copied.indices[0]];
         if (bitmap.width !== value.width || bitmap.height !== value.height) throw new Error("원본 해상도 불일치");
         verifyImageBox(ctx, value, 0, 0, value.width, value.height);
@@ -92,7 +116,7 @@
       byId("clipboard-fixture-pasted-image").hidden = false;
       byId("clipboard-fixture-paste").textContent = "붙여넣기 완료 · 다른 선택도 여기에서 Ctrl+V";
       result.textContent = `PASS: ${summary} · image/png · ${file.size} bytes · 실제 클립보드 픽셀 확인`;
-      document.title = `PASS ${completed.size}/3 · 실제 이미지 클립보드`;
+      document.title = copied.mode === "contact" ? `PASS 합성 ${copied.indices.length}장 · 실제 이미지 클립보드` : `PASS ${completed.size}/3 · 실제 이미지 클립보드`;
     } catch (error) { result.textContent = `FAIL: ${error.message}`; }
     finally { bitmap?.close(); }
   });

@@ -50,6 +50,14 @@ button { min-height: 42px; padding: 9px 14px; border: 1px solid transparent; bor
 .discard-box .actions { margin-top: 10px; }
 footer { margin-top: 26px; color: #91a0b8; font-size: 12px; }
 .verification { margin-top: 18px; }
+.profile-contact { margin: 24px 0; padding: 16px; min-width: 0; border: 1px solid #45506c; border-radius: 10px; }
+.profile-contact legend { padding: 0 8px; font-weight: 700; }
+.profile-contact-choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.profile-contact-choice { display: flex; align-items: center; gap: 8px; padding: 8px; border: 1px solid #45506c; border-radius: 8px; }
+.profile-contact-choice input { width: auto; margin: 0; }
+.profile-contact-preview-wrap { margin-top: 16px; }
+#profile-contact-preview { display: block; max-width: 100%; max-height: 640px; object-fit: contain; background: white; }
+#profile-contact-status.error { color: #fecdd3; }
 .key-guide { font-size: 13px; color: #aebbd0; margin-top: 16px; }
 .key-guide summary { color: #c7d2fe; cursor: pointer; }
 a { color: #c7d2fe; text-underline-offset: 3px; }

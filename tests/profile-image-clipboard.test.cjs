@@ -128,3 +128,93 @@ test("permission failures are actionable and arbitrary native errors remain priv
   } } }), { code: "WRITE" });
   assert.doesNotMatch(Clipboard.safeError(new Error("private native details")).message, /private/);
 });
+
+function sheetHarness(dimensions, overrides = {}) {
+  const state = { decoded: [], draw: [], labels: [], fills: [], encoded: [], active: 0, peak: 0, closed: 0 };
+  const context = {
+    fillRect(...args) { state.fills.push({ args, fillStyle: this.fillStyle }); },
+    fillText(...args) { state.labels.push(args); },
+    drawImage(...args) { state.draw.push(args); if (overrides.drawError) throw overrides.drawError; }
+  };
+  const canvas = { width: 0, height: 0,
+    getContext() { return context; },
+    toBlob(done, mimeType) { state.encoded.push({ width: this.width, height: this.height, mimeType }); done(output()); },
+    ...overrides.canvas
+  };
+  const deps = {
+    async createImageBitmap(blob) {
+      const index = state.decoded.length;
+      state.decoded.push(blob);
+      if (index === overrides.decodeErrorAt) throw new Error("private decoder detail");
+      const [width, height] = dimensions[index];
+      state.active++; state.peak = Math.max(state.peak, state.active);
+      return { width, height, index, close() { state.active--; state.closed++; } };
+    },
+    createCanvas() { return canvas; }
+  };
+  return { state, context, canvas, deps };
+}
+
+test("contact sheet contains full portrait and landscape images with equal-axis scaling and numbered white tiles", async () => {
+  const { state, canvas, deps } = sheetHarness([[1200, 2400], [2400, 1200], [120, 60]]);
+  const result = await Clipboard.prepareContactSheet([image, image, image], deps);
+  assert.deepEqual({ width: result.width, height: result.height, count: result.count }, { width: 1584, height: 1640, count: 3 });
+  assert.equal(result.blob.type, "image/png");
+  assert.deepEqual(state.fills, [{ args: [0, 0, 1584, 1640], fillStyle: "#ffffff" }]);
+  assert.deepEqual(state.labels, [["1", 16, 30], ["2", 800, 30], ["3", 16, 842]]);
+  assert.deepEqual(state.draw.map(args => args.slice(1)), [[208, 44, 384, 768], [800, 236, 768, 384], [340, 1210, 120, 60]]);
+  for (const [bitmap, ...destination] of state.draw) {
+    // Exactly the full-source five-argument overload, never a source crop rectangle.
+    assert.equal(destination.length, 4);
+    assert.equal(destination[2] / destination[3], bitmap.width / bitmap.height);
+    assert.ok(destination[2] <= bitmap.width && destination[3] <= bitmap.height, "small images are not upscaled");
+  }
+  assert.deepEqual(state.draw.map(args => args[0].index), [0, 1, 2]);
+  assert.equal(state.peak, 1); assert.equal(state.closed, 3); assert.equal(state.active, 0);
+  assert.equal(canvas.width, 0); assert.equal(canvas.height, 0);
+});
+
+test("contact sheet caps selection at nine and uses a bounded three-by-three layout", async () => {
+  assert.equal(Clipboard.MAX_CONTACT_IMAGES, 9);
+  for (const inputs of [null, {}, [], Array(10).fill(image)]) {
+    const { state, deps } = sheetHarness([]);
+    await assert.rejects(Clipboard.prepareContactSheet(inputs, deps), { code: "COUNT" });
+    assert.equal(state.decoded.length, 0);
+  }
+  const { state, deps } = sheetHarness(Array(9).fill([768, 768]));
+  const result = await Clipboard.prepareContactSheet(Array(9).fill(image), deps);
+  assert.equal(result.width, 2368); assert.equal(result.height, 2452); assert.equal(result.count, 9);
+  assert.equal(state.draw.length, 9); assert.equal(state.peak, 1); assert.equal(state.closed, 9);
+});
+
+test("contact sheet fails as a whole on invalid or undecodable images and releases earlier pixels", async () => {
+  for (const variant of ["malformed", "decoder", "dimensions", "draw"]) {
+    const inputs = [image, variant === "malformed" ? { mimeType: "image/png", dataBase64: "invalid" } : image];
+    const { state, canvas, deps } = sheetHarness([[1, 1], variant === "dimensions" ? [8193, 1] : [1, 1]],
+      variant === "decoder" ? { decodeErrorAt: 1 } : variant === "draw" ? { drawError: new Error("private source") } : {});
+    await assert.rejects(Clipboard.prepareContactSheet(inputs, deps), failure => {
+      assert.equal(failure.code, variant === "dimensions" ? "SIZE" : "FORMAT");
+      assert.doesNotMatch(failure.message, /private/); return true;
+    });
+    assert.equal(state.encoded.length, 0); assert.equal(state.active, 0);
+    assert.equal(canvas.width, 0); assert.equal(canvas.height, 0);
+  }
+});
+
+test("contact sheet output failures retain PNG size safeguards and release canvas", async () => {
+  for (const [blob, code] of [[null, "FORMAT"], [new Blob(["x"], { type: "image/jpeg" }), "FORMAT"],
+    [new Blob([new Uint8Array(Clipboard.MAX_PNG_BYTES + 1)], { type: "image/png" }), "SIZE"]]) {
+    const { state, canvas, deps } = sheetHarness([[1, 1]], { canvas: { toBlob(done) { done(blob); } } });
+    await assert.rejects(Clipboard.prepareContactSheet([image], deps), { code });
+    assert.equal(state.active, 0); assert.equal(state.closed, 1);
+    assert.equal(canvas.width, 0); assert.equal(canvas.height, 0);
+  }
+});
+
+test("contact sheet selection list is captured before asynchronous decoding", async () => {
+  const inputs = [image, image], { state, deps } = sheetHarness([[1, 1], [2, 1]]);
+  const promise = Clipboard.prepareContactSheet(inputs, deps);
+  inputs.length = 0;
+  const result = await promise;
+  assert.equal(result.count, 2); assert.equal(state.draw.length, 2);
+});

@@ -8,7 +8,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Images, Loader) {
   "use strict";
   const MAX_PNG_BYTES = 32 * 1024 * 1024;
+  const MAX_CONTACT_IMAGES = 9;
+  const CONTACT_BOX = 768, CONTACT_HEADER = 28, CONTACT_PADDING = 16, CONTACT_GAP = 16;
   const messages = Object.freeze({
+    COUNT: "모아 복사할 이미지를 1~9장 선택해 주세요.",
     FORMAT: "선택한 사진을 복사용 PNG로 변환하지 못했습니다. 다른 사진을 선택하거나 이미지를 다시 불러와 주세요.",
     SIZE: "이미지가 복사 허용 크기 또는 해상도를 초과했습니다. 다른 사진을 선택해 주세요.",
     UNSUPPORTED: "이 환경은 이미지 클립보드 복사를 지원하지 않습니다. 최신 Chrome의 확장 프로그램 화면에서 다시 시도해 주세요.",
@@ -65,6 +68,66 @@
       if (canvas) { canvas.width = 0; canvas.height = 0; }
     }
   }
+  async function prepareContactSheet(images, {
+    createImageBitmap = globalThis.createImageBitmap,
+    createCanvas = () => globalThis.document?.createElement("canvas")
+  } = {}) {
+    if (!Array.isArray(images) || images.length < 1 || images.length > MAX_CONTACT_IMAGES) fail("COUNT");
+    if (typeof createImageBitmap !== "function" || typeof createCanvas !== "function") fail("UNSUPPORTED");
+    // Copy the input list so selection changes cannot change a sheet midway through decoding.
+    const inputs = images.slice(), count = inputs.length;
+    const columns = Math.ceil(Math.sqrt(count)), rows = Math.ceil(count / columns);
+    const width = CONTACT_PADDING * 2 + columns * CONTACT_BOX + (columns - 1) * CONTACT_GAP;
+    const height = CONTACT_PADDING * 2 + rows * (CONTACT_BOX + CONTACT_HEADER) + (rows - 1) * CONTACT_GAP;
+    let canvas, bitmap;
+    try {
+      canvas = createCanvas();
+      if (!canvas || typeof canvas.getContext !== "function" || typeof canvas.toBlob !== "function") fail("UNSUPPORTED");
+      canvas.width = width; canvas.height = height;
+      const context = canvas.getContext("2d");
+      if (!context) fail("FORMAT");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.font = "600 18px sans-serif";
+      context.textBaseline = "middle";
+      context.imageSmoothingEnabled = true;
+      context.imageSmoothingQuality = "high";
+      for (let index = 0; index < count; index++) {
+        let normalized, bytes;
+        try {
+          normalized = Images.normalizeImage(inputs[index]);
+          bytes = Uint8Array.from(atob(normalized.dataBase64), char => char.charCodeAt(0));
+          Loader.headerDimensions(bytes, normalized.mimeType);
+        } catch (error) { fail(error?.code === "INPUT_TOO_LARGE" || error?.code === "SIZE" ? "SIZE" : "FORMAT"); }
+        // Only one decoded source is held at a time, even for a nine-image sheet.
+        bitmap = await createImageBitmap(new Blob([bytes], { type: normalized.mimeType }));
+        const imageWidth = bitmap.width, imageHeight = bitmap.height;
+        if (!Number.isSafeInteger(imageWidth) || !Number.isSafeInteger(imageHeight) || imageWidth < 1 || imageHeight < 1) fail("FORMAT");
+        if (imageWidth > Loader.MAX_SIDE || imageHeight > Loader.MAX_SIDE || imageWidth * imageHeight > Loader.MAX_PIXELS) fail("SIZE");
+        const cellX = CONTACT_PADDING + (index % columns) * (CONTACT_BOX + CONTACT_GAP);
+        const cellY = CONTACT_PADDING + Math.floor(index / columns) * (CONTACT_BOX + CONTACT_HEADER + CONTACT_GAP);
+        const scale = Math.min(1, CONTACT_BOX / imageWidth, CONTACT_BOX / imageHeight);
+        const drawnWidth = imageWidth * scale, drawnHeight = imageHeight * scale;
+        const x = cellX + (CONTACT_BOX - drawnWidth) / 2;
+        const y = cellY + CONTACT_HEADER + (CONTACT_BOX - drawnHeight) / 2;
+        context.fillStyle = "#202124";
+        context.fillText(String(index + 1), cellX, cellY + CONTACT_HEADER / 2);
+        // Five-argument drawImage draws the entire source. No cropping or stretching.
+        context.drawImage(bitmap, x, y, drawnWidth, drawnHeight);
+        bitmap.close?.(); bitmap = null;
+      }
+      const blob = checkedPng(await new Promise((resolve, reject) => {
+        try { canvas.toBlob(resolve, "image/png"); } catch (error) { reject(error); }
+      }));
+      return { blob, width, height, count };
+    } catch (error) {
+      if (error instanceof ProfileImageClipboardError) throw error;
+      fail("FORMAT");
+    } finally {
+      bitmap?.close?.();
+      if (canvas) { canvas.width = 0; canvas.height = 0; }
+    }
+  }
   function writePng(blob, { clipboard = globalThis.navigator?.clipboard, ClipboardItem = globalThis.ClipboardItem } = {}) {
     try {
       checkedPng(blob);
@@ -79,5 +142,5 @@
         : new ProfileImageClipboardError(error?.name === "NotAllowedError" ? "DENIED" : "WRITE"));
     }
   }
-  return Object.freeze({ MAX_PNG_BYTES, ProfileImageClipboardError, preparePng, writePng, safeError });
+  return Object.freeze({ MAX_PNG_BYTES, MAX_CONTACT_IMAGES, ProfileImageClipboardError, preparePng, prepareContactSheet, writePng, safeError });
 });
