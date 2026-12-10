@@ -1,0 +1,82 @@
+{
+  "coordinateNote": "Crop removes the outer two-pixel capture border. Overlay positions are relative to each crop; original screenshots are preserved.",
+  "pages": [
+    {
+      "source": "01-blank-original.png",
+      "output": "images/01-blank.png",
+      "crop": { "x": 420, "y": 2, "width": 1070, "height": 1068 },
+      "overlays": [
+        { "shape": "rectangle", "x": 36, "y": 169, "width": 995, "height": 66 },
+        { "shape": "oval", "x": 35, "y": 923, "width": 138, "height": 66 }
+      ]
+    },
+    {
+      "source": "02-blank-original.png",
+      "output": "images/02-blank.png",
+      "crop": { "x": 420, "y": 2, "width": 1070, "height": 1068 },
+      "overlays": [
+        { "shape": "rectangle", "x": 34, "y": 263, "width": 1000, "height": 746 },
+        { "shape": "oval", "x": 308, "y": 587, "width": 84, "height": 61 }
+      ]
+    },
+    {
+      "source": "03-blank-original.png",
+      "output": "images/03-blank.png",
+      "crop": { "x": 420, "y": 2, "width": 1070, "height": 1068 },
+      "overlays": [
+        { "shape": "oval", "x": 284, "y": 81, "width": 167, "height": 63 },
+        { "shape": "oval", "x": 33, "y": 515, "width": 152, "height": 64 },
+        { "shape": "oval", "x": 32, "y": 914, "width": 167, "height": 65 }
+      ]
+    },
+    {
+      "source": "04-blank-original.png",
+      "output": "images/04-blank.png",
+      "crop": { "x": 525, "y": 2, "width": 855, "height": 1068 },
+      "overlays": [
+        { "shape": "rectangle", "x": 38, "y": 312, "width": 780, "height": 370 },
+        { "shape": "oval", "x": 25, "y": 968, "width": 128, "height": 59 }
+      ]
+    },
+    {
+      "source": "05-blank-original.png",
+      "output": "images/05-blank.png",
+      "crop": { "x": 420, "y": 110, "width": 1070, "height": 740 },
+      "overlays": [
+        { "shape": "rectangle", "x": 35, "y": 73, "width": 996, "height": 97 },
+        { "shape": "oval", "x": 35, "y": 172, "width": 154, "height": 64 },
+        { "shape": "oval", "x": 52, "y": 465, "width": 249, "height": 67 }
+      ]
+    },
+    {
+      "source": "06-blank-original.png",
+      "output": "images/06-blank.png",
+      "crop": { "x": 420, "y": 140, "width": 1070, "height": 932 },
+      "overlays": [
+        { "shape": "rectangle", "x": 35, "y": 94, "width": 996, "height": 159 },
+        { "shape": "oval", "x": 35, "y": 254, "width": 194, "height": 64 },
+        { "shape": "rectangle", "x": 31, "y": 813, "width": 458, "height": 62 }
+      ]
+    },
+    {
+      "source": "07-blank-original.png",
+      "output": "images/07-blank.png",
+      "crop": { "x": 525, "y": 140, "width": 855, "height": 795 },
+      "overlays": [
+        { "shape": "rectangle", "x": 21, "y": 92, "width": 401, "height": 313 },
+        { "shape": "rectangle", "x": 455, "y": 155, "width": 374, "height": 135 },
+        { "shape": "oval", "x": 455, "y": 660, "width": 164, "height": 56 }
+      ]
+    },
+    {
+      "source": "08-blank-original.png",
+      "output": "images/08-blank.png",
+      "crop": { "x": 420, "y": 140, "width": 1070, "height": 927 },
+      "overlays": [
+        { "shape": "oval", "x": 35, "y": 263, "width": 142, "height": 64 },
+        { "shape": "rectangle", "x": 35, "y": 323, "width": 996, "height": 377 },
+        { "shape": "oval", "x": 35, "y": 767, "width": 155, "height": 65 }
+      ]
+    }
+  ]
+}

@@ -10,7 +10,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
   "use strict";
   const TTL_MS = 120000;
-  const TITLE = "대화 프로필 편집";
+  const EDITORS = new Map([["대화 프로필 편집", "이 프로필 선택하기"], ["새 대화 프로필", "추가하기"]]);
   const messages = {
     TARGET: "열린 대화 프로필 편집창의 이름과 설명을 확인하지 못했습니다.",
     CHANGED: "확인한 뒤 프로필 창이나 입력 내용이 바뀌었습니다. 다시 적용 준비를 눌러 주세요.",
@@ -26,7 +26,7 @@
     try {
       const url = new URL(value);
       if (url.protocol !== "https:" || url.username || url.password || url.port) return false;
-      if (url.hostname === "frame.pingpong.ai" && url.pathname === "/v1/index.html") {
+      if (url.hostname === "frame.pingpong.ai" && /^\/v[12]\/index\.html$/.test(url.pathname)) {
         const host = new URL(new URLSearchParams(url.hash.slice(1)).get("host"));
         return host.protocol === "https:" && !host.username && !host.password && !host.port
           && (host.hostname === "zeta-ai.io" || host.hostname.endsWith(".zeta-ai.io"));
@@ -56,13 +56,13 @@
     const found = [];
     for (const portal of doc.querySelectorAll("#portal-container")) {
       const headings = [...portal.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')]
-        .filter(node => text(node) === TITLE && visible(node, doc));
+        .filter(node => EDITORS.has(text(node)) && visible(node, doc));
       for (const heading of headings) {
         for (let scope = heading.parentElement; scope && portal.contains(scope); scope = scope.parentElement) {
           const names = [...scope.querySelectorAll("input")].filter(node => visible(node, doc)
             && (!node.type || node.type === "text") && node.getAttribute("placeholder") === "이름을 입력해주세요");
           const descriptions = [...scope.querySelectorAll("textarea")].filter(node => visible(node, doc));
-          const select = [...scope.querySelectorAll("button")].filter(node => visible(node, doc) && text(node) === "이 프로필 선택하기");
+          const select = [...scope.querySelectorAll("button")].filter(node => visible(node, doc) && text(node) === EDITORS.get(text(heading)));
           if (names.length === 1 && descriptions.length === 1 && select.length === 1 && text(scope).includes("설명")) {
             const name = names[0], description = descriptions[0];
             if (name.disabled || name.readOnly || description.disabled || description.readOnly) fail("TARGET");

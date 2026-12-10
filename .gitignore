@@ -4,3 +4,7 @@ reports/
 .env
 .env.*
 .vs/
+
+# Local guide exports and the unused capture containing a filled draft.
+docs/user-guide/*.zip
+docs/user-guide/images/01-reference-overview.png

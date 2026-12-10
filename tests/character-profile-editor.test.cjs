@@ -70,6 +70,52 @@ test("native setters dispatch input/change, fill both draft fields, and never cl
   assert.deepEqual(f.name.events, ["input", "change"]); assert.deepEqual(f.description.events, ["input", "change"]);
   assert.equal(f.save.clicks, 0); assert.equal(f.outside.value, "대화 입력창은 유지");
 });
+
+test("new profile creation accepts only its paired heading/button and never adds a profile", async () => {
+  const f = fixture();
+  f.doc.location.href = "https://zeta-ai.io/ko/rooms/release-test";
+  f.heading.ownText = "새 대화 프로필";
+  assert.equal(f.controller.probe(), null, "an unrelated title/button pair is not accepted");
+  f.save.ownText = "추가하기"; f.save.disabled = true;
+  f.name.value = ""; f.description.value = "";
+  assert.deepEqual(await f.fill({ name: "새 인물", description: "이미지 없는 캐릭터 설정" }), { applied: true, saved: false });
+  assert.equal(f.save.clicks, 0);
+  assert.equal(f.name.value, "새 인물");
+  assert.equal(f.description.value, "이미지 없는 캐릭터 설정");
+});
+
+test("v2 Zeta frames retain the same trusted-host requirement", () => {
+  const f = fixture(); f.doc.location.href = page.replace('/v1/', '/v2/');
+  assert.ok(f.controller.probe());
+  for (const url of ['https://frame.pingpong.ai/v2/index.html#host=https://evil.test', page.replace('/v1/', '/v3/')]) {
+    f.doc.location.href = url; assert.equal(f.controller.probe(), null);
+  }
+});
+
+for (const scenario of require("./fixtures/release-character-cases.json")) {
+  test(`release: ${scenario.title} recommendation becomes a complete image-free profile draft`, async () => {
+    const Design = require("../extension/src/character-design-core.js");
+    const source = { episode: scenario.episode, concept: scenario.concept, character: scenario.character,
+      worldbook: "", target: "", appearance: "", scene: "", constraints: "" };
+    const request = Design.buildRequest(source);
+    assert.ok(request.text.includes(scenario.episode));
+    const response = Design.parseImportedResponse(JSON.stringify({ schemaVersion: 1,
+      candidates: [scenario.candidate] }));
+    const selected = Design.selectCandidate(response, scenario.candidate.id);
+    const draft = Profiles.normalizeDraft(Profiles.fromFields(selected.fields));
+    assert.ok(draft.description.length <= 1000);
+    for (const value of [scenario.candidate.personality, scenario.candidate.ability, scenario.candidate.appearance]) {
+      assert.ok(draft.description.includes(value), "personality, abilities and appearance are not dropped");
+    }
+    for (const create of [false, true]) {
+      const f = fixture();
+      if (create) { f.heading.ownText = "새 대화 프로필"; f.save.ownText = "추가하기"; }
+      assert.deepEqual(await f.fill(draft), { applied: true, saved: false });
+      assert.equal(f.name.value, draft.name); assert.equal(f.description.value, draft.description);
+      assert.equal(f.outside.value, "대화 입력창은 유지"); assert.equal(f.save.clicks, 0);
+    }
+  });
+}
 test("blank draft fields preserve the existing value and description exactly at 1000 is accepted", async () => {
   const f = fixture();
   await f.fill({ name: "", description: "설".repeat(1000) });
