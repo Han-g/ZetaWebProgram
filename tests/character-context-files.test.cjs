@@ -68,6 +68,22 @@ test("settings and key changes use separate remote references, while switching b
   assert.equal((await f.store.ensure({ text, apiKey: key })).name, first.name);
   assert.equal(f.calls.filter(call => call.url === Files.UPLOAD_ENDPOINT).length, 3);
 });
+
+test("changing only the selected episode creates a new reference file while exact episode reuse keeps its file", async () => {
+  const f = fixture();
+  const context = episode => JSON.stringify({ schemaVersion: 1, kind: "zeta-character-context", references: [
+    { id: "episode", label: "선택한 에피소드", text: episode }
+  ] });
+  const firstText = context("야간 도서관에서 문서를 발견한다."), secondText = context("항구에서 실종된 동료를 찾는다.");
+  const first = await f.store.ensure({ text: firstText, apiKey: key });
+  const second = await f.store.ensure({ text: secondText, apiKey: key });
+  assert.notEqual(first.fileUri, second.fileUri);
+  const restored = await f.create().ensure({ text: firstText, apiKey: key });
+  assert.equal(restored.fileUri, first.fileUri);
+  assert.equal(restored.reused, true);
+  assert.equal(f.calls.filter(call => call.url === Files.UPLOAD_ENDPOINT).length, 2);
+  assert.equal(JSON.stringify(f.data).includes("도서관"), false);
+});
 test("expired metadata and server-deleted files upload a fresh copy on explicit request", async () => {
   for (const reason of ["local-expiry", "remote-expiry", "deleted"]) {
     const f = fixture(), first = await f.store.ensure({ text, apiKey: key });

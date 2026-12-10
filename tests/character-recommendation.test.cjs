@@ -8,6 +8,17 @@ const Core = require("../extension/src/character-recommendation-core.js");
 const Prompt = require("../extension/src/character-prompt-core.js");
 const sample = () => ({ concept: "현대의 항구 도시", worldbook: "직업과 신분은 자유롭게 선택한다.", character: "기존 등장인물은 금발의 붉은 눈을 가진 우편 배달원이다.", target: "30대 기록관. 도서관에서 자료를 조사하는 역할." });
 
+test("an episode alone guides local era and ability limits and changing it invalidates the recommendation", () => {
+  const fields = { episode: "현대 도시의 야간 도서관. 마법과 초능력은 존재하지 않는다.", target: "문서 보존 담당자", appearance: "검은 단발" };
+  const result = Core.recommend(fields);
+  assert.equal(result.appearance, fields.appearance);
+  assert.match(result.ability, /초자연적 능력과 마법 효과는 새로 부여하지/);
+  assert.notEqual(Core.fingerprint(fields), Core.fingerprint({ ...fields, episode: fields.episode + " 폭풍우가 친다." }));
+  const prompt = Prompt.buildCharacterPrompt(fields, { recommendation: { appearance: result.appearance, personality: result.personality, ability: result.ability } });
+  assert.ok(prompt.includes(fields.episode));
+  assert.ok(prompt.includes(result.ability));
+});
+
 test("local recommendation gives three usable drafts and explains its rule-based limits", () => {
   const input = sample(), saved = structuredClone(input), result = Core.recommend(input);
   for (const field of ["appearance", "personality", "ability"]) {

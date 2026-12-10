@@ -10,11 +10,16 @@
 
   const MAX_INPUT_BYTES = 5 * 1024 * 1024;
   const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
-  const MAX_PROMPT_CHARS = 6000;
+  // Advisory length only. Provider/transport limits are checked separately.
+  const MAX_PROMPT_CHARS = 15000;
+  const MAX_REQUEST_CHARS = 60000;
+  const OPENAI_PROMPT_CHARS = 32000;
   const MAX_RESPONSE_BYTES = 24 * 1024 * 1024;
   const messages = Object.freeze({
     INVALID_SELECTION: "제공자·모델·작업 종류를 다시 확인해 주세요.",
-    INVALID_PROMPT: "이미지 요청문을 1~6,000자로 입력해 주세요.",
+    INVALID_PROMPT: "이미지 요청문을 입력해 주세요.",
+    PROMPT_TOO_LARGE: "API 전송용 요청문은 60,000자 이내로 입력해 주세요. 15,000자 권장 길이와는 별도의 전송 한도입니다.",
+    PROVIDER_PROMPT_TOO_LARGE: "OpenAI 이미지 API는 작업 안내를 포함한 요청문을 32,000자까지 받습니다. API 전송 전에 요청문을 줄여 주세요. 로컬 프롬프트 복사에는 영향을 주지 않습니다.",
     INVALID_IMAGE: "올바른 PNG·JPEG·WebP 이미지 파일을 선택해 주세요.",
     IMAGE_REQUIRED: "참조 생성과 이미지 수정에는 원본 이미지 한 장이 필요합니다.",
     UNEXPECTED_IMAGE: "새 이미지 생성에는 참조 이미지를 전송하지 않습니다. 작업 종류를 바꾸거나 파일을 해제해 주세요.",
@@ -73,7 +78,8 @@
   function normalizeGenerationRequest(value) {
     const chosen = selection(value), model = Settings.getModel(chosen.providerId, chosen.modelId);
     if (!model.operations.includes(value.operation)) fail("INVALID_SELECTION");
-    if (typeof value.prompt !== "string" || !value.prompt.trim() || value.prompt.trim().length > MAX_PROMPT_CHARS) fail("INVALID_PROMPT");
+    const budget = analyzePromptLength(value);
+    if (budget.errorCode) fail(budget.errorCode);
     const request = { ...chosen, operation: value.operation, prompt: value.prompt.trim() };
     if (request.operation === "generate") {
       if (value.referenceImage != null) fail("UNEXPECTED_IMAGE");
@@ -90,6 +96,17 @@
         ? "Edit the supplied image and return exactly one finished image. Apply the requested changes while preserving other parts of the image and the character's identity as much as possible."
         : "Create exactly one finished image from the following request.";
     return `${prefix}\n\nUser request:\n${request.prompt}`;
+  }
+  function analyzePromptLength(value = {}) {
+    const raw = typeof value.prompt === "string" ? value.prompt : "";
+    const prompt = raw.trim(), totalChars = raw.length;
+    const transmittedChars = operationPrompt({ operation: value.operation, prompt }).length;
+    const errorCode = !prompt ? "INVALID_PROMPT"
+      : prompt.length > MAX_REQUEST_CHARS ? "PROMPT_TOO_LARGE"
+      : value.providerId === "openai" && transmittedChars > OPENAI_PROMPT_CHARS ? "PROVIDER_PROMPT_TOO_LARGE" : null;
+    return { totalChars, limit: MAX_PROMPT_CHARS,
+      excessChars: Math.max(0, totalChars - MAX_PROMPT_CHARS), withinLimit: totalChars <= MAX_PROMPT_CHARS,
+      transmittedChars, errorCode, errorMessage: errorCode ? messages[errorCode] : "" };
   }
   function buildGenerationRequest(value, apiKey) {
     const request = normalizeGenerationRequest(value), secret = key(apiKey);
@@ -225,6 +242,6 @@
     return Object.freeze({ verify, generate });
   }
 
-  return Object.freeze({ MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_PROMPT_CHARS, ImageApiError, safeError,
-    normalizeImage, normalizeGenerationRequest, buildGenerationRequest, parseGenerationResponse, createClient });
+  return Object.freeze({ MAX_INPUT_BYTES, MAX_OUTPUT_BYTES, MAX_PROMPT_CHARS, MAX_REQUEST_CHARS, OPENAI_PROMPT_CHARS, ImageApiError, safeError,
+    analyzePromptLength, normalizeImage, normalizeGenerationRequest, buildGenerationRequest, parseGenerationResponse, createClient });
 });

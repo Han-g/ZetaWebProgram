@@ -12,3 +12,6 @@ section { margin-top: 16px; padding-top: 14px; border-top: 1px solid #354154; }
 .lead { color: #cbd5e1; margin-bottom: 18px; }
 .note { font-size: 12px; margin-top: 16px; }
 button:disabled { cursor: default; opacity: .6; }
+details { margin-top: 14px; }
+summary { cursor: pointer; color: #a7b4c9; }
+summary:focus-visible { outline: 2px solid #e0e7ff; outline-offset: 3px; }

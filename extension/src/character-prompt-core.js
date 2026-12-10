@@ -6,7 +6,8 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
 
-  const MAX_PROMPT_CHARS = 6000;
+  // Advisory length only: a longer valid prompt is returned in full for copying/export.
+  const MAX_PROMPT_CHARS = 15000;
   const MAX_SOURCE_CHARS = 40000;
   const TARGET_LIMIT = 1200;
   const CHARACTER_TEMPLATES = Object.freeze({
@@ -27,10 +28,10 @@
       .filter(line => !labels.has(line.trim())).join("").trim();
   }
   const FIELD_LIMITS = Object.freeze({
-    concept: 800, worldbook: 1400, character: 1400, appearance: 600, scene: 500, constraints: 500
+    episode: MAX_SOURCE_CHARS, concept: 800, worldbook: 1400, character: 1400, appearance: 600, scene: 500, constraints: 500
   });
   const LABELS = Object.freeze({
-    concept: "기본 컨셉", worldbook: "설정집·세계관", character: "대화 상대 캐릭터 설정",
+    episode: "선택한 에피소드 · 기본 자료", concept: "기본 컨셉", worldbook: "설정집·세계관", character: "대화 상대 캐릭터 설정",
     appearance: "원하는 외형·특성", scene: "구도·화풍·배경", constraints: "유지·제외 조건"
   });
   const RULES = [
@@ -51,7 +52,7 @@
   }
 
   function validateSourceLength(fields) {
-    if (["concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > MAX_SOURCE_CHARS) {
+    if (["episode", "concept", "worldbook", "character"].reduce((sum, key) => sum + (fields[key] || "").length, 0) > MAX_SOURCE_CHARS) {
       throw new RangeError("참고 자료는 합계 40,000자 이내여야 합니다. 원문을 자동으로 자르지 않습니다.");
     }
   }
@@ -82,8 +83,8 @@
     }
     validateSourceLength(fields);
     if (lorebooks.length) fields.worldbook = numberedLorebooks(lorebooks);
-    if (!fields.concept && !fields.worldbook && !fields.character) {
-      throw new Error("기본 컨셉, 설정집·세계관, 대화 상대 캐릭터 설정 중 하나 이상을 입력해 주세요.");
+    if (!fields.episode && !fields.concept && !fields.worldbook && !fields.character) {
+      throw new Error("에피소드, 소개, 설정집·세계관, 대화 상대 캐릭터 설정 중 하나 이상을 입력해 주세요.");
     }
     const sections = Object.keys(FIELD_LIMITS)
       .filter(field => fields[field])
@@ -93,9 +94,6 @@
     const rules = [RULES, ...(lorebooks.length ? [LINKED_LOREBOOK_RULE] : []),
       ...(hasProfileSource(sources) ? [PROFILE_IMAGE_RULE] : [])].join("\n");
     const prompt = `${rules}\n\n${sections.join("\n\n")}`;
-    if (prompt.length > MAX_PROMPT_CHARS) {
-      throw new RangeError("완성된 프롬프트는 6,000자 이내여야 합니다. 설정 내용을 줄여 주세요. 내용을 자동으로 잘라내지 않습니다.");
-    }
     return prompt;
   }
 
@@ -105,15 +103,18 @@
     if (!options || typeof options !== "object" || Array.isArray(options) || Object.keys(options).some(key => key !== "sources")) {
       throw new TypeError("참고 링크의 입력 형식이 올바르지 않습니다.");
     }
-    return compose(value, Object.fromEntries(Object.keys(FIELD_LIMITS).map(key => [key, MAX_PROMPT_CHARS])), normalizeSources(options.sources));
+    // Keep the existing optional screen-field bounds independent of the advisory total.
+    const limits = Object.fromEntries(Object.keys(FIELD_LIMITS).map(key =>
+      [key, ["episode", "concept", "worldbook", "character"].includes(key) ? MAX_SOURCE_CHARS : 6000]));
+    return compose(value, limits, normalizeSources(options.sources));
   }
 
   const CHARACTER_FIELD_LIMITS = Object.freeze({
-    concept: MAX_PROMPT_CHARS, worldbook: MAX_PROMPT_CHARS, character: MAX_PROMPT_CHARS,
+    episode: MAX_SOURCE_CHARS, concept: MAX_SOURCE_CHARS, worldbook: MAX_SOURCE_CHARS, character: MAX_SOURCE_CHARS,
     target: TARGET_LIMIT, appearance: FIELD_LIMITS.appearance, scene: FIELD_LIMITS.scene, constraints: FIELD_LIMITS.constraints
   });
   const CHARACTER_LABELS = Object.freeze({
-    concept: "참고 자료 · 기본 컨셉", worldbook: "참고 자료 · 설정집·세계관", character: "참고 자료 · 대화 상대·기존 등장인물 설정",
+    episode: "참고 자료 · 선택한 에피소드", concept: "참고 자료 · 기본 컨셉", worldbook: "참고 자료 · 설정집·세계관", character: "참고 자료 · 대화 상대·기존 등장인물 설정",
     target: "만들 캐릭터 · 역할·성격·관계", appearance: "만들 캐릭터 · 원하는 외형·의상·특징",
     scene: "원하는 장면·구도·화풍", constraints: "유지·제외할 요소"
   });
@@ -189,8 +190,8 @@
     }
     validateSourceLength(input);
     if (lorebooks.length) input.worldbook = numberedLorebooks(lorebooks);
-    if (!input.concept && !input.worldbook && !input.character) {
-      throw new Error("기본 컨셉, 설정집·세계관, 대화 상대·기존 등장인물 설정 중 하나 이상을 불러오거나 입력해 주세요.");
+    if (!input.episode && !input.concept && !input.worldbook && !input.character) {
+      throw new Error("에피소드, 소개, 설정집·세계관, 대화 상대·기존 등장인물 설정 중 하나 이상을 불러오거나 입력해 주세요.");
     }
     if (!input.target) throw new Error("만들 캐릭터의 역할·성격·관계를 입력해 주세요. 누구를 만들지 정해야 프롬프트를 생성할 수 있습니다.");
     const rules = [
@@ -198,6 +199,7 @@
       "기존 등장인물을 이미지의 주인공으로 대신 만들거나, 여러 인물의 외형을 하나로 섞지 마세요. 직접 지정한 역할·성격·관계·외형을 반영하고 의상·배경·장면은 세계관에 맞추세요.",
       "설정 충돌은 임의로 해결하지 말고 모순되는 묘사를 피하세요. 미정인 관계·능력·사건을 사실로 단정하지 말고 요청하지 않은 글자·로고를 넣지 마세요."
     ];
+    if (input.episode) rules.push("선택한 에피소드의 장소·시대·도입 상황·분위기를 기본 배경으로 삼으세요. 소개와 기존 인물은 보완 자료이며, 확인된 규칙과 사용자가 지정한 특성을 유지하세요. 다른 에피소드의 시점·관계를 임의로 합치지 마세요.");
     if (Object.values(recommendation).some(Boolean)) rules.push(
       "추천은 새 인물을 위한 제안입니다. 세계관의 금지·제한을 우선 지키고, 사용자가 직접 지정한 특성을 추천안보다 우선 반영하세요.",
       "성격은 표정·자세·분위기로, 능력은 허용되는 소품·행동·효과로 표현하세요. 기존 등장인물의 능력이나 관계를 새 인물의 확정된 사실로 옮기지 마세요."
@@ -233,11 +235,7 @@
       withinLimit: totalChars <= MAX_PROMPT_CHARS, parts, deduplicatedAppearance };
   }
   function buildCharacterPrompt(value, options = {}) {
-    const result = analyzeCharacterPrompt(value, options);
-    if (!result.withinLimit) {
-      throw new RangeError(`완성된 프롬프트가 6,000자를 초과했습니다. 총 ${result.totalChars.toLocaleString("ko-KR")}자 · ${result.excessChars.toLocaleString("ko-KR")}자 초과입니다. 내용을 자동으로 잘라내지 않습니다.`);
-    }
-    return result.prompt;
+    return analyzeCharacterPrompt(value, options).prompt;
   }
 
   return Object.freeze({ MAX_PROMPT_CHARS, MAX_SOURCE_CHARS, FIELD_LIMITS, TARGET_LIMIT, CHARACTER_FIELD_LIMITS, CHARACTER_TEMPLATES, cleanCharacterField,

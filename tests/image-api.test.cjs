@@ -118,7 +118,8 @@ test("invalid choices and image requirements fail before any external request", 
     [{ ...openai, modelId: google.modelId }, "INVALID_SELECTION"],
     [{ ...openai, operation: "delete" }, "INVALID_SELECTION"],
     [{ ...openai, prompt: "  " }, "INVALID_PROMPT"],
-    [{ ...openai, prompt: "a".repeat(6001) }, "INVALID_PROMPT"],
+    [{ ...google, prompt: "a".repeat(60001) }, "PROMPT_TOO_LARGE"],
+    [{ ...openai, prompt: "a".repeat(32000) }, "PROVIDER_PROMPT_TOO_LARGE"],
     [{ ...openai, operation: "edit" }, "IMAGE_REQUIRED"],
     [{ ...openai, operation: "reference" }, "IMAGE_REQUIRED"],
     [{ ...openai, referenceImage: image }, "UNEXPECTED_IMAGE"],
@@ -126,6 +127,45 @@ test("invalid choices and image requirements fail before any external request", 
   ];
   for (const [request, code] of cases) await assert.rejects(client.generate(request), error => error.code === code);
   assert.equal(calls, 0);
+});
+
+test("15,000 characters is advisory and longer prompts reach both providers unchanged", async () => {
+  assert.equal(Api.MAX_PROMPT_CHARS, 15000);
+  for (const provider of [openai, google]) {
+    for (const size of [15000, 15001]) {
+      const text = "설".repeat(size);
+      const budget = Api.analyzePromptLength({ ...provider, prompt: text });
+      assert.equal(budget.withinLimit, size === 15000);
+      assert.equal(budget.excessChars, size - 15000);
+      assert.equal(budget.errorCode, null);
+      const sent = [];
+      const client = Api.createClient({ fetchImpl: async (_url, init) => {
+        sent.push(JSON.parse(init.body));
+        return json(provider.providerId === "openai" ? openaiResult : googleResult);
+      } });
+      await client.generate({ ...provider, prompt: text });
+      assert.equal(sent.length, 1);
+      const transmitted = provider.providerId === "openai" ? sent[0].prompt : sent[0].input[0].text;
+      assert.equal(transmitted.slice(-size), text);
+      assert.equal(transmitted.length, budget.transmittedChars);
+    }
+  }
+});
+
+test("OpenAI transport limit includes operation instructions and blocks overflow before fetching", async () => {
+  for (const operation of ["generate", "reference", "edit"]) {
+    const chosen = { ...openai, operation, ...(operation !== "generate" ? { referenceImage: image } : {}) };
+    const overhead = Api.analyzePromptLength({ ...chosen, prompt: "" }).transmittedChars;
+    const exact = "경".repeat(Api.OPENAI_PROMPT_CHARS - overhead);
+    const built = Api.buildGenerationRequest({ ...chosen, prompt: exact }, secret);
+    assert.equal(JSON.parse(built.body).prompt.length, 32000);
+    assert.equal(built.request.prompt, exact);
+    let calls = 0;
+    const client = Api.createClient({ fetchImpl: async () => { calls++; return json(openaiResult); } });
+    await assert.rejects(client.generate({ ...chosen, prompt: exact + "계" }), { code: "PROVIDER_PROMPT_TOO_LARGE" });
+    assert.equal(calls, 0);
+  }
+  assert.equal(Api.normalizeGenerationRequest({ ...google, prompt: "구".repeat(60000) }).prompt.length, 60000);
 });
 
 test("normalized request is detached and excludes keys or arbitrary transport fields", () => {

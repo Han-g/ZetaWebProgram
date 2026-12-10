@@ -6,14 +6,15 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
   "use strict";
   const STORAGE_KEY = "zetaCharacter.referenceSource.v1";
-  const SOURCE_FIELDS = ["concept", "worldbook", "character"];
+  const SOURCE_FIELDS = ["episode", "concept", "worldbook", "character"];
   function normalize(value) {
-    if (!value || !value.fields || SOURCE_FIELDS.some(key => typeof value.fields[key] !== "string")
-      || !SOURCE_FIELDS.some(key => value.fields[key].trim())
-      || SOURCE_FIELDS.reduce((n, key) => n + value.fields[key].length, 0) > 40000) {
+    const inputFields = value?.fields && { episode: "", ...value.fields };
+    if (!value || !inputFields || SOURCE_FIELDS.some(key => typeof inputFields[key] !== "string")
+      || !SOURCE_FIELDS.some(key => inputFields[key].trim())
+      || SOURCE_FIELDS.reduce((n, key) => n + inputFields[key].length, 0) > 40000) {
       throw new Error("AI 참고 설정의 형식을 확인하지 못했습니다.");
     }
-    const fields = Object.fromEntries(SOURCE_FIELDS.map(key => [key, value.fields[key]]));
+    const fields = Object.fromEntries(SOURCE_FIELDS.map(key => [key, inputFields[key]]));
     const sources = Core.normalizeSources(value.sources || []);
     const profileImages = [];
     if (value.profileImages !== undefined && (!Array.isArray(value.profileImages) || value.profileImages.length > 40)) {

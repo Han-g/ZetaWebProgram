@@ -41,7 +41,7 @@ test("one outside launcher toggles the compact panel while close affects only it
 test("busy collection prevents duplicate actions but preserves minimize and later completion status", async () => {
   let resolve, imports = 0, options = 0;
   const f = fixture({ onImport() { imports++; return new Promise(done => { resolve = done; }); }, onOpenOptions() { options++; } });
-  const button = f.byText("설정 정보 불러오기"), open = f.byText("프롬프트·이미지 생성 열기");
+  const button = f.byText("설정 불러오기"), open = f.byText("캐릭터 작업 열기");
   f.panel.setOpen(true);
   const pending = button.events.click();
   assert.equal(button.disabled, true);
@@ -60,13 +60,13 @@ test("busy collection prevents duplicate actions but preserves minimize and late
 test("errors remain literal text and a destroyed panel ignores late completion", async () => {
   const error = "<img src=x onerror=alert(1)>";
   const f = fixture({ onImport() { throw new Error(error); } });
-  await f.byText("설정 정보 불러오기").events.click();
+  await f.byText("설정 불러오기").events.click();
   assert.equal(f.status.textContent, error);
   assert.equal(f.status.innerHTML, undefined);
-  assert.equal(f.byText("프롬프트·이미지 생성 열기").disabled, true);
+  assert.equal(f.byText("캐릭터 작업 열기").disabled, true);
   let finish;
   const late = fixture({ onImport: () => new Promise(resolve => { finish = resolve; }) });
-  const pending = late.byText("설정 정보 불러오기").events.click();
+  const pending = late.byText("설정 불러오기").events.click();
   const original = late.status.textContent;
   late.panel.destroy(); finish("late result"); await pending;
   assert.equal(late.host.removed, true);

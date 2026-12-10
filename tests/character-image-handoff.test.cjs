@@ -24,7 +24,7 @@ test("five long lorebooks remain local while their links reach both image provid
   const suggested = Recommendations.recommend(input);
   const recommendation = Object.fromEntries(["appearance", "personality", "ability"].map(key => [key, suggested[key]]));
   const prompt = Prompts.buildCharacterPrompt(input, { sources, recommendation });
-  assert.equal(Prompts.MAX_PROMPT_CHARS, 6000);
+  assert.equal(Prompts.MAX_PROMPT_CHARS, 15000);
   assert.ok(prompt.length <= 6000);
   assert.equal(input.worldbook, original);
   for (const provider of Settings.PROVIDERS) for (const model of provider.models) {

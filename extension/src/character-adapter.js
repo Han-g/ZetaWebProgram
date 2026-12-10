@@ -16,7 +16,7 @@
   function install({ doc, win, chromeApi, reader, prompts, panels }) {
     // Profile-editor messages are handled by character-profile-editor in frames.
     if (win !== win.top) return null;
-    let disposed = false;
+    let disposed = false, collecting = false;
     const active = () => !disposed;
     const service = prompts.createService({
       readCurrent: () => {
@@ -26,16 +26,26 @@
       getIdentity: () => active() ? win.location.href : ""
     });
     async function collect() {
-      const context = await service.collect();
-      if (!active() || !service.isCurrent(context)) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
-      return context;
+      if (collecting) throw new Error("화면 설정을 읽는 중입니다. 잠시 기다려 주세요.");
+      collecting = true;
+      const originalUrl = win.location.href;
+      try {
+        if (!active()) throw new Error("이 페이지의 연결이 종료되었습니다. 현재 화면에서 다시 불러와 주세요.");
+        await reader.prepareDocument?.(doc, originalUrl);
+        if (!active() || originalUrl !== win.location.href) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        const context = await service.collect();
+        if (!active() || !service.isCurrent(context)) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        return context;
+      } finally { collecting = false; }
     }
     const panel = panels.mount({
       async onImport() {
         const context = await collect();
         const response = await chromeApi.runtime.sendMessage({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context });
         if (response?.ok !== true || response.opened !== true) throw new Error(response?.error || "캐릭터 설정을 생성 화면에 전달하지 못했습니다.");
-        return "설정을 생성 화면에 전달했습니다. 만들 캐릭터의 특성을 입력해 주세요.";
+        const counts = [["episode", "에피소드"], ["concept", "소개"], ["character", "캐릭터"]]
+          .map(([key, label]) => `${label} ${(context.fields[key] || "").length.toLocaleString("ko-KR")}자`).join(" · ");
+        return `${counts}를 전달했습니다. 기존 초안은 작업 화면에서 확인하세요.`;
       },
       async onOpenOptions() {
         const response = await chromeApi.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
@@ -57,7 +67,7 @@
         return true;
       }
       if (message?.type === "ZETA_CHARACTER_SCREEN_READ" && message.kind === "lorebook") {
-        respond({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 설정 정보 불러오기를 다시 실행해 주세요." });
+        respond({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 설정 불러오기를 다시 실행해 주세요." });
       }
     }
     chromeApi.runtime.onMessage.addListener(receive);

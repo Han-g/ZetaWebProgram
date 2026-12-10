@@ -1,0 +1,569 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>작업 탭 통합 테스트 · 실행 중</title>
+  <link rel="stylesheet" href="../extension/options.css">
+</head>
+<body>
+<aside style="max-width:1024px;margin:20px auto;padding:18px;border:2px solid #446450;border-radius:12px;background:#122c23;color:#d1fae5">
+  <h1 style="font-size:22px">작업 탭 · 초안 · 이미지 · API 통합 테스트</h1>
+  <p>실제 화면과 컨트롤러를 실행합니다. 테스트 그림과 메모리 저장소·가짜 API만 사용합니다.</p>
+  <p id="workspace-fixture-summary" role="status">실행 중…</p>
+  <ol id="workspace-fixture-results"></ol>
+</aside>
+  <main class="page">
+    <header class="page-header">
+      <p class="eyebrow">ZETA WEB PROGRAM</p>
+      <div class="workspace-heading">
+        <h1>캐릭터 만들기</h1>
+        <div class="actions">
+          <button id="save-character-draft" class="text-button" type="button">초안 저장</button>
+          <button id="workspace-settings" class="secondary" type="button" aria-controls="character-api-setup">API 설정</button>
+        </div>
+      </div>
+      <p id="character-draft-status" class="hint" role="status" aria-live="polite">초안 확인 중…</p>
+      <details class="compact-help">
+        <summary>저장·복원 안내</summary>
+        <p>AI 결과·캐릭터 입력·프롬프트는 이 브라우저에 자동 저장합니다. 다시 열면 마지막 작업을 복원합니다. API 키와 이미지 파일, 여러 이미지의 체크 선택은 초안에 저장하지 않습니다.</p>
+      </details>
+    </header>
+    <nav class="workspace-tabs" role="tablist" aria-label="캐릭터 작업">
+      <button id="workspace-tab-source" type="button" role="tab" aria-selected="true" aria-controls="workspace-source" tabindex="0">참고 자료</button>
+      <button id="workspace-tab-character" type="button" role="tab" aria-selected="false" aria-controls="workspace-design workspace-target workspace-recommendation" tabindex="-1">캐릭터 만들기</button>
+      <button id="workspace-tab-image" type="button" role="tab" aria-selected="false" aria-controls="workspace-image-mode workspace-images workspace-image-api workspace-prompt-build workspace-prompt-result" tabindex="-1">이미지·프롬프트</button>
+      <button id="workspace-tab-profile" type="button" role="tab" aria-selected="false" aria-controls="workspace-profile" tabindex="-1">제타에 적용</button>
+    </nav>
+    <p id="workflow-status" class="hint" role="status" aria-live="polite"></p>
+
+    <details id="character-api-setup" class="card api-setup">
+      <summary id="google-text-key-heading">Gemini API 연결 · 선택</summary>
+      <p class="hint">Gemini 추천에 사용합니다. API 없이도 요청문 복사와 JSON 불러오기로 진행할 수 있습니다.</p>
+      <section class="google-text-setup" aria-labelledby="google-text-key-heading">
+        <form id="google-text-key-form">
+          <label for="google-text-key">Google API 키</label>
+          <input id="google-text-key" type="password" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="google-text-key-help" disabled>
+          <div class="actions">
+            <button id="google-text-key-save" type="submit" class="secondary" disabled>Google 키 등록</button>
+            <button id="google-text-key-delete" type="button" class="text-button" disabled>Google 키 삭제</button>
+            <button id="google-text-permission" type="button" class="secondary" disabled>Google 접속 허용</button>
+          </div>
+        </form>
+        <p id="google-text-key-state" class="hint" role="status" aria-live="polite">Google 키와 접속 권한 확인 중입니다.</p>
+        <p id="google-text-key-help" class="hint">Google 추천·이미지는 같은 키를 사용합니다. 키는 이번 브라우저 세션에만 보관합니다. OpenAI 연결은 이미지 탭에서 설정하세요.</p>
+      </section>
+      <details class="key-guide">
+        <summary>키 발급·요청 범위·사용 한도 안내</summary>
+        <p><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Google AI Studio</a>에서 API 키를 발급해 등록하고 Google 접속을 허용하세요. 무료 등급 지원 여부와 이용 한도는 본인의 모델·프로젝트에서 확인하세요. 확장은 계정의 결제 등급이나 남은 한도를 확인하지 않습니다.</p>
+        <p>‘Gemini로 추천’을 누를 때 소개·기존 등장인물·원하는 특성과 설정집 링크 최대 5개를 보냅니다. 연결 설정집 본문과 프로필 이미지는 추천 요청에 넣지 않으며, API가 링크 본문을 여는 기능도 없습니다. 브라우저 재시작·확장 재로드 후에는 키를 다시 등록하세요.</p>
+        <p>한도에 도달하면 자동 재시도나 다른 모델로 전환하지 않습니다. ‘추천 요청문 복사’로 외부 AI에 전달하고 JSON 결과를 붙여 넣어 이어갈 수 있습니다. 텍스트 추천과 이미지 생성은 별도 요청입니다.</p>
+        <p><a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">사용 한도 확인</a> · <a href="https://aistudio.google.com/docs/pricing" target="_blank" rel="noopener noreferrer">요금표 확인</a> · <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noopener noreferrer">데이터 사용 조건</a></p>
+      </details>
+    </details>
+
+    <p id="character-import-status" class="hint" role="status" aria-live="polite"></p>
+    <div id="character-import-pending" class="discard-box" hidden>
+      <p>새 설정을 적용하면 참고 자료를 교체합니다. 작성한 캐릭터는 유지합니다.</p>
+      <div class="actions">
+        <button id="apply-imported-context" class="secondary" type="button">불러온 설정 적용</button>
+        <button id="keep-current-context" class="text-button" type="button">현재 입력 유지</button>
+      </div>
+    </div>
+
+    <section id="workspace-image-mode" class="card workflow-card" data-workspace-panel="image" role="tabpanel" aria-labelledby="workspace-tab-image" hidden>
+      <label id="workflow-label" for="workflow-mode">사용 방식</label>
+      <select id="workflow-mode" aria-describedby="workflow-description">
+        <option value="prompt" selected>프롬프트 복사·내보내기</option>
+        <option value="image">API 이미지 생성·수정</option>
+      </select>
+      <p id="workflow-description" class="hint">프롬프트 복사·저장은 API 없이 사용할 수 있습니다.</p>
+    </section>
+    <div id="workspace-images" data-workspace-panel="image" role="tabpanel" aria-labelledby="workspace-tab-image" hidden>
+    <section id="profile-image-card" class="card profile-image-card" aria-labelledby="profile-image-heading" hidden>
+      <h2 id="profile-image-heading">참고 이미지</h2>
+      <label for="profile-image-choice">참고할 프로필 사진</label>
+      <select id="profile-image-choice" aria-describedby="profile-image-status"></select>
+      <p id="profile-image-status" class="hint" role="status" aria-live="polite"></p>
+      <div id="profile-image-preview-wrap" class="profile-image-preview-wrap" hidden>
+        <img id="profile-image-preview" alt="불러온 캐릭터 프로필 이미지 미리보기">
+      </div>
+      <div class="actions">
+        <button id="copy-profile-image" class="secondary" type="button" aria-describedby="profile-copy-status" disabled>선택 이미지 복사</button>
+        <button id="use-profile-image" class="secondary" type="button" disabled>프로필 이미지를 참조로 사용</button>
+        <button id="clear-profile-image" class="text-button" type="button" disabled>프로필 이미지 참조 해제</button>
+      </div>
+      <p id="profile-copy-status" class="hint" role="status" aria-live="polite"></p>
+      <p class="hint">이미지를 복사해 외부 AI에 붙여넣은 다음, 프롬프트를 복사하세요.</p>
+      <details class="compact-help">
+      <summary>여러 이미지 선택·모아 복사</summary>
+      <fieldset class="profile-contact">
+        <legend>여러 이미지 모아 복사</legend>
+        <p id="profile-contact-help" class="hint">최대 9장을 선택해 합치세요. 비율을 유지하며 자르지 않습니다.</p>
+        <div id="profile-contact-choices" class="profile-contact-choices" aria-describedby="profile-contact-help"></div>
+        <p id="profile-contact-count" class="hint">선택 0 / 9장</p>
+        <div class="actions">
+          <button id="prepare-profile-contact" class="secondary" type="button" disabled>합친 이미지 준비</button>
+          <button id="copy-profile-contact" class="secondary" type="button" disabled>모아 복사</button>
+        </div>
+        <p id="profile-contact-status" class="hint" role="status" aria-live="polite"></p>
+        <div id="profile-contact-preview-wrap" class="profile-contact-preview-wrap" hidden>
+          <img id="profile-contact-preview" alt="선택한 이미지를 비율에 맞게 모은 복사용 이미지">
+        </div>
+        <p class="hint">합친 사진은 외부 AI에 붙여넣는 용도입니다. API 참조 이미지 선택과는 별개입니다.</p>
+      </fieldset>
+      </details>
+      <p class="hint">API에는 참조로 선택한 사진 1장을 첨부합니다. 링크만으로는 사진을 읽지 않습니다.</p>
+      <details class="compact-help"><summary>이미지 전달·합성 안내</summary>
+        <p>복사만으로 외부 AI에 전송하지 않습니다. 이미지 첨부를 지원하는 입력창에 Ctrl+V로 붙여넣으세요. 합성은 목록 순서대로 번호를 붙이고 각 사진을 최대 768 × 768 픽셀에 맞추며, 남는 공간은 흰색으로 채웁니다.</p>
+        <p>프롬프트의 이미지 필수 참조 지시는 유지합니다. API 생성 버튼을 누르면 참조로 사용 중인 사진과 요청문이 함께 전달됩니다.</p>
+      </details>
+    </section>
+    </div>
+
+    <div id="workspace-image-api" data-workspace-panel="image" role="tabpanel" aria-labelledby="workspace-tab-image" hidden>
+    <div id="image-workflow" hidden>
+    <div id="status" class="status" role="status" aria-live="polite" aria-atomic="true">저장된 설정을 불러오고 있습니다.</div>
+
+    <details class="image-api-settings" open><summary>이미지 API 설정</summary>
+    <div class="layout">
+      <section class="card settings-card" aria-labelledby="settings-heading">
+        <div class="section-title"><span class="step">01</span><h2 id="settings-heading">모델과 작업 선택</h2></div>
+        <form id="settings-form">
+          <label for="provider">제공자</label>
+          <select id="provider" name="provider" disabled></select>
+          <p class="hint">제공자를 바꿔도 각 제공자에서 고른 모델과 작업은 유지됩니다.</p>
+
+          <label for="model">이미지 모델</label>
+          <select id="model" name="model" aria-describedby="model-description" disabled></select>
+          <p id="model-description" class="hint"></p>
+
+          <label for="operation">작업 종류</label>
+          <select id="operation" name="operation" aria-describedby="operation-description" disabled></select>
+          <p id="operation-description" class="hint"></p>
+
+          <div class="actions">
+            <button id="save-settings" class="primary" type="submit" disabled>선택 설정 저장</button>
+            <button id="reload-settings" class="secondary" type="button" disabled>저장된 설정 불러오기</button>
+          </div>
+          <p id="save-state" class="hint">설정을 불러오는 중입니다.</p>
+          <div id="discard-controls" class="discard-box" hidden>
+            <p>저장하지 않은 선택과 입력 중인 키를 지우고 다시 불러옵니다.</p>
+            <div class="actions">
+              <button id="confirm-reload" class="secondary" type="button">변경 취소 후 불러오기</button>
+              <button id="cancel-reload" class="text-button" type="button">계속 편집</button>
+            </div>
+          </div>
+        </form>
+      </section>
+
+      <div class="side-column">
+        <section class="card" aria-labelledby="key-heading">
+          <div class="section-title"><span class="step">02</span><h2 id="key-heading">API 키 등록</h2></div>
+          <p id="key-provider" class="provider-name">제공자를 불러오는 중입니다.</p>
+          <p id="key-state" class="badge">키 상태 확인 중</p>
+          <form id="key-form">
+            <label for="api-key">선택한 제공자의 API 키</label>
+            <div class="secret-input">
+              <input id="api-key" name="api-key" type="password" maxlength="4096" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="key-notice" disabled>
+              <button id="toggle-key" class="secondary" type="button" aria-label="입력 중인 API 키 표시" aria-pressed="false" disabled>표시</button>
+            </div>
+            <p id="key-notice" class="hint">키는 이번 브라우저 세션에만 보관합니다. 브라우저 재시작이나 확장 재로드·업데이트 후에는 다시 입력해야 합니다.</p>
+            <div class="actions">
+              <button id="save-key" class="primary" type="submit" disabled>키 등록</button>
+              <button id="delete-key" class="danger" type="button" disabled>등록한 키 삭제</button>
+            </div>
+          </form>
+          <div class="verification">
+            <button id="verify-key" class="secondary" type="button" disabled>인증 확인</button>
+            <p id="verification-state" class="hint">저장한 모델의 정보 조회로 키를 확인합니다. 조회 성공이 이미지 생성 권한이나 결제 가능 상태를 보장하지는 않습니다.</p>
+          </div>
+          <p class="hint footnote">키 등록만으로 외부 요청이 실행되지는 않습니다. 키 원문은 다시 표시하거나 내보내기 파일에 넣지 않습니다.</p>
+          <details class="key-guide">
+            <summary>API 키 발급 안내</summary>
+            <p><a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener noreferrer">OpenAI API 키 발급</a> 또는 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio API 키 발급</a>에서 본인의 키를 만드세요.</p>
+            <p>선택한 API 계정·프로젝트에 결제 설정이나 잔액이 필요할 수 있습니다. 서비스 구독과 API 이용 요금은 별도일 수 있으므로 제공자의 결제 화면을 확인하세요.</p>
+          </details>
+        </section>
+
+        <section class="card" aria-labelledby="permission-heading">
+          <div class="section-title"><span class="step">03</span><h2 id="permission-heading">제공자 접속 권한</h2></div>
+          <p id="permission-origin" class="endpoint"></p>
+          <p id="permission-state" class="hint">접속 권한을 확인하고 있습니다.</p>
+          <button id="grant-permission" class="secondary" type="button" disabled>선택한 제공자 접속 허용</button>
+          <p class="hint footnote">선택한 제공자의 API 도메인만 허용합니다. 권한 허용만으로 키가 전송되거나 요금이 발생하지 않습니다.</p>
+        </section>
+      </div>
+    </div>
+
+    </details>
+    <section class="card generation-card" aria-labelledby="generation-heading">
+      <div class="section-title"><span class="step">04</span><h2 id="generation-heading">이미지 생성·수정</h2></div>
+      <form id="generation-form">
+        <label for="image-prompt">이미지 요청문</label>
+        <textarea id="image-prompt" name="image-prompt" rows="6" placeholder="캐릭터의 외형, 의상, 표정, 배경과 유지할 특징을 입력하세요." aria-describedby="prompt-notice prompt-count" disabled></textarea>
+        <div class="prompt-meta"><p id="prompt-notice" class="hint">권장 길이는 15,000자입니다. 초과해도 입력 내용은 유지합니다. API 전송에는 제공자별 한도가 적용됩니다. 설정집 링크 본문은 자동으로 읽지 않습니다.</p><span id="prompt-count" class="hint" role="status" aria-live="polite">0 / 15,000자</span></div>
+        <div id="reference-field" class="reference-field" hidden>
+          <label for="reference-file">참조·수정할 이미지 1장</label>
+          <input id="reference-file" name="reference-file" type="file" accept="image/png,image/jpeg,image/webp" aria-describedby="reference-notice reference-state" disabled>
+          <p id="reference-notice" class="hint">PNG·JPEG·WebP, 최대 5 MiB. 참조 이미지 기반 생성과 기존 이미지 수정에는 이미지가 필요합니다.</p>
+          <p id="reference-state" class="hint" role="status">선택한 이미지가 없습니다.</p>
+          <div id="reference-preview-wrap" class="reference-preview-wrap" hidden>
+            <img id="reference-preview" alt="선택한 참조 이미지 미리보기">
+            <button id="clear-reference" class="secondary" type="button" disabled>이미지 선택 해제</button>
+          </div>
+        </div>
+        <div class="send-review">
+          <h3>생성 전에 확인하세요</h3>
+          <p id="generation-summary">설정을 불러오는 중입니다.</p>
+          <p id="send-target" class="hint"></p>
+          <p class="hint">이미지 생성·수정은 유료 API 요청입니다. 제공자의 계정에 요금이 발생할 수 있으며, 실패나 취소 후 자동으로 재시도하지 않습니다.</p>
+        </div>
+        <div class="actions">
+          <button id="generate-image" class="primary" type="submit" disabled>이미지 1장 생성 (유료)</button>
+          <button id="cancel-request" class="danger" type="button" disabled>취소</button>
+        </div>
+        <p id="generation-readiness" class="hint"></p>
+        <p class="hint footnote">요청 중에는 이 탭을 열어 두세요. 탭을 닫거나 취소하면 응답 대기는 중단되지만, 서버에서 이미 처리된 요청의 요금까지 취소되지는 않을 수 있습니다.</p>
+      </form>
+      <div id="image-result" class="image-result" hidden>
+        <h3>생성 결과</h3>
+        <p id="result-metadata" class="hint"></p>
+        <img id="result-image" alt="API로 생성한 이미지">
+        <a id="download-image" class="download-link" download>이미지 다운로드</a>
+        <p class="hint">결과는 이 탭에서 미리 봅니다. 보관하려면 탭을 닫기 전에 다운로드하세요.</p>
+      </div>
+    </section>
+    </div>
+    </div>
+
+    <section id="prompt-workflow" class="prompt-workspace" aria-label="캐릭터 작업 입력">
+      <h2 id="local-prompt-heading" class="visually-hidden">캐릭터 작업 입력</h2>
+      <form id="local-prompt-form">
+        <div id="workspace-source" class="card reference-settings" data-workspace-panel="source" role="tabpanel" aria-labelledby="workspace-tab-source">
+        <h3 id="reference-settings-heading">참고 자료</h3>
+        <p class="hint">제타 공개 프로필에서 ‘설정 불러오기’를 누르거나 아래 원문에 직접 입력하세요.</p>
+        <p id="character-import-time" class="hint"></p>
+        <p id="workspace-source-summary" class="source-summary" role="status" aria-live="polite">참고 자료를 확인하고 있습니다.</p>
+        <p class="hint">설정집은 최대 5개 링크만 가져옵니다. API는 링크 본문을 읽지 않습니다.</p>
+        <details class="compact-help"><summary>출처 링크</summary>
+        <div id="character-import-sources" class="context-sources"></div>
+        </details>
+        <p id="character-import-warnings" class="hint" hidden></p>
+        <details class="compact-help"><summary>설정 원문 확인·편집</summary>
+        <div class="prompt-fields reference-fields">
+          <div class="full-width">
+            <label for="prompt-episode">에피소드 · 추천의 기본 자료</label>
+            <textarea id="prompt-episode" rows="6" aria-describedby="prompt-episode-count prompt-episode-help" placeholder="공개 프로필에서 읽은 에피소드의 도입 상황과 대사입니다. 직접 붙여 넣을 수도 있습니다."></textarea>
+            <p id="prompt-episode-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
+            <p id="prompt-episode-help" class="hint">이 장면에 등장할 역할·관계부터 추천합니다. 소개와 설정집은 없어도 됩니다.</p>
+          </div>
+          <div>
+            <label for="prompt-concept">메인 페이지 소개 · 선택</label>
+            <textarea id="prompt-concept" rows="4" aria-describedby="prompt-concept-count prompt-concept-help" placeholder="제타 공개 프로필의 소개 원문을 불러오거나 입력하세요."></textarea>
+            <p id="prompt-concept-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
+            <p id="prompt-concept-help" class="hint">소개가 있으면 작품 전체의 장르와 분위기를 보완합니다.</p>
+          </div>
+          <div>
+            <label for="prompt-worldbook">설정집·세계관 · 선택</label>
+            <textarea id="prompt-worldbook" rows="4" aria-describedby="prompt-worldbook-count prompt-worldbook-help" placeholder="최대 5개 설정집의 출처 링크 · 본문은 자동으로 수집하지 않습니다"></textarea>
+            <p id="prompt-worldbook-count" class="hint">0자 · 연결 설정집은 최종 프롬프트에 링크로 첨부</p>
+            <p id="prompt-worldbook-help" class="hint">필수 규칙은 캐릭터의 ‘유지·제외할 요소’에 적어 주세요. 설정집 출처가 있으면 최종 요청문에는 링크만 첨부합니다. 링크 없이 직접 입력한 세계관은 본문을 포함합니다.</p>
+          </div>
+          <div class="full-width">
+            <label for="prompt-character">대화 상대·기존 등장인물 설정 · 참고</label>
+            <textarea id="prompt-character" rows="5" aria-describedby="prompt-character-count" placeholder="기존 등장인물의 설정입니다. 새로 만들 캐릭터는 아래에 따로 입력하세요."></textarea>
+            <p id="prompt-character-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
+          </div>
+        </div>
+        </details>
+        <div class="actions"><button class="primary" type="button" data-workspace-open="character">캐릭터 만들기</button></div>
+        </div>
+        <section id="workspace-design" class="design-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
+          <h3 id="design-heading">캐릭터 추천</h3>
+          <p class="hint">에피소드의 역할·관계·등장 이유부터 추천합니다. 기존 AI 결과도 그대로 불러올 수 있습니다.</p>
+          <label for="design-count">추천받을 캐릭터 유형 수</label>
+          <select id="design-count"><option value="3" selected>3개 · 비교하기 쉽게</option><option value="5">5개 · 다양한 방향 탐색</option></select>
+          <label for="design-creativity">창작 범위</label>
+          <select id="design-creativity" aria-describedby="design-creativity-help">
+            <option value="faithful">원문에 밀착</option>
+            <option value="balanced" selected>자연스럽게 보완</option>
+            <option value="expansive">새로운 요소 허용</option>
+          </select>
+          <p id="design-creativity-help" class="hint">모든 범위에서 명시된 설정과 직접 지정한 조건은 유지합니다. 새로 보완한 내용은 근거와 구분해 표시합니다.</p>
+          <section id="character-traits" class="character-traits" aria-labelledby="character-traits-heading" aria-describedby="character-traits-help">
+            <h4 id="character-traits-heading">원하는 캐릭터의 기본 조건</h4>
+            <p id="character-traits-help" class="hint">필요한 조건만 선택하세요. ‘기타’에서 직접 입력할 수 있습니다.</p>
+            <div id="character-traits-groups" class="character-traits-groups"></div>
+            <p id="character-traits-summary" class="hint" role="status" aria-live="polite">선택한 기본 조건이 없습니다. 필요한 항목만 선택하세요.</p>
+            <p id="character-traits-error" class="hint error" role="status" aria-live="polite" hidden></p>
+            <div class="actions"><button id="reset-character-traits" class="secondary" type="button">기본 조건 모두 미정으로</button></div>
+          </section>
+          <details class="compact-help"><summary>참고 자료 재사용·캐시 설정</summary>
+          <label class="context-reuse-choice"><input id="design-reuse-context" type="checkbox" checked aria-describedby="design-context-help"> 읽은 설정을 Gemini 참조 파일로 재사용</label>
+          <p id="design-context-help" class="hint">켜 두고 추천을 요청하면 에피소드·소개·등장인물 설정·설정집 링크를 Google에 한 번 업로드합니다. 이후 같은 설정은 파일 참조로 전달하며, 설정 변경·파일 만료 시 다음 추천 요청에서 다시 올립니다. Google 파일은 48시간 보관되며 파일 내용도 입력 토큰·한도에 포함됩니다. 링크만 있는 설정집의 본문을 읽지는 않습니다. 끄면 매번 설정 본문을 요청문에 포함합니다.</p>
+          <p class="hint">다시 열면 작업 초안, 마지막 참고 설정 순서로 복원합니다. 사진은 주소만 보관하며 쿠키·로그인 정보는 사용하지 않습니다. Gemini 파일은 다른 AI와 공유되지 않습니다.</p>
+          <div class="actions"><button id="forget-design-context" class="secondary" type="button">참고 설정 캐시만 지우기</button></div>
+          <p class="hint">별도로 보관한 참고 설정만 지웁니다. 작업 초안에 들어 있는 AI 결과·캐릭터·참고 자료는 유지됩니다.</p>
+          <p id="design-context-status" class="hint" role="status" aria-live="polite"></p>
+          </details>
+          <div class="actions">
+            <button id="recommend-design-api" class="primary" type="button" disabled>Gemini로 추천</button>
+            <button id="cancel-design-api" class="secondary" type="button" disabled>추천 요청 취소</button>
+            <button id="build-design-request" class="secondary" type="button">추천 요청문 만들기</button>
+          </div>
+          <p class="hint">Gemini 추천은 참고 자료·특성을 Google에 전송합니다. <a href="#character-api-setup">API 연결·한도 안내</a></p>
+          <p id="design-api-status" class="hint" role="status" aria-live="polite"></p>
+          <p id="design-api-fallback" class="discard-box" hidden>API를 사용할 수 없어도 계속 만들 수 있습니다. 아래 ‘추천 요청문 복사’를 눌러 원하는 AI에 전달한 뒤 JSON 결과를 ‘AI의 추천 결과 붙여넣기’에 넣고 불러오세요. 자동 재시도나 유료 모델 전환은 하지 않습니다.</p>
+          <p id="design-status" class="hint" role="status" aria-live="polite">새 추천은 에피소드를 불러온 뒤 요청하세요. 이미 받은 JSON은 요청문 없이 불러올 수 있습니다.</p>
+          <p id="design-source-summary" class="hint"></p>
+          <div id="design-request-result" hidden>
+            <label for="design-request-output">추천 요청문</label>
+            <textarea id="design-request-output" rows="9" readonly aria-describedby="design-source-summary design-status"></textarea>
+            <div class="actions"><button id="copy-design-request" class="secondary" type="button" disabled>추천 요청문 복사</button></div>
+            <p class="hint">복사한 요청문을 외부 AI에 붙여넣으세요.</p>
+          </div>
+          <details class="compact-help"><summary>외부 AI 결과 불러오기</summary>
+          <label for="design-response-input">AI 결과 JSON</label>
+          <textarea id="design-response-input" rows="7" placeholder="공통 형식의 추천 JSON을 붙여 넣으세요. 요청 ID는 없어도 됩니다." aria-describedby="design-response-help design-response-status"></textarea>
+          <p id="design-response-help" class="hint">요청문 없이 후보 1~5개를 불러옵니다. 기존 전체 JSON도 지원합니다. 오류가 있으면 기존 후보·편집 내용은 유지합니다.</p>
+          <div class="actions"><button id="parse-design-response" class="secondary" type="button" disabled>추천 결과 불러오기</button></div>
+          <p id="design-response-status" class="hint" role="status" aria-live="polite" hidden></p>
+          <div id="design-quote-repair" hidden>
+            <p id="design-quote-repair-note" class="hint"></p>
+            <button id="repair-design-response" class="secondary" type="button" disabled>따옴표 복구 후 불러오기</button>
+          </div>
+          <details id="design-response-original" class="compact-help" hidden>
+            <summary>최근 따옴표 복구 전 원문</summary>
+            <textarea id="design-response-original-text" rows="5" readonly aria-label="따옴표 복구 전 AI 결과 원문"></textarea>
+          </details>
+          <details class="compact-help"><summary>공통 JSON 형식·오류 해결</summary>
+            <p>schemaVersion은 1, candidates는 후보 배열입니다. 후보마다 title·target·appearance·personality·ability·rationale를 문자열로 작성하세요. id·장면·제외 조건·요약·미확인 사항은 생략할 수 있습니다.</p>
+            <pre id="design-format-example" class="json-example">{
+  "schemaVersion": 1,
+  "candidates": [{
+    "title": "항구 기록관",
+    "target": "이름: 하린\n역할·직업: 항구 기록관",
+    "appearance": "검은 단발과 남색 코트",
+    "personality": "차분하며 사실을 확인하고 말한다.",
+    "ability": "기록을 대조한다. 원본 자료가 필요하다.",
+    "rationale": "에피소드 속 항구의 차분한 분위기에 어울리는 정보 협력자다."
+  }]
+}</pre>
+            <button id="copy-design-format" class="secondary" type="button">공통 형식 예시 복사</button>
+            <p>문자열 안의 큰따옴표는 <code>\"대사\"</code>, 줄바꿈은 <code>\n</code>으로 쓰세요. 복구 가능한 인용 따옴표는 확인 후 고칠 수 있으며 원문도 보관합니다. 다른 형식 오류는 새 요청문으로 AI에 다시 요청하세요. 전체 40,000자 이내이며 각 항목의 한도도 적용합니다.</p>
+          </details>
+          </details>
+          <div id="design-results" hidden>
+            <p id="design-import-status" class="hint" role="status" hidden></p>
+            <details class="compact-help"><summary>AI가 정리한 설정·미확인 정보</summary>
+            <p class="hint">아래 요약은 AI의 해석입니다. 선택한 추천을 적용하면 원문을 보존하면서 이 요약을 최종 이미지 요청문에 사용합니다.</p>
+            <h4>세계관 요약</h4><p id="design-world-summary" class="design-summary"></p>
+            <h4>기존 등장인물·관계 요약</h4><p id="design-cast-summary" class="design-summary"></p>
+            <h4>미확인 정보</h4><p id="design-unknowns" class="hint"></p>
+            </details>
+            <div id="design-candidates" class="design-candidates" aria-label="추천받은 캐릭터 유형"></div>
+            <h4 id="design-editor-heading">추천 후보 편집</h4>
+            <p id="design-editor-help" class="hint">성격·능력을 바꾸면 AI가 전체 설정을 재작성합니다. 참고 자료·수정 내용이 Google에 전송되며 API 사용량이 발생합니다.</p>
+            <details class="compact-help"><summary>재작성·적용 범위</summary><p>이름과 직접 지정한 성격·능력은 유지하고 역할·배경·관계·장면을 다시 씁니다. 캐릭터와 프로필 미리보기에 함께 반영하며 실패하면 기존 내용을 유지합니다. ‘창작 제안’ 표시는 자동으로 정리합니다.</p></details>
+            <fieldset id="design-editor" class="design-editor" aria-labelledby="design-editor-heading" aria-describedby="design-editor-help" hidden disabled>
+              <div class="prompt-fields">
+                <div class="full-width">
+                  <label for="design-edit-title">유형 이름 · 최대 80자</label>
+                  <input id="design-edit-title" type="text" autocomplete="off" aria-describedby="design-edit-title-count" disabled>
+                  <p id="design-edit-title-count" class="hint">0 / 80자</p>
+                </div>
+                <div class="full-width">
+                  <label for="design-edit-target">역할·성격·관계 · 최대 1,200자</label>
+                  <textarea id="design-edit-target" rows="6" aria-describedby="design-edit-target-count" disabled></textarea>
+                  <p id="design-edit-target-count" class="hint">0 / 1,200자</p>
+                </div>
+                <div>
+                  <label for="design-edit-appearance">외형·의상·특징 · 최대 600자</label>
+                  <textarea id="design-edit-appearance" rows="4" aria-describedby="design-edit-appearance-count" disabled></textarea>
+                  <p id="design-edit-appearance-count" class="hint">0 / 600자</p>
+                </div>
+                <div>
+                  <label for="design-edit-personality">성격·말투 · 최대 600자</label>
+                  <textarea id="design-edit-personality" rows="4" aria-describedby="design-edit-personality-count" disabled></textarea>
+                  <p id="design-edit-personality-count" class="hint">0 / 600자</p>
+                </div>
+                <div class="full-width">
+                  <label for="design-edit-ability">능력·특기·제한 · 최대 600자</label>
+                  <textarea id="design-edit-ability" rows="4" aria-describedby="design-edit-ability-count" disabled></textarea>
+                  <p id="design-edit-ability-count" class="hint">0 / 600자</p>
+                </div>
+                <div>
+                  <label for="design-edit-scene">장면·구도·화풍 · 선택 · 최대 500자</label>
+                  <textarea id="design-edit-scene" rows="4" aria-describedby="design-edit-scene-count" disabled></textarea>
+                  <p id="design-edit-scene-count" class="hint">0 / 500자</p>
+                </div>
+                <div>
+                  <label for="design-edit-constraints">유지·제외할 요소 · 선택 · 최대 500자</label>
+                  <textarea id="design-edit-constraints" rows="4" aria-describedby="design-edit-constraints-count" disabled></textarea>
+                  <p id="design-edit-constraints-count" class="hint">0 / 500자</p>
+                </div>
+              </div>
+              <div class="actions"><button id="reset-design-edits" class="secondary" type="button" disabled>원래 추천으로 복원</button></div>
+            </fieldset>
+            <p id="design-editor-status" class="hint" role="status" aria-live="polite">유형을 선택하면 편집할 수 있습니다.</p>
+            <details class="compact-help"><summary>추천 근거·확인할 사항</summary>
+            <pre id="design-selected-preview" class="design-selected-preview">유형을 선택하면 추천 근거와 확인할 사항을 보여 줍니다.</pre>
+            <p class="hint">근거는 AI의 설명이며 링크 열람을 검증한 결과는 아닙니다. 재작성 후에도 원래 추천 JSON은 유지합니다.</p>
+            </details>
+            <div class="actions"><button id="apply-design-candidate" class="primary" type="button" disabled>내 캐릭터에 적용</button></div>
+            <div id="design-revision-result" class="discard-box" hidden>
+              <p id="design-revision-status" class="hint" role="status" aria-live="polite"></p>
+              <div class="actions"><button id="cancel-design-revision" class="secondary" type="button" disabled>전체 재작성 취소</button></div>
+              <details>
+                <summary>재작성 요청문 확인 · 외부 AI 결과로 적용</summary>
+                <label for="design-revision-request">역할·배경까지 재작성할 요청문</label>
+                <textarea id="design-revision-request" rows="8" readonly></textarea>
+                <button id="copy-design-revision" class="secondary" type="button">재작성 요청문 복사</button>
+                <label for="design-revision-response">이 요청에 대한 JSON 수정본</label>
+                <textarea id="design-revision-response" rows="6"></textarea>
+                <button id="apply-design-revision" class="secondary" type="button" disabled>재작성 결과를 캐릭터·프로필에 반영</button>
+              </details>
+            </div>
+          </div>
+        </section>
+        <div id="workspace-target" class="card target-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
+        <h3 id="target-settings-heading">내 캐릭터</h3>
+        <p class="hint">추천에서 적용한 내용을 확인하거나 직접 작성하세요.</p>
+        <p id="character-template-hint" class="hint">양식의 필요한 항목만 채우거나 자유롭게 작성하세요. 빈 항목은 제외합니다.</p>
+        <label for="prompt-target">만들 캐릭터의 역할·성격·관계 · 필수 · 최대 1,200자</label>
+        <textarea id="prompt-target" rows="8" aria-describedby="prompt-target-count character-template-hint" placeholder="예: 대화 상대의 선배인 30대 기록관. 말수는 적지만 책임감이 강하고, 현장을 떠난 뒤 후배를 돕는 역할."></textarea>
+        <p id="prompt-target-count" class="hint">0 / 1,200자</p>
+        <div class="prompt-fields">
+          <div>
+            <label for="prompt-appearance">만들 캐릭터의 외형·의상·특징 · 최대 600자</label>
+            <textarea id="prompt-appearance" rows="4" aria-describedby="prompt-appearance-count" placeholder="예: 짧은 검은 머리, 회색 눈, 낡은 긴 코트, 차분한 표정"></textarea>
+            <p id="prompt-appearance-count" class="hint">0 / 600자</p>
+          </div>
+          <div>
+            <label for="prompt-scene">장면·구도·화풍 · 최대 500자</label>
+            <textarea id="prompt-scene" rows="4" aria-describedby="prompt-scene-count" placeholder="행동, 배경, 카메라 구도, 조명과 그림 스타일"></textarea>
+            <p id="prompt-scene-count" class="hint">0 / 500자</p>
+          </div>
+          <div>
+            <label for="prompt-constraints">유지·제외할 요소 · 최대 500자</label>
+            <textarea id="prompt-constraints" rows="4" aria-describedby="prompt-constraints-count" placeholder="반드시 유지할 특징과 넣지 않을 요소"></textarea>
+            <p id="prompt-constraints-count" class="hint">0 / 500자</p>
+          </div>
+        </div>
+        </div>
+        <div id="workspace-profile" class="card reference-settings" data-workspace-panel="profile" role="tabpanel" aria-labelledby="workspace-tab-profile" hidden>
+          <h3 id="profile-apply-heading">제타에 적용</h3>
+          <p class="hint">같은 Chrome 창에서 제타의 ‘대화 프로필 편집’을 열어 두세요.</p>
+          <details class="compact-help"><summary>적용할 내용</summary><p>내 캐릭터의 이름·특성·외형·장면·유지 조건을 이름과 설명으로 정리합니다. 세계관 원문·별도 추천 칸·이미지는 포함하지 않습니다.</p></details>
+          <div class="actions"><button id="profile-prepare" class="secondary" type="button">적용 대상 확인</button></div>
+          <div id="profile-preview" hidden>
+            <p id="profile-target-info" class="hint"></p>
+            <label for="profile-draft-name">적용할 이름</label>
+            <input id="profile-draft-name" type="text" autocomplete="off">
+            <label for="profile-draft-description">적용할 설명 · 최대 1,000자 · 수정 가능</label>
+            <textarea id="profile-draft-description" rows="8" aria-describedby="profile-draft-count"></textarea>
+            <p id="profile-draft-count" class="hint"></p>
+            <p class="hint">빈 칸은 기존 값을 유지합니다. 입력칸을 채운 뒤 제타의 ‘이 프로필 선택하기’는 직접 눌러 주세요.</p>
+            <div class="actions"><button id="profile-apply" class="primary" type="button" disabled>제타 입력칸 교체</button></div>
+          </div>
+          <p id="profile-apply-status" class="hint" role="status" aria-live="polite"></p>
+        </div>
+        <div id="workspace-recommendation" class="card recommendation-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
+          <h3 id="recommendation-heading">이미지에 반영할 외형·성격·능력</h3>
+          <p class="hint">적용한 추천을 편집하거나 간단한 로컬 추천을 만들 수 있습니다. 로컬 추천은 AI 분석이 아닙니다.</p>
+          <div class="actions"><button id="recommend-character" class="secondary" type="button">로컬 추천 보기</button></div>
+          <p id="recommendation-status" class="hint" role="status" aria-live="polite">추천을 위한 추가 입력은 필요하지 않습니다. 위에 적은 특성을 사용합니다.</p>
+          <div id="recommendation-stale" class="discard-box" hidden>
+            <p>세계관이나 원하는 특성이 바뀌었습니다. 직접 편집한 추천은 보존했습니다. 현재 입력에 맞춰 다시 추천하거나 편집한 추천을 유지해 주세요.</p>
+            <div class="actions">
+              <button id="refresh-recommendation" class="secondary" type="button">편집한 추천 교체해 다시 추천</button>
+              <button id="keep-recommendation" class="text-button" type="button">편집한 추천 유지</button>
+            </div>
+          </div>
+          <div id="recommendation-result" hidden>
+            <p id="recommendation-rationale" class="hint"></p>
+            <p id="recommendation-warnings" class="hint" hidden></p>
+            <div class="prompt-fields">
+              <div>
+                <label for="recommendation-appearance">추천 외형·의상 · 수정 가능 · 최대 600자</label>
+                <textarea id="recommendation-appearance" rows="4" aria-describedby="recommendation-appearance-count"></textarea>
+                <p id="recommendation-appearance-count" class="hint">0 / 600자</p>
+              </div>
+              <div>
+                <label for="recommendation-personality">추천 성격 · 수정 가능 · 최대 600자</label>
+                <textarea id="recommendation-personality" rows="4" aria-describedby="recommendation-personality-count"></textarea>
+                <p id="recommendation-personality-count" class="hint">0 / 600자</p>
+              </div>
+              <div class="full-width">
+                <label for="recommendation-ability">추천 능력·숙련 · 수정 가능 · 최대 600자</label>
+                <textarea id="recommendation-ability" rows="4" aria-describedby="recommendation-ability-count"></textarea>
+                <p id="recommendation-ability-count" class="hint">0 / 600자</p>
+              </div>
+            </div>
+          </div>
+          <div class="actions"><button class="primary" type="button" data-workspace-open="image">이미지·프롬프트로</button><button class="secondary" type="button" data-workspace-open="profile">제타에 적용</button></div>
+        </div>
+        <div id="workspace-prompt-build" class="card" data-workspace-panel="image" role="tabpanel" aria-labelledby="workspace-tab-image" hidden>
+        <h3>이미지 프롬프트</h3>
+        <section class="prompt-budget" aria-labelledby="prompt-budget-heading">
+          <h4 id="prompt-budget-heading">생성 전 글자 수</h4>
+          <p id="prompt-budget-total" class="prompt-budget-total" role="status" aria-live="polite">설정과 만들 캐릭터를 입력하면 합계를 계산합니다.</p>
+          <p id="prompt-budget-note" class="hint">자동 안내·참고 링크·추천을 포함해 15,000자를 권장합니다. 초과하면 붉게 안내하며 생성·복사·저장은 계속할 수 있습니다.</p>
+          <details id="prompt-budget-details" hidden>
+            <summary>항목별 글자 수</summary>
+            <ul id="prompt-budget-parts" class="prompt-budget-parts"></ul>
+          </details>
+        </section>
+        <div class="actions"><button id="build-local-prompt" class="primary" type="submit">이미지 프롬프트 만들기</button></div>
+        </div>
+      </form>
+      <div id="workspace-prompt-result" data-workspace-panel="image" role="tabpanel" aria-labelledby="workspace-tab-image" hidden>
+      <p id="local-prompt-status" class="hint" role="status" aria-live="polite"></p>
+      <div id="local-prompt-result" class="local-prompt-result" hidden>
+        <label for="local-prompt-output">생성한 이미지 요청문</label>
+        <textarea id="local-prompt-output" rows="14" readonly aria-describedby="local-prompt-count local-prompt-status"></textarea>
+        <p id="local-prompt-count" class="hint"></p>
+        <div class="actions">
+          <button id="copy-local-prompt" class="secondary" type="button" disabled>프롬프트 복사</button>
+          <button id="export-character-txt" class="secondary" type="button" disabled>프롬프트 TXT 저장</button>
+          <button id="export-character-json" class="secondary" type="button" disabled>캐릭터 설정 JSON 저장</button>
+          <button id="apply-local-prompt" class="primary" type="button" disabled>API 이미지 요청문에 넣기</button>
+        </div>
+        <p class="hint">TXT는 프롬프트, JSON은 캐릭터 설정과 프롬프트를 저장합니다. API 요청문에 넣어도 자동 생성하지 않습니다.</p>
+      </div>
+      </div>
+    </section>
+
+    <footer>프롬프트 정리·복사·저장은 API 없이 사용할 수 있습니다.</footer>
+  </main>
+  <script src="workspace-fixture.browser.js"></script>
+  <script src="../extension/src/image-settings-core.js"></script>
+  <script src="../extension/src/google-text-key-options.js"></script>
+  <script src="../extension/src/image-api-core.js"></script>
+  <script src="../extension/src/profile-image-loader.js"></script>
+  <script src="workspace-fixture.browser.js" data-phase="loader"></script>
+  <script src="../extension/src/profile-image-clipboard.js"></script>
+  <script src="../extension/src/profile-image-thumbnails.js"></script>
+  <script src="../extension/src/image-request-service.js"></script>
+  <script src="../extension/src/character-prompt-core.js"></script>
+  <script src="../extension/src/character-prompt-export-core.js"></script>
+  <script src="../extension/src/character-recommendation-core.js"></script>
+  <script src="../extension/src/character-text-cleanup.js"></script>
+  <script src="../extension/src/character-design-core.js"></script>
+  <script src="../extension/src/character-design-api.js"></script>
+  <script src="../extension/src/character-context-files.js"></script>
+  <script src="../extension/src/character-design-service.js"></script>
+  <script src="../extension/src/character-context-store.js"></script>
+  <script src="../extension/src/character-traits-core.js"></script>
+  <script src="../extension/src/character-draft-store.js"></script>
+  <script src="workspace-fixture.browser.js" data-phase="services"></script>
+  <script src="../extension/options.js"></script>
+  <script src="../extension/src/character-workspace-ui.js"></script>
+  <script src="../extension/src/character-prompt-ui.js"></script>
+  <script src="../extension/src/character-profile-core.js"></script>
+  <script src="../extension/src/character-profile-ui.js"></script>
+  <script src="../extension/src/character-import-client.js"></script>
+  <script src="../extension/src/field-clear-ui.js"></script>
+</body>
+</html>

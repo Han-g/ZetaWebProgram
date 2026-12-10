@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const Store = require("../extension/src/character-draft-store.js");
 function snapshot() {
   return {
-    fields: { concept: "달빛 도시", worldbook: "", character: "기존 인물", target: "이름: 렌\n성격: 침착", appearance: "흑발", scene: "", constraints: "" },
+    fields: { episode: "", concept: "달빛 도시", worldbook: "", character: "기존 인물", target: "이름: 렌\n성격: 침착", appearance: "흑발", scene: "", constraints: "" },
     traits: { gender: { option: "male", custom: "" }, height: { option: "other", custom: "" } },
     context: { sources: [], profileImages: [], warnings: [], createdAt: null },
     recommendation: { present: true, values: { appearance: "흑발", personality: "침착", ability: "기록" }, variant: 0, inputs: "before", edited: true, rationale: "추천 이유", warnings: "참고" },
@@ -23,6 +23,171 @@ function sharedLocks() {
     calls.push({ name, options }); const result = queue.then(action); queue = result.catch(() => {}); return result;
   } };
 }
+
+test("legacy v1 drafts gain only episode and creativity defaults while AI text and candidate edits remain exact", async () => {
+  const legacy = snapshot(); delete legacy.fields.episode;
+  legacy.design.requestSeed = { fields: structuredClone(legacy.fields), sources: [], count: 3 };
+  legacy.design.validatedText = '{"schemaVersion":1,"candidates":[]}';
+  legacy.design.selectedId = "candidate-1";
+  legacy.design.drafts = [{ id: "candidate-1", edits: { title: "직접 수정", target: "이름: 렌", appearance: "흑발",
+    personality: "나만의 편집 성격", ability: "기록", scene: "", constraints: "" } }];
+  const record = { schemaVersion: 1, revision: 9, savedAt: 1234, snapshot: legacy };
+  const area = storage({ [Store.STORAGE_KEY]: record }), store = Store.createStore({ storage: area });
+  const migrated = (await store.load()).snapshot;
+  assert.equal(migrated.fields.episode, "");
+  assert.equal(migrated.design.creativity, "balanced");
+  assert.equal(migrated.design.requestSeed.fields.episode, "");
+  assert.equal(migrated.design.requestSeed.creativity, "balanced");
+  assert.equal(migrated.design.responseText, legacy.design.responseText);
+  assert.equal(migrated.design.responseOriginalText, "");
+  assert.equal(migrated.design.validatedText, legacy.design.validatedText);
+  assert.equal(migrated.design.selectedId, legacy.design.selectedId);
+  assert.deepEqual(migrated.design.drafts, legacy.design.drafts);
+  assert.deepEqual(migrated.generated, legacy.generated);
+  assert.deepEqual(migrated.profileDraft, legacy.profileDraft);
+  assert.deepEqual(area.data[Store.STORAGE_KEY], record);
+  assert.ok(!area.calls.some(call => call.kind === "set"));
+});
+
+test("episode and creativity survive round trips and invalid creativity cannot replace a saved draft", async () => {
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  let revision = 0;
+  for (const mode of ["faithful", "balanced", "expansive"]) {
+    const value = snapshot();
+    value.fields.episode = "제목: 야간 도서관\n시작 상황과 첫 대사를 그대로 보존한다.";
+    value.design.creativity = mode;
+    value.design.requestSeed = { fields: value.fields, sources: [], count: 3, creativity: mode };
+    await store.save(value, { expectedRevision: revision++ });
+    const restored = (await store.load()).snapshot;
+    assert.equal(restored.fields.episode, value.fields.episode);
+    assert.equal(restored.design.creativity, mode);
+    assert.equal(restored.design.requestSeed.creativity, mode);
+    assert.equal(restored.design.responseText, value.design.responseText);
+  }
+  for (const invalid of [undefined, null, "wild", 0, {}]) {
+    const value = snapshot(); value.design.creativity = invalid;
+    assert.throws(() => store.save(value, { expectedRevision: revision }), { code: "INVALID" });
+  }
+  const extra = snapshot(); extra.fields.arbitrary = "do not store";
+  assert.throws(() => store.save(extra, { expectedRevision: revision }), { code: "INVALID" });
+  assert.equal((await store.load()).revision, revision);
+});
+
+test("legacy recommendation, applied-summary and output fingerprints remain evidence instead of being rebound by storage", async () => {
+  const Prompt = require("../extension/src/character-prompt-core.js");
+  const Traits = require("../extension/src/character-traits-core.js");
+  const legacy = snapshot(); delete legacy.fields.episode; legacy.traits = {};
+  const fieldNames = ["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const sourceNames = ["concept", "worldbook", "character"];
+  const sourceFingerprint = JSON.stringify([sourceNames.map(key => legacy.fields[key]), legacy.context.sources]);
+  const designInputs = JSON.stringify({ fields: legacy.fields, sources: legacy.context.sources, count: 3 });
+  legacy.recommendation.inputs = JSON.stringify([JSON.stringify(fieldNames.map(key => Prompt.cleanCharacterField(key, legacy.fields[key]))),
+    legacy.context.sources, JSON.stringify(Traits.normalize(legacy.traits))]);
+  legacy.design.applied = { id: "candidate-1", title: "항구 기록관", rationale: "항구의 기록을 다루는 역할", uncertainties: [],
+    referenceSummary: { concept: "달빛 도시", character: "기존 인물" }, sourceFingerprint,
+    requestId: "design-0123456789abcdef", designInputs };
+  legacy.generated.inputs = JSON.stringify([legacy.fields, legacy.recommendation.values, legacy.context.sources, legacy.design.applied]);
+  const area = storage({ [Store.STORAGE_KEY]: { schemaVersion: 1, revision: 7, savedAt: 1234, snapshot: legacy } });
+  const restored = (await Store.createStore({ storage: area }).load()).snapshot;
+  assert.equal(restored.fields.episode, "");
+  assert.equal(restored.design.creativity, "balanced");
+  assert.equal(restored.recommendation.inputs, legacy.recommendation.inputs);
+  assert.equal(restored.design.applied.sourceFingerprint, sourceFingerprint);
+  assert.equal(restored.design.applied.designInputs, designInputs);
+  assert.equal(restored.generated.inputs, legacy.generated.inputs);
+  assert.deepEqual(restored.design.applied, legacy.design.applied);
+  assert.deepEqual(area.data[Store.STORAGE_KEY].snapshot, legacy);
+});
+
+test("cleared request output is stored separately from AI bindings and older drafts default to visible", async () => {
+  const original = snapshot();
+  assert.equal(Store.normalize(original).design.requestOutputCleared, false);
+  original.design.requestOutputCleared = true;
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  await store.save(original, { expectedRevision: 0 });
+  const restored = (await store.load()).snapshot;
+  assert.equal(restored.design.requestOutputCleared, true);
+  assert.equal(restored.design.responseText, original.design.responseText);
+  assert.deepEqual(restored.fields, original.fields);
+  for (const invalid of [null, 1, "true"]) {
+    original.design.requestOutputCleared = invalid;
+    assert.throws(() => Store.normalize(original), { code: "INVALID" });
+  }
+});
+
+test("common JSON imports restore without a request seed and preserve the separate requested candidate count", async () => {
+  const original = snapshot();
+  original.design.responseMode = "import";
+  original.design.importInputs = JSON.stringify({ fields: original.fields, sources: [] });
+  original.design.validatedText = JSON.stringify({ schemaVersion: 1, candidates: [{ title: "항구 기록관", target: "이름: 하린",
+    appearance: "검은 단발", personality: "차분함", ability: "기록 대조", rationale: "항구 인물과 어울림" }] });
+  original.design.responseText = original.design.validatedText;
+  const area = storage(), first = Store.createStore({ storage: area, now: () => 1234 });
+  await first.save(original, { expectedRevision: 0 });
+  const restored = (await Store.createStore({ storage: area }).load()).snapshot;
+  assert.equal(restored.design.responseMode, "import");
+  assert.equal(restored.design.importInputs, original.design.importInputs);
+  assert.equal(restored.design.requestSeed, null);
+  assert.equal(restored.design.count, 3);
+  assert.equal(JSON.parse(restored.design.validatedText).candidates.length, 1);
+  assert.equal(restored.design.responseText, original.design.responseText);
+  assert.deepEqual(restored.fields, original.fields);
+});
+
+test("older draft records keep request binding by default and invalid import modes cannot overwrite them", async () => {
+  const oldSnapshot = snapshot();
+  const area = storage({ [Store.STORAGE_KEY]: { schemaVersion: 1, revision: 4, savedAt: 1234, snapshot: oldSnapshot } });
+  const store = Store.createStore({ storage: area });
+  assert.equal((await store.load()).snapshot.design.responseMode, "request");
+  assert.equal((await store.load()).snapshot.design.importInputs, null);
+  assert.equal(Store.normalize({ ...oldSnapshot, design: { ...oldSnapshot.design, responseMode: "request" } }).design.responseMode, "request");
+  for (const invalid of [undefined, null, "external", "IMPORT", true, 1, {}, []]) {
+    const value = snapshot(); value.design.responseMode = invalid;
+    assert.throws(() => store.save(value, { expectedRevision: 4 }), { code: "INVALID" });
+  }
+  const badCount = snapshot(); badCount.design.responseMode = "import"; badCount.design.count = 1;
+  assert.throws(() => store.save(badCount, { expectedRevision: 4 }), { code: "INVALID" });
+  for (const invalid of [undefined, false, 1, {}, []]) {
+    const value = snapshot(); value.design.importInputs = invalid;
+    assert.throws(() => store.save(value, { expectedRevision: 4 }), { code: "INVALID" });
+  }
+  const longSignature = snapshot(); longSignature.design.importInputs = "x".repeat(200001);
+  assert.throws(() => store.save(longSignature, { expectedRevision: 4 }), { code: "SIZE" });
+  assert.equal(area.data[Store.STORAGE_KEY].revision, 4);
+  assert.deepEqual(area.data[Store.STORAGE_KEY].snapshot, oldSnapshot);
+  assert.ok(!area.calls.some(call => call.kind === "set"));
+});
+
+test("quote-repair originals survive reopening with invalid quotes, raw newlines and whitespace intact", async () => {
+  const original = snapshot();
+  original.design.responseOriginalText = ' \r\n{"title":"그는 "기록관"이다",\n"target":"이름: 렌\n관계: 동료"}\t ';
+  original.design.responseText = '{"title":"그는 \\"기록관\\"이다","target":"이름: 렌\\n관계: 동료"}';
+  const area = storage(), first = Store.createStore({ storage: area, now: () => 1234 });
+  await first.save(original, { expectedRevision: 0 });
+  const restored = (await Store.createStore({ storage: area }).load()).snapshot;
+  assert.equal(restored.design.responseOriginalText, original.design.responseOriginalText);
+  assert.equal(restored.design.responseText, original.design.responseText);
+  assert.equal(area.data[Store.STORAGE_KEY].schemaVersion, 1);
+  assert.equal(area.data[Store.STORAGE_KEY].snapshot.design.responseOriginalText, original.design.responseOriginalText);
+});
+
+test("quote-repair originals accept the response limit and reject invalid or oversized replacements without writing", async () => {
+  const original = snapshot(); original.design.responseOriginalText = "원".repeat(40000);
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  await store.save(original, { expectedRevision: 0 });
+  const saved = structuredClone(area.data[Store.STORAGE_KEY]);
+  const callsBefore = area.calls.length;
+  for (const invalid of [undefined, null, true, 1, {}, []]) {
+    const value = snapshot(); value.design.responseOriginalText = invalid;
+    assert.throws(() => store.save(value, { expectedRevision: 1 }), { code: "INVALID" });
+  }
+  const oversized = snapshot(); oversized.design.responseOriginalText = "원".repeat(40001);
+  assert.throws(() => store.save(oversized, { expectedRevision: 1 }), { code: "SIZE" });
+  assert.equal(oversized.design.responseOriginalText.length, 40001);
+  assert.equal(area.calls.length, callsBefore);
+  assert.deepEqual(area.data[Store.STORAGE_KEY], saved);
+  assert.equal((await Store.createStore({ storage: area }).load()).snapshot.design.responseOriginalText, original.design.responseOriginalText);
+});
 
 test("draft survives a new store with incomplete AI text, invalid in-progress custom input and all character data intact", async () => {
   const area = storage({ "zetaProbe.memory.v3.room": { pinned: true }, unrelated: "keep" });
@@ -50,6 +215,30 @@ test("source metadata is bounded to public profile image URLs while drafts can s
   assert.throws(() => Store.normalize(value), { code: "INVALID" });
   value.context.profileImages[0].url = "data:image/png;base64,secret";
   assert.throws(() => Store.normalize(value), { code: "INVALID" });
+});
+
+test("long generated prompts and API drafts survive storage without clipping source, character or AI results", async () => {
+  const Prompt = require("../extension/src/character-prompt-core.js");
+  const original = snapshot();
+  original.fields = { ...original.fields, concept: "설".repeat(20000), worldbook: "", character: "인".repeat(20000) };
+  const prompt = Prompt.buildCharacterPrompt(original.fields);
+  assert.ok(prompt.length > 40000 && prompt.length < 60000);
+  original.generated.text = prompt;
+  original.imagePrompt = prompt;
+  const area = storage(), first = Store.createStore({ storage: area });
+  await first.save(original, { expectedRevision: 0 });
+  const restored = (await Store.createStore({ storage: area }).load()).snapshot;
+  assert.equal(restored.generated.text, prompt);
+  assert.equal(restored.imagePrompt, prompt);
+  assert.deepEqual(restored.fields, original.fields);
+  assert.equal(restored.design.responseText, original.design.responseText);
+  for (const key of ["generated", "imagePrompt"]) {
+    const invalid = snapshot();
+    if (key === "generated") invalid.generated.text = "초".repeat(60001);
+    else invalid.imagePrompt = "초".repeat(60001);
+    assert.throws(() => first.save(invalid, { expectedRevision: 1 }), { code: "SIZE" });
+  }
+  assert.equal((await first.load()).snapshot.generated.text, prompt);
 });
 
 test("unknown credential/token/image fields are rejected at nested boundaries before storage", async () => {

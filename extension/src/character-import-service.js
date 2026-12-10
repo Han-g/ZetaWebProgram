@@ -18,16 +18,16 @@
   const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const messages = Object.freeze({
     SENDER: "설정을 가져오는 요청의 출처를 확인하지 못했습니다. 제타 공개 프로필의 캐릭터 설정 패널이나 확장 팝업에서 실행해 주세요.",
-    SOURCE: "현재 탭은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 정보 불러오기’를 누르세요.",
+    SOURCE: "현재 탭은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 불러오기’를 누르세요.",
     CONNECTION: "현재 탭의 확장 연결에 응답이 없습니다. 확장을 설치·업데이트한 직후라면 제타 탭을 한 번 새로고침해 연결해 주세요. 이후 제타 안에서 화면을 이동할 때는 새로고침할 필요가 없습니다.",
     CHANGED: "읽는 동안 원래 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.",
     DATA: "읽은 설정 정보의 형식이나 출처를 확인하지 못했습니다. 원래 프로필에서 다시 불러와 주세요.",
-    LIMIT: "프로필 소개·캐릭터 설정과 참고 링크의 합계가 40,000자를 초과했습니다. 내용을 잘라내지 않았습니다.",
+    LIMIT: "프로필 소개·캐릭터 설정·에피소드와 참고 링크의 합계가 40,000자를 초과했습니다. 내용을 잘라내지 않았습니다.",
     STORAGE: "설정 전달용 세션 저장소를 사용할 수 없습니다. Chrome을 확인하고 다시 시도해 주세요.",
     OPEN: "프롬프트·이미지 생성 화면을 열지 못했습니다. 다시 불러와 주세요.",
     EXPIRED: "전달할 설정이 만료되었거나 이미 불러왔습니다. 제타 프로필에서 다시 불러와 주세요.",
     BUSY: "이 프로필의 설정을 불러오는 중입니다. 잠시 기다려 주세요.",
-    COLLECT: "현재 프로필의 설정을 읽지 못했습니다. 프로필과 연결된 설정집을 확인한 뒤 다시 불러와 주세요."
+    COLLECT: "현재 프로필의 에피소드를 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러와 주세요. 소개와 설정집은 없어도 됩니다."
   });
   class CharacterImportError extends Error {
     constructor(code) { super(messages[code]); this.name = "CharacterImportError"; this.code = code; }
@@ -65,11 +65,12 @@
     const hasImage = plain(value) && Object.hasOwn(value, "profileImage");
     const hasImages = plain(value) && Object.hasOwn(value, "profileImages");
     if (!exact(value, ["fields", "sources", "warnings", ...(hasImage ? ["profileImage"] : []), ...(hasImages ? ["profileImages"] : [])])
-      || !exact(value.fields, ["concept", "worldbook", "character"])) fail("DATA");
+      || !exact(value.fields, ["concept", "worldbook", "character", ...(plain(value.fields) && Object.hasOwn(value.fields, "episode") ? ["episode"] : [])])) fail("DATA");
     const fields = {};
-    for (const key of ["concept", "worldbook", "character"]) {
-      if (typeof value.fields[key] !== "string") fail("DATA");
-      fields[key] = value.fields[key];
+    for (const key of ["concept", "worldbook", "character", "episode"]) {
+      const text = key === "episode" && !Object.hasOwn(value.fields, key) ? "" : value.fields[key];
+      if (typeof text !== "string") fail("DATA");
+      fields[key] = text;
     }
     if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > MAX_SOURCE_CHARS) fail("LIMIT");
     if (!Object.values(fields).some(text => text.trim())) fail("DATA");

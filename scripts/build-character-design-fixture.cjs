@@ -15,7 +15,7 @@ const html = input.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
   .replace(/href="options\.css"/, 'href="../extension/options.css"')
   .replace(/<title>[\s\S]*?<\/title>/, "<title>캐릭터 설계 통합 테스트 · 실행 중</title>")
   .replace("<body>", `<body>\n${banner}`)
-  .replace("</body>", `${dependencies}\n  <script src="character-design-fixture.browser.js"></script>\n  <script src="../extension/src/character-prompt-ui.js"></script>\n</body>`)
+  .replace("</body>", `${dependencies}\n  <script src="character-design-fixture.browser.js"></script>\n  <script src="../extension/src/character-workspace-ui.js"></script>\n  <script src="../extension/src/character-prompt-ui.js"></script>\n</body>`)
   .replace(/[\t ]+$/gm, "");
 fs.writeFileSync(path.join(root, "tests/character-design-fixture.html"), html);
 console.log("Built tests/character-design-fixture.html from extension/options.html");

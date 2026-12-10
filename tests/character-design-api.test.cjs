@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const Design = require("../extension/src/character-design-core.js");
 const Api = require("../extension/src/character-design-api.js");
-const fields = { concept: "마법이 없는 항구 도시", character: "시민을 지키는 경비대장", worldbook: "숨겨진 설정집 원문" };
+const fields = { episode: "밤의 항구에서 경비대장의 분실 장부를 발견한다.", concept: "마법이 없는 항구 도시", character: "시민을 지키는 경비대장", worldbook: "숨겨진 설정집 원문" };
 const sources = [{ url: "https://zeta-ai.io/ko/lorebooks/test-book", label: "설정집" }];
 const key = "test-google-key-not-a-real-key";
 function outputFor(request) {
@@ -42,6 +42,27 @@ test("revision transport requests exactly one character and preserves fixed edit
   output.candidates[0].ability = "옛 능력을 유지함";
   f.state.payload = envelope(output);
   await assert.rejects(f.client.recommend({ request, apiKey: key }), { code: "INVALID_RESULT" });
+});
+
+test("episode-only and episode plus five lorebooks reach the transport and expose only read text as evidence", async () => {
+  for (const full of [false, true]) {
+    const f = fixture();
+    const links = full ? [{ url: "https://zeta-ai.io/ko/plots/episode-profile/profile" },
+      ...Array.from({ length: 5 }, (_, index) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}` }))] : [];
+    const input = full ? fields : { episode: fields.episode };
+    const request = Design.buildRequest(input, { sources: links, creativity: "faithful" });
+    const output = outputFor(request);
+    output.candidates.forEach(candidate => { candidate.sourceIds = ["episode"]; candidate.rationale = `근거: "${fields.episode}"에서 만나는 인물. 보완: 기록관 역할.`; });
+    f.state.payload = envelope(output);
+    const result = await f.client.recommend({ request, apiKey: key });
+    assert.equal(result.response.candidates.length, 3);
+    const body = JSON.parse(f.calls[0].options.body);
+    assert.ok(body.contents[0].parts[0].text.includes(fields.episode));
+    assert.match(body.systemInstruction.parts[0].text, /episode의 시작 상황·역할·관계를 기본 기준/);
+    const ids = body.generationConfig.responseJsonSchema.properties.candidates.items.properties.sourceIds.items.enum;
+    assert.ok(ids.includes("episode")); assert.ok(ids.every(id => id !== "profile" && !id.startsWith("lorebook-")));
+    assert.equal(request.sourceIds.length, full ? 9 : 1);
+  }
 });
 
 test("reusable file separates stable source text from changing character requests without losing copy text", () => {

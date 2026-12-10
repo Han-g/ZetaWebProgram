@@ -30,7 +30,7 @@ test("popup delegates import to the worker with no raw source or clipboard paylo
   ui.click("import-character"); await settle();
   assert.deepEqual(ui.state.messages, [{ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }]);
   assert.equal(ui.state.options, 0);
-  assert.match(ui.elements.status.textContent, /만들 캐릭터/);
+  assert.match(ui.elements.status.textContent, /설정을 전달했습니다/);
   assert.equal(ui.elements["import-character"].disabled, false);
 });
 
@@ -69,8 +69,7 @@ test("opening an empty generation screen remains independent from importing a pr
   assert.equal(ui.state.options, 0);
   assert.deepEqual(ui.state.messages, [{ type: "ZETA_IMAGE_SETTINGS_OPEN" }]);
   assert.deepEqual(ui.state.tabs, []);
-  assert.match(ui.elements.status.textContent, /프롬프트·이미지 생성 화면/);
-  assert.match(ui.elements.status.textContent, /빈 화면/);
+  assert.match(ui.elements.status.textContent, /캐릭터 작업 화면을 열었습니다/);
 });
 
 test("failed direct open returns a retryable error and never falsely reports success", async () => {

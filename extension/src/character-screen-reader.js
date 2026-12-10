@@ -17,9 +17,10 @@
   const OMIT = 'script, style, template, noscript, input, textarea, select, svg, [data-zeta-probe-owned], [role="log"], [data-key^="message-"], [contenteditable]:not([contenteditable="false"])';
   const INTRO = ["소개", "기본 컨셉", "기본 콘셉트"];
   const CHARACTER = ["캐릭터", "캐릭터 설정"];
-  const END = ["에피소드", "댓글", "크리에이터 코멘트"];
-  const BOUNDARIES = [...INTRO, ...CHARACTER, "설정집", ...END];
-  const emptyFields = () => ({ concept: "", worldbook: "", character: "" });
+  const EPISODE = ["에피소드", "에피소드 소개", "시작 에피소드"];
+  const END = ["댓글", "크리에이터 코멘트", "추천 플롯", "추천 이야기"];
+  const BOUNDARIES = [...INTRO, ...CHARACTER, "설정집", ...EPISODE, ...END];
+  const emptyFields = () => ({ concept: "", worldbook: "", character: "", episode: "" });
   const clean = value => String(value || "").replace(/\r\n?/g, "\n").trim();
 
   function pageIdentity(value) {
@@ -51,7 +52,8 @@
     // A lorebook page supplies its canonical URL, not its text or access status.
     // Do this before scanning tokens so even very large books cannot hit a text limit.
     if (identity.kind === "lorebook") return lorebookLink(identity);
-    const lines = tokens.map(token => ({ text: clean(token?.text), kind: token?.kind || "text", href: token?.href || "" })).filter(token => token.text);
+    const lines = tokens.map(token => ({ text: clean(token?.text), kind: token?.kind || "text", href: token?.href || "",
+      selected: token?.selected === true })).filter(token => token.text);
     if (lines.reduce((size, token) => size + token.text.length, 0) > MAX_SCAN_CHARS) {
       throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 필요한 설정을 따로 확인해 주세요. 내용을 잘라내지 않습니다.");
     }
@@ -62,10 +64,10 @@
       const headings = all.filter(token => token.kind === "heading");
       return headings.length ? headings : all;
     };
-    const unique = (labels, label, after = -1) => {
+    const unique = (labels, label, after = -1, optional = false) => {
       const matches = matching(labels, after);
       if (matches.length > 1) { result.warnings.push(`${label} 구역이 여러 개여서 내용을 합치지 않았습니다.`); return -1; }
-      if (!matches.length) { result.warnings.push(`${label} 구역을 화면에서 확인하지 못했습니다.`); return -1; }
+      if (!matches.length) { if (!optional) result.warnings.push(`${label} 구역을 화면에서 확인하지 못했습니다.`); return -1; }
       return matches[0].index;
     };
     const followingBoundary = index => {
@@ -77,15 +79,15 @@
       .filter(token => token.kind !== "control").map(token => token.text).join("\n").trim();
 
     if (identity.kind === "profile") {
-      const intro = unique(INTRO, "소개·기본 컨셉");
-      const character = unique(CHARACTER, "캐릭터 설정", intro);
+      const intro = unique(INTRO, "소개·기본 컨셉", -1, true);
+      const character = unique(CHARACTER, "캐릭터 설정", intro, true);
       for (const [field, start, label] of [["concept", intro, "소개"], ["character", character, "캐릭터"]]) {
         if (start < 0) continue;
         const end = followingBoundary(start);
         if (end < 0) result.warnings.push(`${label} 구역의 끝을 확인하지 못해 읽기를 보류했습니다.`);
         else result.fields[field] = sectionText(start, end);
       }
-      const book = unique(["설정집"], "설정집", Math.max(intro, character));
+      const book = unique(["설정집"], "설정집", Math.max(intro, character), true);
       if (book >= 0) {
         const end = followingBoundary(book);
         if (end < 0) result.warnings.push("설정집 링크 구역의 끝을 확인하지 못했습니다.");
@@ -99,13 +101,35 @@
               result.lorebookUrls.push(linked.sourceUrl);
             }
           }
-          if (!result.lorebookUrls.length) result.warnings.push("연결된 설정집 링크를 확인하지 못했습니다. 프로필의 카드 정보는 설정집 본문으로 사용하지 않습니다.");
           if (result.lorebookUrls.length > MAX_LINKED_LOREBOOKS) result.warnings.push(`연결된 설정집이 ${MAX_LINKED_LOREBOOKS}개를 초과했습니다. 내용을 임의로 제외하지 않고 읽기를 보류합니다.`);
         }
       }
+      const episode = unique(EPISODE, "에피소드");
+      if (episode >= 0) {
+        const end = followingBoundary(episode);
+        const contents = lines.slice(episode + 1, end < 0 ? lines.length : end);
+        // Explicit card/panel tokens keep alternatives separate. Heading-based
+        // episodes are also split; never combine different starting scenarios.
+        let entries = contents.filter(token => token.kind === "episode");
+        if (!entries.length) {
+          const titles = contents.map((token, index) => ({ ...token, index })).filter(token => token.kind === "heading");
+          if (titles.length) entries = titles.map((title, index) => ({ selected: title.selected,
+            text: contents.slice(title.index, titles[index + 1]?.index ?? contents.length)
+              .filter(token => !["control", "link"].includes(token.kind)).map(token => token.text).join("\n").trim() }));
+          else entries = [{ selected: false, text: contents.filter(token => !["control", "link"].includes(token.kind))
+            .map(token => token.text).join("\n").trim() }];
+        }
+        entries = entries.filter(entry => entry.text);
+        const selected = entries.filter(entry => entry.selected);
+        const chosen = selected.length === 1 ? selected[0] : selected.length === 0 && entries.length === 1 ? entries[0] : null;
+        if (chosen) result.fields.episode = chosen.text;
+        else result.warnings.push(entries.length > 1
+          ? "에피소드가 여러 개입니다. 사용할 에피소드 하나를 선택하거나 펼친 뒤 다시 불러와 주세요. 서로 다른 에피소드는 합치지 않았습니다."
+          : "에피소드 본문을 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러오거나 에피소드 칸에 직접 붙여 넣어 주세요.");
+      }
     }
     if (Object.values(result.fields).reduce((count, text) => count + text.length, 0) > MAX_SOURCE_CHARS) {
-      throw new RangeError("프로필 소개·캐릭터 설정의 합계가 40,000자를 초과했습니다. 내용을 잘라내거나 자동 요약하지 않았습니다.");
+      throw new RangeError("프로필 소개·캐릭터 설정·에피소드의 합계가 40,000자를 초과했습니다. 내용을 잘라내거나 자동 요약하지 않았습니다.");
     }
     return result;
   }
@@ -135,7 +159,7 @@
     function updateImageSection(text) {
       if (INTRO.includes(text)) imageSection = "intro";
       else if (CHARACTER.includes(text)) imageSection = "character";
-      else if (["설정집", ...END].includes(text)) imageSection = "other";
+      else if (["설정집", ...EPISODE, ...END].includes(text)) imageSection = "other";
     }
     function collectProfileImage(node) {
       // Only the real cover before the introduction and named character images in
@@ -192,6 +216,21 @@
       if (scanned > MAX_SCAN_CHARS) throw new RangeError("설정 화면이 너무 커서 읽기를 중단했습니다. 내용을 잘라내지 않습니다.");
       return text.split("\n").map(line => line.trim()).filter(Boolean).join("\n");
     }
+    function nestedEndHeading(element) {
+      // The observed comments heading lives inside its navigation anchor. Do
+      // not flatten that heading into a link and then collect the comment cards.
+      for (const child of element.childNodes || []) {
+        if (++nodes > MAX_WALK_NODES) throw new RangeError("설정 화면의 요소가 너무 많아 읽기를 중단했습니다.");
+        if (child.nodeType !== 1 || excluded(child)) continue;
+        if (/^H[1-6]$/.test(child.tagName) || child.getAttribute?.("role") === "heading") {
+          const text = subtreeText(child);
+          if (END.includes(text)) return text;
+        }
+        const nested = nestedEndHeading(child);
+        if (nested) return nested;
+      }
+      return "";
+    }
     function walk(node) {
       if (stop) return;
       if (++nodes > MAX_WALK_NODES) throw new RangeError("설정 화면의 요소가 너무 많아 읽기를 중단했습니다.");
@@ -204,11 +243,20 @@
         : node.tagName === "A" ? "link" : null;
       if (kind) {
         flush();
+        if (identity.kind === "profile" && ["link", "control"].includes(kind)) {
+          const end = nestedEndHeading(node);
+          if (end) {
+            tokens.push({ kind: "heading", text: end }); updateImageSection(end);
+            if (foundProfileSection) stop = true;
+            return;
+          }
+        }
         const text = subtreeText(node);
-        if (text) tokens.push({ kind, text, ...(kind === "link" ? { href: node.getAttribute("href") || "" } : {}) });
+        if (text) tokens.push({ kind, text, selected: node.getAttribute?.("aria-selected") === "true",
+          ...(kind === "link" ? { href: node.getAttribute("href") || "" } : {}) });
         if (identity.kind === "profile" && kind === "heading") {
           updateImageSection(text);
-          if (INTRO.includes(text) || CHARACTER.includes(text)) foundProfileSection = true;
+          if (INTRO.includes(text) || CHARACTER.includes(text) || EPISODE.includes(text)) foundProfileSection = true;
           if (foundProfileSection && END.includes(text)) stop = true;
         }
         return;
@@ -234,5 +282,53 @@
     return result;
   }
 
-  return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument });
+  // Observed Zeta PlotIntro uses a max-height section and a dedicated collapse
+  // button. Reveal that section only; never click episode launch/chat buttons.
+  async function prepareDocument(doc, value) {
+    if (pageIdentity(value)?.kind !== "profile" || !doc?.querySelectorAll) return;
+    const visible = node => node && !node.closest?.('[hidden], [aria-hidden="true"], [inert]')
+      && node.getClientRects?.().length > 0;
+    const roots = [...doc.querySelectorAll("#contents")].filter(visible);
+    if (roots.length !== 1 || typeof roots[0].querySelectorAll !== "function") return;
+    const intros = [...roots[0].querySelectorAll('[data-sentry-component="PlotIntro"]')].filter(visible);
+    if (intros.length > 1) throw new Error("에피소드가 여러 개입니다. 사용할 에피소드 하나를 선택한 뒤 다시 불러와 주세요.");
+    if (!intros.length) return;
+    const sectionClipped = section => {
+      // Zeta keeps a finite max-height after expansion. Use the rendered
+      // overflow, allowing one CSS pixel for integer layout rounding.
+      const { clientHeight, scrollHeight } = section;
+      if (Number.isFinite(clientHeight) && clientHeight > 0
+        && Number.isFinite(scrollHeight) && scrollHeight > 0) {
+        return scrollHeight > clientHeight + 1;
+      }
+      // Without measurable geometry, keep the conservative cap check.
+      const max = section.style?.maxHeight || "";
+      return max && max !== "none" && Number.isFinite(parseFloat(max)) && parseFloat(max) > 0;
+    };
+    const intro = intros[0], sections = [...intro.querySelectorAll("section")].filter(visible);
+    if (!sections.some(sectionClipped)) return;
+    const buttons = [...intro.querySelectorAll("button")].filter(button => visible(button)
+      && (button.getAttribute?.("data-sentry-source-file") === "PlotProfileCollapseButton.tsx"
+        || button.querySelector?.('[data-sentry-source-file="PlotProfileCollapseButton.tsx"]')));
+    if (buttons.length !== 1 || buttons[0].disabled || typeof buttons[0].click !== "function") {
+      throw new Error("에피소드 일부가 접혀 있습니다. 에피소드를 펼친 뒤 다시 불러와 주세요. 일부 내용만 가져오지 않았습니다.");
+    }
+    buttons[0].click();
+    // React may replace the section after its click handler. Re-read each time.
+    const stillClipped = () => {
+      const current = [...roots[0].querySelectorAll('[data-sentry-component="PlotIntro"]')].filter(visible);
+      if (current.length !== 1) return true;
+      return [...current[0].querySelectorAll("section")].filter(visible).some(sectionClipped);
+    };
+    for (let attempt = 0; attempt < 20; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      if (!stillClipped()) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+        return;
+      }
+    }
+    throw new Error("에피소드를 끝까지 펼치지 못했습니다. 펼친 상태에서 다시 불러와 주세요. 일부 내용만 가져오지 않았습니다.");
+  }
+
+  return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument, prepareDocument });
 });

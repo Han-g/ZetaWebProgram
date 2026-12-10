@@ -34,7 +34,7 @@
       try {
         let request;
         try {
-          const options = { sources: value?.sources ?? [], count: value?.count ?? 3 };
+          const options = { sources: value?.sources ?? [], count: value?.count ?? 3, creativity: value?.creativity ?? "balanced" };
           request = revision ? Design.buildRevisionRequest(value?.fields, options, value?.response, value?.id, value?.edits)
             : Design.buildRequest(value?.fields, options);
         }

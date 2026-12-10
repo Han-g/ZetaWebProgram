@@ -8,7 +8,7 @@
   "use strict";
   const STORAGE_KEY = "zetaCharacter.workingDraft.v1", LOCK_NAME = "zeta-character-working-draft-v1";
   const MAX_SNAPSHOT_CHARS = 1024 * 1024;
-  const FIELD_KEYS = ["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
   const EDIT_KEYS = ["title", "target", "appearance", "personality", "ability", "scene", "constraints"];
   const RECOMMENDATION_KEYS = ["appearance", "personality", "ability"];
   const messages = {
@@ -31,6 +31,16 @@
   function nullableText(value, limit) { return value === null ? null : string(value, limit); }
   function strings(value, keys, limit = 40000) {
     shape(value, keys); return Object.fromEntries(keys.map(key => [key, string(value[key], limit)]));
+  }
+  function fields(value) {
+    // Version 1 drafts predate episode support. Only that newly added key is optional.
+    if (!plain(value)) fail("INVALID");
+    shape(value, FIELD_KEYS.filter(key => key !== "episode" || Object.hasOwn(value, key)));
+    return strings({ episode: "", ...value }, FIELD_KEYS);
+  }
+  function creativity(value) {
+    if (!["faithful", "balanced", "expansive"].includes(value)) fail("INVALID");
+    return value;
   }
   function list(value, max, normalize) {
     if (!Array.isArray(value)) fail("INVALID"); if (value.length > max) fail("SIZE"); return value.map(normalize);
@@ -75,8 +85,9 @@
   }
   function requestSeed(value) {
     if (value === null) return null;
-    shape(value, ["fields", "sources", "count"]);
-    return { fields: strings(value.fields, FIELD_KEYS), sources: sources(value.sources), count: count(value.count) };
+    shape(value, ["fields", "sources", "count", ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : [])]);
+    return { fields: fields(value.fields), sources: sources(value.sources), count: count(value.count),
+      creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced" };
   }
   function applied(value) {
     if (value === null) return null;
@@ -88,7 +99,14 @@
   }
   function design(value) {
     shape(value, ["count", "requestSeed", "responseText", "validatedText", "selectedId", "drafts", "applied",
+      ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : []),
+      ...(plain(value) && Object.hasOwn(value, "responseMode") ? ["responseMode"] : []),
+      ...(plain(value) && Object.hasOwn(value, "responseOriginalText") ? ["responseOriginalText"] : []),
+      ...(plain(value) && Object.hasOwn(value, "importInputs") ? ["importInputs"] : []),
+      ...(plain(value) && Object.hasOwn(value, "requestOutputCleared") ? ["requestOutputCleared"] : []),
       ...(plain(value) && Object.hasOwn(value, "revisions") ? ["revisions"] : [])]);
+    const responseMode = Object.hasOwn(value, "responseMode") ? value.responseMode : "request";
+    if (!["request", "import"].includes(responseMode)) fail("INVALID");
     const seen = new Set();
     const drafts = list(value.drafts, 5, item => {
       shape(item, ["id", "edits"]);
@@ -96,7 +114,12 @@
       seen.add(item.id); return { id: item.id, edits: strings(item.edits, EDIT_KEYS) };
     });
     const revisionIds = new Set();
-    return { count: count(value.count), requestSeed: requestSeed(value.requestSeed), responseText: string(value.responseText, 200000),
+    return { count: count(value.count), creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced",
+      requestSeed: requestSeed(value.requestSeed), responseText: string(value.responseText, 200000),
+      responseOriginalText: Object.hasOwn(value, "responseOriginalText") ? string(value.responseOriginalText, 40000) : "",
+      responseMode,
+      importInputs: Object.hasOwn(value, "importInputs") ? nullableText(value.importInputs, 200000) : null,
+      requestOutputCleared: Object.hasOwn(value, "requestOutputCleared") ? bool(value.requestOutputCleared) : false,
       validatedText: string(value.validatedText, 40000), selectedId: string(value.selectedId, 64), drafts, applied: applied(value.applied),
       ...(Object.hasOwn(value, "revisions") ? { revisions: list(value.revisions, 5, item => {
         shape(item, ["id", "text"]);
@@ -109,10 +132,10 @@
     shape(snapshot, ["fields", "traits", "context", "recommendation", "design", "generated", "imagePrompt", "workflow", "profileDraft"]);
     shape(snapshot.generated, ["text", "inputs"]); shape(snapshot.profileDraft, ["name", "description", "visible"]);
     if (!["prompt", "image"].includes(snapshot.workflow)) fail("INVALID");
-    const normalized = { fields: strings(snapshot.fields, FIELD_KEYS), traits: traits(snapshot.traits), context: context(snapshot.context),
+    const normalized = { fields: fields(snapshot.fields), traits: traits(snapshot.traits), context: context(snapshot.context),
       recommendation: recommendation(snapshot.recommendation), design: design(snapshot.design),
-      generated: { text: string(snapshot.generated.text, 40000), inputs: nullableText(snapshot.generated.inputs, 300000) },
-      imagePrompt: string(snapshot.imagePrompt, 40000), workflow: snapshot.workflow,
+      generated: { text: string(snapshot.generated.text, 60000), inputs: nullableText(snapshot.generated.inputs, 300000) },
+      imagePrompt: string(snapshot.imagePrompt, 60000), workflow: snapshot.workflow,
       profileDraft: { name: string(snapshot.profileDraft.name, 1000), description: string(snapshot.profileDraft.description, 40000), visible: bool(snapshot.profileDraft.visible) } };
     if (JSON.stringify(normalized).length > MAX_SNAPSHOT_CHARS) fail("SIZE");
     return normalized;

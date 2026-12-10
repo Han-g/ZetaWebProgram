@@ -15,7 +15,7 @@ test("source-only storage preserves text and links, excludes arbitrary draft/key
   const second = Store.createStore({ storage: area }), loaded = await second.load();
   assert.equal(loaded.context.fields.concept, input.fields.concept);
   assert.equal(loaded.savedAt, 2000);
-  assert.deepEqual(Object.keys(loaded.context.fields), ["concept", "worldbook", "character"]);
+  assert.deepEqual(Object.keys(loaded.context.fields), ["episode", "concept", "worldbook", "character"]);
   assert.equal(JSON.stringify(area.data).includes("private-key"), false);
   assert.equal(JSON.stringify(area.data).includes("new draft"), false);
   assert.equal(loaded.context.sources[0].url, input.sources[0].url);
@@ -38,4 +38,18 @@ test("a queued clear wins over a pending save and removes only this source snaps
   const store = Store.createStore({ storage: area, now: () => 2000 });
   const save = store.save(source()), clear = store.clear(); release();
   await Promise.all([save, clear]); assert.equal(await store.load(), null); assert.equal(area.data.unrelated, "keep");
+});
+
+test("episode-only references persist and legacy source records gain a blank episode without mutation", async () => {
+  const legacy = source(), stored = { schemaVersion: 1, savedAt: 2000, context: legacy };
+  const area = storage({ [Store.STORAGE_KEY]: stored }), store = Store.createStore({ storage: area, now: () => 3000 });
+  const migrated = await store.load();
+  assert.equal(migrated.context.fields.episode, "");
+  assert.equal(migrated.context.fields.concept, legacy.fields.concept);
+  assert.deepEqual(area.data[Store.STORAGE_KEY], stored);
+  const fields = { episode: "도서관에서 발견한 문서\n도입 원문 보존", concept: "", worldbook: "", character: "" };
+  await store.save({ ...source(), fields });
+  assert.deepEqual((await store.load()).context.fields, fields);
+  for (const episode of [null, 1, {}, []]) assert.throws(() => store.save({ fields: { ...fields, episode } }));
+  assert.throws(() => store.save({ fields: { ...fields, episode: "가".repeat(40000), concept: "나" } }));
 });

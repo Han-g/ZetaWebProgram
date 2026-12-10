@@ -12,6 +12,21 @@ const context = () => ({ fields: { concept: "바다의 왕국", worldbook: "마�
 const profileImage = (index = 0) => ({ url: `https://image.zeta-ai.io/profile-image/example/character-${index}/image.webp?w=828&q=75&f=webp`,
   sourceUrl: profile, label: `캐릭터 ${index + 1} 이미지` });
 const clone = value => structuredClone(value);
+
+test("episode-only handoff preserves full episode and accepts old contexts without the new field", async () => {
+  const f = fixture();
+  const input = context();
+  input.fields = { concept: "", worldbook: "", character: "", episode: "야간 도서관\n사서와 방문자가 금지 문서 앞에서 만난다." };
+  input.sources = [{ label: "캐릭터 프로필", url: profile }];
+  await f.open(input);
+  assert.deepEqual((await f.take()).context.fields, input.fields);
+  await f.open(context());
+  assert.deepEqual((await f.take()).context.fields, { ...context().fields, episode: "" });
+  for (const invalid of [null, 5, {}, "가".repeat(40001)]) {
+    input.fields.episode = invalid;
+    await assert.rejects(f.open(input), error => ["DATA", "LIMIT"].includes(error.code));
+  }
+});
 function optionsSender(token, tabId = 100) {
   return { id: extensionId, url: `chrome-extension://${extensionId}/options.html#character-context=${token}`, frameId: 0, tab: { id: tabId } };
 }
@@ -72,7 +87,7 @@ test("public source settings move to a fresh options tab without putting source 
   assert.match(state.created[0].url, /^chrome-extension:\/\/[^/]+\/options\.html#character-context=[\da-f-]+$/);
   assert.ok(!state.created[0].url.includes("왕국"));
   const result = await take();
-  assert.deepEqual(result.context.fields, context().fields);
+  assert.deepEqual(result.context.fields, { ...context().fields, episode: "" });
   assert.equal(result.context.createdAt, state.time);
   assert.equal(result.context.prompt, undefined);
   assert.equal(result.context.target, undefined);
@@ -110,7 +125,7 @@ test("a profile opened by SPA navigation is imported using the current document 
   for (const oldUrl of ["https://zeta-ai.io/ko/rooms/previous", profile.replace("example", "previous")]) {
     const f = fixture();
     await f.service.handle({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context: context() }, { ...siteSender, url: oldUrl });
-    assert.deepEqual((await f.take()).context.fields, context().fields);
+    assert.deepEqual((await f.take()).context.fields, { ...context().fields, episode: "" });
     assert.equal(f.state.sent.length, 2);
     assert.ok(f.state.sent.every(call => call.options.frameId === 0));
   }

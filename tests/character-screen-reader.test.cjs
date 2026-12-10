@@ -31,12 +31,13 @@ function bookTokens() {
     token("출시일 2026.01.01 / 수정일 2026.01.02"), token("연결 플롯 7"), link("무관한 추천 캐릭터", "/ko/plots/other/profile")];
 }
 
-test("profile reads introduction and all character settings without cards, episodes or comments", () => {
+test("profile reads episode alongside optional settings without cards or comments", () => {
   const result = Reader.parseVisibleSections(profileTokens(), profileUrl);
   assert.equal(result.kind, "profile");
   assert.equal(result.fields.concept, "별빛 항구의 기록관\n기계는 존재하지 않는다.");
   assert.equal(result.fields.character, "소라\n은빛 눈\n역할: 기록관\n루온\n역할: 안내인");
   assert.equal(result.fields.worldbook, "");
+  assert.equal(result.fields.episode, "대화 전문");
   assert.deepEqual(result.lorebookUrls, [bookUrl]);
   assert.equal(result.sourceUrl, "https://zeta-ai.io/ko/plots/test-character/profile");
   assert.ok(!JSON.stringify(result.fields).includes("댓글"));
@@ -103,7 +104,7 @@ test("unknown routes and deceptive URLs never fall back to chat or page text", (
     "https://name@zeta-ai.io/ko/plots/test/profile", "https://zeta-ai.io:444/ko/plots/test/profile"]) {
     const result = Reader.parseVisibleSections(profileTokens(), url);
     assert.equal(result.kind, "unsupported");
-    assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "" });
+    assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "" });
     assert.equal(result.sourceUrl, "");
   }
 });
@@ -145,10 +146,12 @@ test("DOM reader omits hidden ancestors, editor values, chat and its own panel",
     e("div", [e("p", "클립보드 내용")], { "data-zeta-probe-owned": "" }),
     e("textarea", "입력창 비밀"), e("div", "편집 값", { contenteditable: "true" }),
     e("div", "대화 본문", { role: "log" }), e("h2", "캐릭터"), e("p", "보이는 캐릭터"),
-    e("h2", "설정집"), e("a", "카드", { href: bookUrl }), e("h2", "에피소드"), e("p", "읽지 않을 장문".repeat(50000))], { id: "contents" });
+    e("h2", "설정집"), e("a", "카드", { href: bookUrl }), e("h2", "에피소드"), e("p", "시작 장면"),
+    e("h2", "댓글"), e("p", "읽지 않을 장문".repeat(50000))], { id: "contents" });
   const result = Reader.readDocument(documentFor([root]), profileUrl);
   assert.equal(result.fields.concept, "표시된 컨셉");
   assert.equal(result.fields.character, "보이는 캐릭터");
+  assert.equal(result.fields.episode, "시작 장면");
   assert.deepEqual(result.lorebookUrls, [bookUrl]);
 });
 
@@ -156,7 +159,7 @@ test("lorebook link reading never traverses DOM, including huge or unloaded page
   const doc = new Proxy({}, { get() { throw new Error("No DOM access for link-only lorebook"); } });
   const result = Reader.readDocument(doc, bookUrl + "/?tracking=1#chapter");
   assert.equal(result.sourceUrl, bookUrl);
-  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "" });
+  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "" });
   assert.deepEqual(result.lorebookUrls, [bookUrl]);
 });
 
@@ -241,4 +244,141 @@ test("observed plot-cover-image paths are supported while unrelated CDN paths ca
   assert.equal(result.profileImage.url, cover);
   assert.equal(result.fields.concept, "밤의 도시");
   assert.ok(result.warnings.some(text => /일부 후보를 제외/.test(text)));
+});
+
+test("episode-only profiles need no introduction, lorebook, or existing character", () => {
+  const result = Reader.parseVisibleSections([heading("에피소드"), token("야간 도서관의 첫 만남"),
+    token("사서가 금지 문서를 든 방문자에게 다가온다."), heading("댓글"), token("무관한 사용자 댓글")], profileUrl);
+  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "",
+    episode: "야간 도서관의 첫 만남\n사서가 금지 문서를 든 방문자에게 다가온다." });
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.lorebookUrls, []);
+});
+
+test("different episode headings are not merged and one explicit selection is respected", () => {
+  const episodes = [heading("에피소드"), heading("도서관"), token("문서를 발견한다."),
+    heading("항구"), token("배가 도착한다."), heading("댓글")];
+  const ambiguous = Reader.parseVisibleSections(episodes, profileUrl);
+  assert.equal(ambiguous.fields.episode, "");
+  assert.match(ambiguous.warnings.join("\n"), /여러 개.*합치지 않았습니다/);
+  episodes[3].selected = true;
+  assert.equal(Reader.parseVisibleSections(episodes, profileUrl).fields.episode, "항구\n배가 도착한다.");
+  episodes[1].selected = true;
+  assert.equal(Reader.parseVisibleSections(episodes, profileUrl).fields.episode, "");
+});
+
+test("visible episode speech blocks preserve speakers, narration and emphasis through comments", () => {
+  const root = e("main", [e("div", [e("h3", "에피소드"), e("section", [
+    e("div", [e("span", "지윤"), e("div", [e("p", ["문을 열고 ", e("em", "들어왔다.")]), e("p", [e("strong", "누구세요? "), "문서를 내려놔요."])])]),
+    e("div", [e("span", "나"), e("div", [e("p", "저는 새 보존 담당자예요.")])])
+  ], { "data-sentry-component": "PlotIntroMessages" })], { "data-sentry-component": "PlotIntro" }),
+  e("h3", "댓글"), e("p", "설정에 넣지 않을 댓글")], { id: "contents" });
+  const result = Reader.readDocument(documentFor([root]), profileUrl);
+  assert.match(result.fields.episode, /지윤\n문을 열고 들어왔다\.\n누구세요\? 문서를 내려놔요\./);
+  assert.match(result.fields.episode, /나\n저는 새 보존 담당자예요\./);
+  assert.equal(result.fields.episode.includes("댓글"), false);
+  assert.equal(result.fields.concept, "");
+  assert.ok(!result.warnings.some(text => /소개|설정집/.test(text)));
+});
+
+test("episode text exceeding source limit is rejected whole rather than truncated", () => {
+  assert.throws(() => Reader.parseVisibleSections([heading("에피소드"), token("가".repeat(40001)), heading("댓글")], profileUrl), /40,000자/);
+});
+
+test("observed comments heading inside a navigation anchor ends episode before comment cards", () => {
+  const root = e("main", [e("h3", "에피소드"), e("div", [e("span", "지윤"),
+    e("div", [e("p", "댓글이라는 단어가 포함된 실제 에피소드 대사"), e("p", "마지막 시작 대사까지 보존")])],
+    { "data-sentry-component": "StaticIntroMessage" }),
+    e("a", [e("h3", "댓글"), e("span", "3 전체보기")], { href: "/ko/plots/test-character/comments" }),
+    e("article", [e("p", "이 댓글 작성자의 평가는 설정이 아님"), e("p", "거대한 댓글".repeat(50000))]),
+    e("h3", "크리에이터 코멘트"), e("p", "추가 공지")], { id: "contents" });
+  const result = Reader.readDocument(documentFor([root]), profileUrl);
+  assert.equal(result.fields.episode, "지윤\n댓글이라는 단어가 포함된 실제 에피소드 대사\n마지막 시작 대사까지 보존");
+  assert.equal(result.fields.episode.includes("전체보기"), false);
+  assert.equal(result.fields.episode.includes("댓글 작성자"), false);
+});
+
+function expansionFixture({ clipped = true, button = true, expand = true, geometry = true,
+  expandedMaxHeight = "none", replaceSection = false, expansionDelay = 0 } = {}) {
+  let clicks = 0;
+  let section = { style: { maxHeight: clipped ? "364px" : expandedMaxHeight }, getClientRects: () => [{}],
+    ...(geometry ? { clientHeight: clipped ? 364 : 2606, scrollHeight: 2606 } : {}) };
+  const finishExpansion = () => {
+    const expanded = { ...section, style: { maxHeight: expandedMaxHeight }, ...(geometry ? { clientHeight: 2606 } : {}) };
+    if (replaceSection) section = expanded;
+    else Object.assign(section, expanded);
+  };
+  const toggle = { disabled: false, getClientRects: () => [{}], getAttribute: () => "PlotProfileCollapseButton.tsx",
+    click() {
+      clicks++;
+      if (expand) {
+        if (expansionDelay) setTimeout(finishExpansion, expansionDelay);
+        else finishExpansion();
+      }
+    } };
+  const intro = { getClientRects: () => [{}], querySelectorAll: selector => selector === "section" ? [section] : selector === "button" && button ? [toggle] : [] };
+  const root = { getClientRects: () => [{}], querySelectorAll: () => [intro] };
+  const doc = { querySelectorAll: () => [root] };
+  return { doc, get section() { return section; }, clicks: () => clicks };
+}
+
+test("observed collapsed PlotIntro is expanded once before full episode collection", async () => {
+  const f = expansionFixture();
+  await Reader.prepareDocument(f.doc, profileUrl);
+  assert.equal(f.clicks(), 1);
+  assert.equal(f.section.style.maxHeight, "none");
+  await Reader.prepareDocument(f.doc, profileUrl);
+  assert.equal(f.clicks(), 1);
+  const opened = expansionFixture({ clipped: false });
+  await Reader.prepareDocument(opened.doc, profileUrl);
+  assert.equal(opened.clicks(), 0);
+});
+
+test("missing episode expand control does not launch a chat or import partial content", async () => {
+  const f = expansionFixture({ button: false });
+  await assert.rejects(Reader.prepareDocument(f.doc, profileUrl), /일부 내용만 가져오지/);
+  assert.equal(f.clicks(), 0);
+  const nonProfile = expansionFixture();
+  await Reader.prepareDocument(nonProfile.doc, bookUrl);
+  assert.equal(nonProfile.clicks(), 0);
+});
+
+test("fully expanded finite max-height episode needs no collapse control", async () => {
+  const f = expansionFixture({ clipped: false, button: false, expandedMaxHeight: "2606px" });
+  await Reader.prepareDocument(f.doc, profileUrl);
+  assert.equal(f.clicks(), 0);
+  assert.equal(f.section.style.maxHeight, "2606px");
+  // DOM dimensions can differ by a pixel after layout rounding.
+  f.section.scrollHeight = f.section.clientHeight + 1;
+  await Reader.prepareDocument(f.doc, profileUrl);
+  f.section.scrollHeight = f.section.clientHeight + 2;
+  await assert.rejects(Reader.prepareDocument(f.doc, profileUrl), /일부 내용만 가져오지/);
+});
+
+test("collapsed episode waits for finite expanded geometry after React section replacement", async () => {
+  const f = expansionFixture({ expandedMaxHeight: "2606px", replaceSection: true, expansionDelay: 70 });
+  const collapsedSection = f.section;
+  await Reader.prepareDocument(f.doc, profileUrl);
+  assert.equal(f.clicks(), 1);
+  assert.notEqual(f.section, collapsedSection);
+  assert.equal(f.section.style.maxHeight, "2606px");
+  assert.equal(f.section.clientHeight, f.section.scrollHeight);
+  await Reader.prepareDocument(f.doc, profileUrl);
+  assert.equal(f.clicks(), 1);
+});
+
+test("unknown geometry keeps a finite height cap blocked without an expand control", async () => {
+  for (const height of [undefined, 0, NaN]) {
+    const f = expansionFixture({ geometry: false, button: false });
+    f.section.clientHeight = height;
+    f.section.scrollHeight = 2606;
+    await assert.rejects(Reader.prepareDocument(f.doc, profileUrl), /일부 내용만 가져오지/);
+    assert.equal(f.clicks(), 0);
+  }
+});
+
+test("episode still overflowing after expansion is rejected whole", async () => {
+  const f = expansionFixture({ expand: false });
+  await assert.rejects(Reader.prepareDocument(f.doc, profileUrl), /끝까지 펼치지 못했습니다/);
+  assert.equal(f.clicks(), 1);
 });

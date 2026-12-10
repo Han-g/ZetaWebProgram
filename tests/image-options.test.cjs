@@ -159,6 +159,57 @@ async function readyForRequests(harness) {
   fire("image-prompt", "input", "은빛 머리의 캐릭터, 차분한 표정");
 }
 
+test("image input warns in red above 15,000 without disabling requests and clears the warning at the boundary", async () => {
+  for (const providerId of ["google", "openai"]) {
+    const h = setup();
+    await settle();
+    await readyForRequests(h);
+    if (providerId === "openai") {
+      h.state.credentials.openai.hasKey = true;
+      h.state.permissions.add(Core.getProvider("openai").origin);
+      h.fire("provider", "change", "openai"); await settle();
+      h.fire("settings-form", "submit"); await settle();
+    }
+    const text = "설".repeat(15001);
+    h.fire("image-prompt", "input", text);
+    assert.equal(h.elements["prompt-count"].classes.has("error"), true);
+    assert.match(h.elements["prompt-count"].textContent, /15,001 \/ 권장 15,000자 · 1자 초과/);
+    assert.equal(h.elements["generate-image"].disabled, false);
+    h.fire("generation-form", "submit"); await settle();
+    const request = h.state.networkRequests.find(item => item.kind === "generate");
+    assert.equal(request.payload.prompt, text);
+    assert.equal(request.payload.providerId, providerId);
+    assert.equal(h.elements["image-prompt"].value, text);
+    h.fire("image-prompt", "input", "설".repeat(15000));
+    assert.equal(h.elements["prompt-count"].classes.has("error"), false);
+    assert.equal(h.elements["generate-image"].disabled, false);
+  }
+});
+
+test("image input reports real transport limits separately from its advisory warning", async () => {
+  const h = setup();
+  await settle();
+  await readyForRequests(h);
+  h.fire("image-prompt", "input", "설".repeat(60001));
+  assert.equal(h.elements["generate-image"].disabled, true);
+  assert.match(h.elements["generation-readiness"].textContent, /60,000.*전송/);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests.length, 0);
+
+  h.state.credentials.openai.hasKey = true;
+  h.state.permissions.add(Core.getProvider("openai").origin);
+  h.fire("provider", "change", "openai"); await settle();
+  h.fire("settings-form", "submit"); await settle();
+  const overhead = Api.analyzePromptLength({ providerId: "openai", operation: "generate", prompt: "" }).transmittedChars;
+  h.fire("image-prompt", "input", "설".repeat(32000 - overhead));
+  assert.equal(h.elements["generate-image"].disabled, false);
+  h.fire("image-prompt", "input", "설".repeat(32001 - overhead));
+  assert.equal(h.elements["generate-image"].disabled, true);
+  assert.match(h.elements["generation-readiness"].textContent, /작업 안내.*32,000/);
+  h.fire("generation-form", "submit"); await settle();
+  assert.equal(h.state.networkRequests.length, 0);
+});
+
 function referenceFile(harness, { type = "image/png", size, name = "reference.png", bytes = Buffer.from(pngBase64, "base64") } = {}) {
   harness.elements["reference-file"].files = [{ type, size: size ?? bytes.length, name,
     arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) }];

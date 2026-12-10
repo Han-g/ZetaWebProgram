@@ -7,7 +7,7 @@
   "use strict";
   const CUSTOM_LIMIT = 80;
   const BLOCK_LABEL = "[선택한 기본 조건]";
-  const FIELD_KEYS = ["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
   const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
   const unsafeText = /[\u0000-\u001f\u007f]/;
   function group(key, label, field, choices) {

@@ -7,10 +7,10 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Prompt) {
   "use strict";
   const SCHEMA_VERSION = 1;
-  const FIELD_KEYS = ["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
   const RECOMMENDATION_KEYS = ["appearance", "personality", "ability"];
   const DESIGN_KEYS = ["id", "title", "requestId", "referenceSummary", "rationale", "uncertainties"];
-  const INPUT_KEYS = ["fields", "recommendation", "selectedDesign", "sources", "profileImages", "imagePrompt"];
+  const INPUT_KEYS = ["fields", "recommendation", "selectedDesign", "sources", "profileImages", "imagePrompt", "creativity"];
   const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
   function allowed(value, keys) {
     if (!plain(value) || Object.keys(value).some(key => !keys.includes(key))) {
@@ -79,13 +79,15 @@
       throw new TypeError("확장 프로그램 버전을 확인할 수 없습니다. 확장 프로그램 설정 화면에서 다시 시도해 주세요.");
     }
     const fields = Object.fromEntries(FIELD_KEYS.map(key => [key,
-      text(value.fields[key] ?? "", ["concept", "worldbook", "character"].includes(key) ? Prompt.MAX_SOURCE_CHARS : 40000, key)]));
-    if (["concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > Prompt.MAX_SOURCE_CHARS) {
+      text(value.fields[key] ?? "", ["episode", "concept", "worldbook", "character"].includes(key) ? Prompt.MAX_SOURCE_CHARS : 40000, key)]));
+    if (["episode", "concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > Prompt.MAX_SOURCE_CHARS) {
       throw new RangeError("참고 자료 합계가 40,000자를 넘습니다. 내용을 자동으로 자르지 않았습니다.");
     }
     const recommendation = Object.fromEntries(RECOMMENDATION_KEYS.map(key => [key,
       text(value.recommendation[key] ?? "", 40000, `추천 ${key}`)]));
     const sources = Prompt.normalizeSources(value.sources);
+    const creativity = Object.hasOwn(value, "creativity") ? value.creativity : "balanced";
+    if (!["faithful", "balanced", "expansive"].includes(creativity)) throw new TypeError("창작 범위의 내보내기 형식을 확인해 주세요.");
     const selectedDesign = normalizeDesign(value.selectedDesign);
     const promptFields = selectedDesign ? { ...fields,
       concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${selectedDesign.referenceSummary.concept}`,
@@ -97,7 +99,7 @@
     }
     const document = {
       kind: "zeta-character-design", schemaVersion: SCHEMA_VERSION, exportedAt, extensionVersion,
-      fields, recommendation, selectedDesign, sources,
+      fields, recommendation, selectedDesign, sources, creativity,
       profileImages: normalizeImages(value.profileImages ?? [], sources),
       referenceNotice: "프로필 이미지는 수집한 공개 URL 목록입니다. 이미지 파일이나 API 첨부 상태를 포함하지 않으며 링크 자동 열람을 보장하지 않습니다.",
       lorebookNotice: "설정집은 링크만 수집하며 본문을 자동으로 읽지 않습니다. fields.worldbook에는 수집한 링크·안내와 사용자가 직접 제공한 텍스트가 들어갈 수 있습니다. 링크의 본문이나 그 열람 여부를 이 파일이 증명하지 않으며, 현재 API는 링크 본문을 자동으로 읽지 않습니다.",

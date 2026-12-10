@@ -47,17 +47,26 @@
   byId("cancel-request").disabled = true;
   byId("generation-form").setAttribute("aria-busy", "false");
   byId("generation-form").addEventListener("submit", event => { event.preventDefault(); paidSubmissions++; });
-  const sourceFields = ["concept", "worldbook", "character"], targetFields = ["target", "appearance", "scene", "constraints"];
+  const sourceFields = ["episode", "concept", "worldbook", "character"], targetFields = ["target", "appearance", "scene", "constraints"];
   for (const key of targetFields) byId(`prompt-${key}`).addEventListener("input", () => targetEvents.push(key));
   const fields = () => Object.fromEntries([...sourceFields, ...targetFields].map(key => [key, byId(`prompt-${key}`).value]));
-  const set = (id, value) => { byId(id).value = value; byId(id).dispatchEvent(new Event("input", { bubbles: true })); };
-  const click = id => byId(id).click();
+  // Follow the same visible tab/disclosure path as a user before editing.
+  function reveal(element) {
+    const panel = element.closest("[data-workspace-panel]");
+    if (panel && !ZetaCharacterWorkspaceUI.open(panel.dataset.workspacePanel)) throw new Error("요청 중 숨겨진 탭의 조작 시도");
+    for (let node = element.parentElement; node; node = node.parentElement) {
+      if (node.tagName === "DETAILS") node.open = true;
+    }
+  }
+  const set = (id, value) => { reveal(byId(id)); byId(id).value = value; byId(id).dispatchEvent(new Event("input", { bubbles: true })); };
+  const click = id => { reveal(byId(id)); byId(id).click(); };
   const sourceUrls = [
     { label: "캐릭터 설정", url: "https://zeta-ai.io/ko/plots/design-fixture/profile" },
     ...Array.from({ length: 5 }, (_, n) => ({ label: "설정집", url: `https://zeta-ai.io/ko/lorebooks/design-${n + 1}` }))
   ];
   const imported = {
     fields: {
+      episode: "항구의 밤, 길을 잃은 방문자가 기록관과 만난다.",
       concept: "은빛 항구의 기록관과 탐험가가 공존하는 도시. 마법은 존재하지 않는다.",
       worldbook: ["설정집 링크만 수집했습니다. 본문은 읽지 않았습니다.",
         ...sourceUrls.slice(1).map((source, index) => `설정집 ${index + 1}: ${source.url}`)].join("\n"),
@@ -84,9 +93,9 @@
   function selectSecond() {
     const button = byId("design-candidates").querySelector('[data-design-candidate-id="fixture-2"]');
     if (!button) throw new Error("두 번째 유형 선택 버튼이 없음");
-    button.click();
+    reveal(button); button.click();
   }
-  function submitImagePrompt() { byId("local-prompt-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }
+  function submitImagePrompt() { reveal(byId("build-local-prompt")); byId("local-prompt-form").dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); }
   window.addEventListener("load", async () => {
     const results = [];
     const assert = (condition, message) => { if (!condition) throw new Error(message); };
@@ -126,15 +135,17 @@
     await check("명시적 추천 적용은 캐릭터·외형·성격·능력과 프로필 입력 변경 이벤트에 연결", async () => {
       const eventsBefore = targetEvents.length;
       click("apply-design-candidate");
-      for (const key of targetFields) assert(fields()[key] === selected[key], `${key} 필드 적용 불일치`);
+      for (const key of ["appearance", "scene", "constraints"]) assert(fields()[key] === selected[key], `${key} 필드 적용 불일치`);
+      assert(fields().target.includes("이름: 새인물2") && fields().target.includes("역할·직업: 항구의 기록 협력자"), "이름·역할 누락");
+      assert(fields().target.includes(`성격·말투: ${selected.personality}`) && fields().target.includes(`능력·특기: ${selected.ability}`), "성격·능력 본문 동기화 누락");
       for (const key of ["appearance", "personality", "ability"]) assert(byId(`recommendation-${key}`).value === selected[key], `${key} 추천 덮어쓰기`);
       assert(targetEvents.length - eventsBefore === 4, "프로필 미리보기 무효화에 필요한 input 이벤트 누락");
       for (const key of sourceFields) assert(fields()[key] === imported.fields[key], "가져온 원문 변경");
       assert(imageImports.length === 1, "추천 적용이 이미지 참조를 교체함");
     });
-    await check("긴 원문은 보존하고 선택한 추천·요약·5개 링크로 6,000자 이내 이미지 요청문 생성", async () => {
+    await check("긴 원문은 보존하고 선택한 추천·요약·5개 링크로 요약 이미지 요청문 생성 및 15,000자 권장 표시", async () => {
       const before = JSON.stringify(fields()), budget = byId("prompt-budget-total").textContent;
-      assert(/^총 [\d,]+ \/ 6,000자/.test(budget), "생성 전 총 글자 수 표시 누락");
+      assert(/^총 [\d,]+ \/ 15,000자/.test(budget), "생성 전 총 글자 수 표시 누락");
       assert(!byId("prompt-budget-details").hidden && byId("prompt-budget-parts").children.length > 0, "항목별 분량 표시 누락");
       assert(byId("prompt-budget-note").textContent.includes("같은 외형은 한 번"), "정확히 중복된 외형 안내 누락");
       submitImagePrompt();
@@ -181,7 +192,8 @@
     await check("참고 설정 변경은 이전 요청문 복사와 선택 요약의 이미지 재사용을 차단", async () => {
       const beforeCopies = copied.length, original = fields().concept;
       set("prompt-concept", `${original}\n새 제약: 항구 밖 이동 금지.`);
-      assert(byId("copy-design-request").disabled && byId("parse-design-response").disabled, "변경된 출처의 요청문 계속 사용 가능");
+      assert(byId("copy-design-request").disabled && !byId("parse-design-response").disabled,
+        "변경된 출처의 요청문 복사 차단 또는 명시적 공통 JSON 불러오기 실패");
       assert(byId("copy-local-prompt").disabled && byId("apply-local-prompt").disabled, "변경된 출처의 이미지 요청문 계속 사용 가능");
       submitImagePrompt();
       assert(byId("copy-local-prompt").disabled, "이전 요약을 조용히 재사용함");

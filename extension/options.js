@@ -64,6 +64,11 @@
       && permission === true && !ui["api-key"].value.trim();
   }
 
+  function promptBudget() {
+    return Api.analyzePromptLength({ providerId: draft?.providerId, operation: draft ? currentProfile().operation : "generate",
+      prompt: ui["image-prompt"].value });
+  }
+
   function generationProblem() {
     if (!draft) return "설정을 먼저 불러와 주세요.";
     if (!imageService) return "이미지 모듈을 불러오지 못했습니다. 확장을 새로고침하고 설정 화면을 다시 열어 주세요.";
@@ -73,16 +78,14 @@
     if (permission !== true) return "선택한 제공자의 API 접속을 허용해 주세요.";
     if (profileAutoUse && (profileJob || !profileLoaded)) return "프로필 이미지를 불러오는 중이거나 불러오지 못했습니다. 다시 시도하거나 프로필 이미지 참조를 해제해 주세요.";
     if (profileAutoUse && (referenceKind !== "profile" || currentProfile().operation !== "reference")) return "프로필 이미지 참조 작업을 준비 중입니다. 선택 설정과 이미지 안내를 확인해 주세요.";
-    const prompt = ui["image-prompt"].value.trim();
-    if (!prompt) return "이미지 요청문을 입력해 주세요.";
-    if (prompt.length > 6000) return "이미지 요청문은 6,000자 이내로 입력해 주세요.";
+    const budget = promptBudget();
+    if (budget.errorCode) return budget.errorMessage;
     if (currentProfile().operation !== "generate" && !referenceImage) return "참조·수정할 이미지 1장을 선택해 주세요.";
     return "아래 버튼을 누르면 표시된 제공자로 유료 요청을 1회 전송합니다.";
   }
 
   function generationReady() {
-    const prompt = ui["image-prompt"].value.trim();
-    return requestReady() && !!prompt && prompt.length <= 6000
+    return requestReady() && !promptBudget().errorCode
       && (!profileAutoUse || (!profileJob && !!profileLoaded && referenceKind === "profile" && currentProfile().operation === "reference"))
       && (currentProfile().operation === "generate" || referenceImage !== null);
   }
@@ -178,7 +181,12 @@
   }
 
   function renderGeneration() {
-    ui["prompt-count"].textContent = `${ui["image-prompt"].value.length.toLocaleString("ko-KR")} / 6,000자`;
+    if (Api?.analyzePromptLength) {
+      const budget = promptBudget();
+      ui["prompt-count"].textContent = `${budget.totalChars.toLocaleString("ko-KR")} / 권장 ${budget.limit.toLocaleString("ko-KR")}자`
+        + (budget.excessChars ? ` · ${budget.excessChars.toLocaleString("ko-KR")}자 초과 · 내용은 유지됩니다.` : "");
+      ui["prompt-count"].classList.toggle("error", !budget.withinLimit);
+    }
     if (!draft) return;
     const provider = currentProvider(), profile = currentProfile(), model = Core.getModel(provider.id, profile.modelId);
     const operation = Core.OPERATIONS.find(item => item.id === profile.operation);

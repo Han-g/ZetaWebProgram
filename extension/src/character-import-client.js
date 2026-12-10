@@ -20,7 +20,7 @@
   Promise.resolve().then(() => chrome.runtime.sendMessage({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token: match[1] }))
     .then(response => {
       if (!response?.ok || !response.context) {
-        show("전달할 설정이 만료되었거나 이미 사용되었습니다. 제타 프로필에서 ‘설정 정보 불러오기’를 다시 눌러 주세요.", true);
+        show("전달할 설정이 만료되었거나 이미 사용되었습니다. 제타 프로필에서 ‘설정 불러오기’를 다시 눌러 주세요.", true);
         return;
       }
       // Import UI preserves any edits started while the worker response was pending.

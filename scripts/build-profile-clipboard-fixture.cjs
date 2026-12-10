@@ -15,7 +15,7 @@ const banner = `<aside id="clipboard-fixture-banner" style="max-width:760px;marg
   <p id="clipboard-fixture-result" role="status">이미지 붙여넣기 대기</p>
   <img id="clipboard-fixture-pasted-image" alt="클립보드에서 붙여넣은 실제 이미지" hidden style="max-width:100%;max-height:360px;object-fit:contain">
 </aside>`;
-const fixtureStyle = `<style>main { max-width:760px!important; padding-top:0!important; } main > :not(#profile-image-card) { display:none!important; } #profile-image-card { margin:0!important; } .profile-image-preview-wrap img { max-height:160px!important; } #profile-image-card > p:last-child { display:none; }</style>`;
+const fixtureStyle = `<style>main { max-width:760px!important; padding-top:0!important; } main > :not(#workspace-images) { display:none!important; } #workspace-images { display:block!important; } #profile-image-card { margin:0!important; } .profile-image-preview-wrap img { max-height:160px!important; } #profile-image-card > p:last-child { display:none; }</style>`;
 const html = input.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "")
   .replace(/href="options\.css"/, 'href="../extension/options.css"')
   .replace(/<title>[\s\S]*?<\/title>/, "<title>이미지 클립보드 통합 테스트</title>")

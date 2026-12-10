@@ -83,6 +83,60 @@ test("restored profile edits survive target inspection but never restore a stale
   assert.match(h.el["profile-draft-description"].value, /새로운 설정/);
 });
 
+test("rechecking a target preserves direct preview edits and deliberately blank name fields", async () => {
+  const h = setup(); await h.prepare();
+  h.fire("profile-draft-name", "input", "직접 고친 이름");
+  h.fire("profile-draft-description", "input", "사용자가 줄인 설명\n편집 그대로");
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-name"].value, "직접 고친 이름");
+  assert.equal(h.el["profile-draft-description"].value, "사용자가 줄인 설명\n편집 그대로");
+  assert.equal(h.el["profile-apply"].disabled, false);
+  h.fire("profile-draft-name", "input", "");
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-name"].value, "");
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.at(-1).draft, { name: "", description: "사용자가 줄인 설명\n편집 그대로" });
+});
+
+test("failed inspection and expired application retries retain the current edited preview", async () => {
+  let failInspect = true, failApply = true;
+  const h = setup({ sendMessage: async message => {
+    if (message.type === "ZETA_PROFILE_EDITOR_INSPECT") {
+      if (failInspect) { failInspect = false; return { ok: false, error: "편집창을 열어 주세요." }; }
+      return { ok: true, target: destination() };
+    }
+    if (failApply) { failApply = false; return { ok: false, error: "적용 대상이 만료되었습니다. 다시 확인해 주세요." }; }
+    return { ok: true, applied: true, saved: false };
+  } });
+  await h.prepare();
+  assert.equal(h.el["profile-apply"].disabled, true);
+  h.fire("profile-draft-name", "input", "실패 뒤 편집한 이름");
+  h.fire("profile-draft-description", "input", "실패 뒤 다듬은 설명");
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-description"].value, "실패 뒤 다듬은 설명");
+  h.fire("profile-apply", "click"); await settle();
+  assert.match(h.el["profile-apply-status"].textContent, /만료/);
+  h.fire("profile-prepare", "click"); await settle();
+  assert.equal(h.el["profile-draft-name"].value, "실패 뒤 편집한 이름");
+  assert.equal(h.el["profile-draft-description"].value, "실패 뒤 다듬은 설명");
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.at(-1).draft, { name: "실패 뒤 편집한 이름", description: "실패 뒤 다듬은 설명" });
+});
+
+test("only a changed character source regenerates an edited preview, including silent programmatic source changes", async () => {
+  for (const dispatch of [true, false]) {
+    const h = setup(); await h.prepare();
+    h.fire("profile-draft-description", "input", "예전 인물에 맞춰 편집");
+    const next = "이름: 새 인물\n성격·말투: 활발한 항해사";
+    if (dispatch) h.fire("prompt-target", "input", next);
+    else h.el["prompt-target"].value = next;
+    h.fire("profile-prepare", "click"); await settle();
+    assert.equal(h.el["profile-draft-name"].value, "새 인물");
+    assert.match(h.el["profile-draft-description"].value, /활발한 항해사/);
+    assert.ok(!h.el["profile-draft-description"].value.includes("예전 인물"));
+  }
+});
+
 test("a draft restored before profile-controller initialization retains its edits on prepare", async () => {
   const h = setup({ initialPreview: { name: "먼저 복원한 이름", description: "먼저 복원한 설명" } });
   assert.equal(h.el["profile-apply"].disabled, true);

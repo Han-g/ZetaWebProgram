@@ -1,0 +1,19 @@
+"use strict";
+const fs = require("node:fs"), path = require("node:path");
+const root = path.resolve(__dirname, "..");
+const input = fs.readFileSync(path.join(root, "extension/options.html"), "utf8");
+const banner = `<aside style="max-width:1024px;margin:20px auto;padding:18px;border:2px solid #446450;border-radius:12px;background:#122c23;color:#d1fae5">
+  <h1 style="font-size:22px">작업 탭 · 초안 · 이미지 · API 통합 테스트</h1>
+  <p>실제 화면과 컨트롤러를 실행합니다. 테스트 그림과 메모리 저장소·가짜 API만 사용합니다.</p>
+  <p id="workspace-fixture-summary" role="status">실행 중…</p>
+  <ol id="workspace-fixture-results"></ol>
+</aside>`;
+let html = input.replace(/href="options\.css"/, 'href="../extension/options.css"')
+  .replace(/<title>[\s\S]*?<\/title>/, "<title>작업 탭 통합 테스트 · 실행 중</title>")
+  .replace("<body>", `<body>\n${banner}`)
+  .replace(/<script src="([^"]+)"/g, '<script src="../extension/$1"');
+html = html.replace(/(<script src="\.\.\/extension\/[^\"]+")/, '<script src="workspace-fixture.browser.js"></script>\n  $1')
+  .replace('<script src="../extension/src/profile-image-loader.js"></script>', '<script src="../extension/src/profile-image-loader.js"></script>\n  <script src="workspace-fixture.browser.js" data-phase="loader"></script>')
+  .replace('<script src="../extension/options.js">', '<script src="workspace-fixture.browser.js" data-phase="services"></script>\n  <script src="../extension/options.js">');
+fs.writeFileSync(path.join(root, "tests/workspace-fixture.html"), html);
+console.log("Built tests/workspace-fixture.html from extension/options.html");

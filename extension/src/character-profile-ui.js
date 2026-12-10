@@ -8,12 +8,15 @@
   const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   if (ids.some(id => !ui[id])) return;
   // The async draft restore may have populated the preview before this script loaded.
-  let target = null, preparedInputs = "", activeJob = null, serial = 0, restoredPreview = !ui["profile-preview"].hidden;
+  let target = null, preparedInputs = "", activeJob = null, serial = 0;
   const available = !!Core?.fromFields && !!Core?.normalizeDraft && typeof globalThis.chrome?.runtime?.sendMessage === "function";
   const sourceFields = () => Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value]));
   const fingerprint = () => JSON.stringify(sourceFields());
   const previewDraft = () => ({ name: ui["profile-draft-name"].value, description: ui["profile-draft-description"].value });
   const current = () => !!target && preparedInputs === fingerprint();
+  // Target discovery can expire or fail independently of the editable preview.
+  // Keep that preview while its source fields are unchanged, including blank user edits.
+  let previewInputs = ui["profile-preview"].hidden ? null : fingerprint();
 
   function message(text, error = false) {
     ui["profile-apply-status"].textContent = text;
@@ -66,11 +69,13 @@
   ui["profile-prepare"].addEventListener("click", async () => {
     if (!available || activeJob) return;
     target = null; preparedInputs = "";
+    const preservePreview = !ui["profile-preview"].hidden && previewInputs === fingerprint();
     let draft;
-    try { draft = restoredPreview ? previewDraft() : Core.fromFields(sourceFields()); }
+    try { draft = preservePreview ? previewDraft() : Core.fromFields(sourceFields()); }
     catch (error) {
       ui["profile-preview"].hidden = true;
       ui["profile-draft-name"].value = ""; ui["profile-draft-description"].value = "";
+      previewInputs = null;
       ui["profile-target-info"].textContent = "";
       message(errorMessage(error, "‘내가 만들 캐릭터’의 작성 내용을 확인해 주세요."), true); update(); return;
     }
@@ -79,6 +84,7 @@
     ui["profile-draft-name"].value = draft.name;
     ui["profile-draft-description"].value = draft.description;
     ui["profile-preview"].hidden = false;
+    previewInputs = job.source;
     ui["profile-target-info"].textContent = "열린 대화 프로필 편집창을 확인하고 있습니다.";
     message("적용할 내용을 미리보기로 정리했습니다. 아직 제타 입력칸은 변경하지 않았습니다."); update();
     try {
@@ -86,10 +92,10 @@
       if (activeJob !== job || job.source !== fingerprint()) return;
       if (!validTarget(result.target)) throw new Error("프로필 편집창의 응답 형식을 확인하지 못했습니다. 다시 준비해 주세요.");
       target = { ...result.target }; preparedInputs = job.source;
-      if (!draft.name) ui["profile-draft-name"].value = target.name;
+      if (!preservePreview && !draft.name) ui["profile-draft-name"].value = target.name;
       ui["profile-target-info"].textContent = `${target.label} · 기존 이름: ${target.name || "비어 있음"} · 기존 설명 ${target.descriptionChars.toLocaleString("ko-KR")}자. 아래에서 작성한 칸의 기존 입력을 교체합니다.`;
       const problem = draftProblem();
-      message(problem || "미리보기를 확인하거나 수정한 뒤 ‘기존 입력을 교체해 채우기’를 누르세요. 제타의 저장·선택 버튼은 직접 눌러야 합니다.", !!problem);
+      message(problem || "미리보기를 확인하거나 수정한 뒤 ‘제타 입력칸 교체’를 누르세요. 제타의 저장·선택 버튼은 직접 눌러야 합니다.", !!problem);
     } catch (error) {
       if (activeJob !== job) return;
       target = null; ui["profile-target-info"].textContent = "적용할 편집창을 확인하지 못했습니다.";
@@ -102,13 +108,12 @@
   });
 
   for (const key of fields) ui[`prompt-${key}`].addEventListener("input", () => {
-    restoredPreview = false;
     if (!target && !activeJob && !preparedInputs) return;
     target = null;
     if (activeJob?.kind === "inspect") activeJob = null;
     message(activeJob?.kind === "apply"
       ? "적용 요청 중 작성 내용이 바뀌었습니다. 진행 중인 요청은 클릭 당시의 미리보기를 사용합니다."
-      : "작성 내용이 바뀌어 이전 적용 대상을 해제했습니다. ‘열린 프로필에 적용 준비’를 다시 눌러 주세요.", true);
+      : "작성 내용이 바뀌어 이전 적용 대상을 해제했습니다. ‘적용 대상 확인’를 다시 눌러 주세요.", true);
     update();
   });
   globalThis.ZetaCharacterProfileUI = Object.freeze({
@@ -117,12 +122,12 @@
     refreshFromFields() {
       if (activeJob?.kind === "apply") return false;
       const draft = Core.fromFields(sourceFields());
-      activeJob = null; target = null; preparedInputs = ""; restoredPreview = false;
+      activeJob = null; target = null; preparedInputs = ""; previewInputs = fingerprint();
       ui["profile-draft-name"].value = draft.name;
       ui["profile-draft-description"].value = draft.description;
       ui["profile-preview"].hidden = false;
       ui["profile-target-info"].textContent = "재작성한 캐릭터로 갱신한 프로필 미리보기입니다.";
-      message("역할·배경을 포함한 수정 내용을 반영했습니다. 확인한 뒤 ‘열린 프로필에 적용 준비’를 눌러 적용 대상을 연결하세요.");
+      message("역할·배경을 포함한 수정 내용을 반영했습니다. 확인한 뒤 ‘적용 대상 확인’를 눌러 적용 대상을 연결하세요.");
       update(); return true;
     },
     restoreDraft(value) {
@@ -132,9 +137,9 @@
       ui["profile-draft-name"].value = value.name;
       ui["profile-draft-description"].value = value.description;
       ui["profile-preview"].hidden = !value.visible;
-      restoredPreview = value.visible;
+      previewInputs = value.visible ? fingerprint() : null;
       ui["profile-target-info"].textContent = value.visible ? "보관한 프로필 미리보기입니다. 열린 제타 편집창은 다시 확인해야 합니다." : "";
-      if (value.visible) message("이름·설명 편집 내용을 복원했습니다. ‘열린 프로필에 적용 준비’를 누르면 이 내용을 유지한 채 적용 대상을 다시 확인합니다.");
+      if (value.visible) message("이름·설명 편집 내용을 복원했습니다. ‘적용 대상 확인’를 누르면 이 내용을 유지한 채 적용 대상을 다시 확인합니다.");
       update();
       return true;
     }
@@ -148,7 +153,7 @@
   });
   ui["profile-apply"].addEventListener("click", async () => {
     if (!available || activeJob) return;
-    if (!current()) { target = null; message("작성 내용이나 적용 대상이 바뀌었습니다. ‘열린 프로필에 적용 준비’를 다시 눌러 주세요.", true); update(); return; }
+    if (!current()) { target = null; message("작성 내용이나 적용 대상이 바뀌었습니다. ‘적용 대상 확인’를 다시 눌러 주세요.", true); update(); return; }
     let draft;
     try { draft = validatedDraft(); }
     catch (error) { message(errorMessage(error, "프로필 미리보기를 확인해 주세요."), true); update(); return; }

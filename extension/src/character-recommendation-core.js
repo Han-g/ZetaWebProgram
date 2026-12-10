@@ -10,8 +10,8 @@
 
   const MAX_SOURCE_CHARS = 40000;
   const MAX_RECOMMENDATION_CHARS = 600;
-  const FIELDS = Object.freeze(["concept", "worldbook", "character", "target", "appearance", "scene", "constraints"]);
-  const LIMITS = Object.freeze({ concept: MAX_SOURCE_CHARS, worldbook: MAX_SOURCE_CHARS, character: MAX_SOURCE_CHARS,
+  const FIELDS = Object.freeze(["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"]);
+  const LIMITS = Object.freeze({ episode: MAX_SOURCE_CHARS, concept: MAX_SOURCE_CHARS, worldbook: MAX_SOURCE_CHARS, character: MAX_SOURCE_CHARS,
     target: 1200, appearance: 600, scene: 500, constraints: 500 });
 
   function normalize(value) {
@@ -26,8 +26,8 @@
       if (text.trim().length > LIMITS[key]) throw new RangeError("추천 입력의 글자 한도를 초과했습니다. 원문을 자동으로 자르지 않습니다.");
       input[key] = Prompt.cleanCharacterField(key, text);
     }
-    const sourceLength = input.concept.length + input.worldbook.length + input.character.length;
-    if (!sourceLength) throw new Error("기본 컨셉, 설정집, 기존 등장인물 중 하나 이상을 불러오거나 입력해 주세요.");
+    const sourceLength = input.episode.length + input.concept.length + input.worldbook.length + input.character.length;
+    if (!sourceLength) throw new Error("에피소드, 소개, 설정집, 기존 등장인물 중 하나 이상을 불러오거나 입력해 주세요.");
     if (sourceLength > MAX_SOURCE_CHARS) throw new RangeError("참고 자료는 합계 40,000자 이내여야 합니다. 원문을 자동으로 자르지 않습니다.");
     if (!input.target) throw new Error("만들 캐릭터의 역할·성격·관계를 먼저 입력해 주세요.");
     return input;
@@ -170,7 +170,7 @@
       .map(line => line.replace(/https?:\/\/[^\s<>"']+/gi, "").trim())
       .filter(line => line && !/^설정집\s+\d+:\s*$/.test(line) && !/^출처:\s*$/.test(line)
         && !/^\[(?:연결 )?설정집(?: \d+)?\]$/.test(line)).join("\n");
-    const world = `${input.concept}\n${worldbookText}`;
+    const world = `${input.episode}\n${input.concept}\n${worldbookText}`;
     const role = ROLES.find(item => item.match.test(input.target));
     const era = chooseEra(world);
     const warnings = ["키워드와 역할을 조합한 로컬 추천 초안입니다. 문맥 전체의 모순이나 설정 준수를 자동으로 판단하지는 않습니다. 사용자 지정 특성과 세계관의 명시적 제한을 우선합니다."];

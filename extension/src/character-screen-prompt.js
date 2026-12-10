@@ -32,10 +32,11 @@
       try {
         const identity = getIdentity(), initial = readCurrent(), stamp = signature(initial);
         if (!["profile", "lorebook"].includes(initial.kind)) {
-          throw new Error("현재 화면은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 정보 불러오기’를 누르세요.");
+          throw new Error("현재 화면은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 불러오기’를 누르세요.");
         }
         const sourceUrl = canonicalUrl(initial.sourceUrl, initial.kind);
-        const fields = { concept: initial.kind === "profile" ? initial.fields.concept || "" : "",
+        const fields = { episode: initial.kind === "profile" ? initial.fields.episode || "" : "",
+          concept: initial.kind === "profile" ? initial.fields.concept || "" : "",
           worldbook: "", character: initial.kind === "profile" ? initial.fields.character || "" : "" };
         const sources = [{ label: initial.kind === "profile" ? "캐릭터 프로필" : "설정집", url: sourceUrl }];
         const warnings = [...initial.warnings];
@@ -59,10 +60,13 @@
           throw new Error("읽는 동안 페이지나 설정 내용이 바뀌었습니다. 현재 화면에서 다시 눌러 주세요.");
         }
         if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
-          throw new RangeError("프로필 소개·캐릭터 설정과 참고 링크의 합계가 40,000자를 초과했습니다. 설정집 본문은 수집하지 않았으며, 읽은 내용을 잘라내지 않았습니다.");
+          throw new RangeError("프로필 소개·캐릭터 설정·에피소드와 참고 링크의 합계가 40,000자를 초과했습니다. 설정집 본문은 수집하지 않았으며, 읽은 내용을 잘라내지 않았습니다.");
         }
-        for (const [key, label] of [["concept", "소개·기본 컨셉"], ["worldbook", "설정집"], ["character", "캐릭터 설정"]]) {
-          if (!fields[key]) warnings.push(`${label} 미확인: 이 항목은 프롬프트에 포함하지 않았습니다.`);
+        if (initial.kind === "profile" && !fields.episode && !warnings.some(text => text.includes("에피소드"))) {
+          warnings.push("에피소드 본문을 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러오거나 에피소드 칸에 직접 붙여 넣어 주세요.");
+        }
+        if (initial.kind === "profile" && !Object.values(fields).some(text => text.trim())) {
+          throw new Error(warnings.find(text => text.includes("에피소드")) || "에피소드를 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러와 주세요.");
         }
         const result = { fields, sources, warnings: [...new Set(warnings)] };
         if (initial.kind === "profile" && initial.profileImage) result.profileImage = { ...initial.profileImage };

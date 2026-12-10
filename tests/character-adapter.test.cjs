@@ -5,7 +5,7 @@ const Adapter = require("../extension/src/character-adapter.js");
 const Prompts = require("../extension/src/character-screen-prompt.js");
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const lorebook = "https://zeta-ai.io/ko/lorebooks/example";
-function fixture({ frame = false, send } = {}) {
+function fixture({ frame = false, send, prepare } = {}) {
   const state = { reads: [], sends: [], listeners: new Set(), events: new Map(), mounts: 0, open: false, destroyed: false,
     source: { kind: "profile", sourceUrl: profile, fields: { concept: "왕국", worldbook: "", character: "기록관" }, warnings: [], lorebookUrls: [] } };
   const win = { location: { href: profile }, addEventListener(name, fn) { state.events.set(name, fn); }, removeEventListener(name) { state.events.delete(name); } };
@@ -15,7 +15,8 @@ function fixture({ frame = false, send } = {}) {
   }, async sendMessage(message) { state.sends.push(structuredClone(message)); return send ? send(message) : { ok: true, opened: true }; } } };
   Object.defineProperty(chromeApi, "storage", { get() { throw new Error("Page must not access storage"); } });
   const instance = Adapter.install({ doc: {}, win, chromeApi, prompts: Prompts,
-    reader: { readDocument(_doc, url) { state.reads.push(url); return structuredClone(state.source); } },
+    reader: { prepareDocument: prepare ? (_doc, url) => prepare(state, url) : undefined,
+      readDocument(_doc, url) { state.reads.push(url); return structuredClone(state.source); } },
     panels: { mount(callbacks) { state.mounts++; state.callbacks = callbacks; return {
       setOpen(value) { state.open = value; }, destroy() { state.destroyed = true; }
     }; } } });
@@ -115,4 +116,38 @@ test("retired body-read messages never scan the page and standalone lorebooks us
   assert.equal(f.state.destroyed, true);
   assert.equal(f.state.listeners.size, 0);
   await assert.rejects(f.instance.collect(), /연결이 종료/);
+});
+
+test("episode preparation completes before reading and blocks duplicate reveal actions", async () => {
+  let finish, prepares = 0;
+  const f = fixture({ prepare: async state => {
+    prepares++;
+    await new Promise(resolve => { finish = resolve; });
+    state.source.fields.episode = "펼쳐진 에피소드의 마지막 대사까지";
+  } });
+  const pending = f.instance.collect();
+  assert.equal(prepares, 1);
+  assert.equal(f.state.reads.length, 0);
+  await assert.rejects(f.instance.collect(), /읽는 중/);
+  assert.equal(prepares, 1);
+  finish();
+  assert.equal((await pending).fields.episode, "펼쳐진 에피소드의 마지막 대사까지");
+});
+
+test("episode preparation failure preserves the source and never opens an incomplete handoff", async () => {
+  const f = fixture({ prepare: async () => { throw new Error("에피소드를 끝까지 펼치지 못했습니다."); } });
+  const before = structuredClone(f.state.source);
+  await assert.rejects(f.state.callbacks.onImport(), /에피소드/);
+  assert.deepEqual(f.state.reads, []);
+  assert.deepEqual(f.state.sends, []);
+  assert.deepEqual(f.state.source, before);
+});
+
+test("panel import success reports exact collected lengths including missing optional material", async () => {
+  const f = fixture();
+  f.state.source.fields = { episode: "가".repeat(1234), concept: "", character: "기록관", worldbook: "" };
+  const status = await f.state.callbacks.onImport();
+  assert.match(status, /에피소드 1,234자 · 소개 0자 · 캐릭터 3자/);
+  assert.match(status, /기존 초안은 작업 화면에서 확인/);
+  assert.equal(f.state.sends.at(-1).context.fields.episode, f.state.source.fields.episode);
 });

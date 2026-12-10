@@ -72,7 +72,7 @@ test("real worker imports five lorebook URLs and a reference image through only 
   const options = { id, url, frameId: 0, tab: { id: 100 } };
   const result = await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options);
   assert.equal(result.ok, true);
-  assert.deepEqual(result.context.fields, f.context.fields);
+  assert.deepEqual(result.context.fields, { ...f.context.fields, episode: "" });
   assert.deepEqual(result.context.sources, f.context.sources);
   assert.deepEqual(result.context.profileImage, f.context.profileImage);
   assert.equal((await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, options)).code, "EXPIRED");
@@ -97,5 +97,19 @@ test("worker retains profile editing sender validation and rejects retired loreb
   assert.deepEqual(f.state.writes, []);
   assert.deepEqual(f.state.removals, []);
   assert.equal(JSON.stringify(f.state.local), f.before);
+  assert.equal(f.state.network, 0);
+});
+
+test("real worker preserves an episode-only import without changing existing local memories or drafts", async () => {
+  const f = fixture();
+  f.context.fields = { episode: "야간 도서관\n사서와 처음 만나는 방문자\n마지막 대사까지 그대로", concept: "", character: "", worldbook: "" };
+  await f.send({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" });
+  const url = f.state.created[0].url, token = new URL(url).hash.split("=")[1];
+  const result = await f.send({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, { id, url, frameId: 0, tab: { id: 100 } });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.context.fields, f.context.fields);
+  assert.deepEqual(result.context.profileImage, f.context.profileImage);
+  assert.equal(JSON.stringify(f.state.local), f.before);
+  assert.ok(f.state.writes.every(item => item.name === "session"));
   assert.equal(f.state.network, 0);
 });

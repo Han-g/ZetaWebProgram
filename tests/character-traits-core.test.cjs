@@ -3,7 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const Traits = require("../extension/src/character-traits-core.js");
-const fields = () => ({ concept: "항구 도시", worldbook: "증기 기관 시대", character: "도시 경비대장",
+const fields = () => ({ episode: "", concept: "항구 도시", worldbook: "증기 기관 시대", character: "도시 경비대장",
   target: "  이름: 세라\r\n역할: 항구의 기록관  ", appearance: "  녹색 외투\n붉은 장갑  ", scene: "항구", constraints: "마법 제외" });
 
 test("six optional groups have unique button choices and their own custom entry", () => {
@@ -18,6 +18,20 @@ test("six optional groups have unique button choices and their own custom entry"
   const original = fields();
   const merged = Traits.mergeFields(original);
   assert.deepEqual(merged, original); assert.notEqual(merged, original);
+});
+
+test("episode text passes through trait merging verbatim while legacy forms get an empty episode", () => {
+  const episode = "  야간 도서관\r\n선택한 도입 문장 🦊\n  ";
+  const input = { episode, target: "문서 보존 담당자" }, before = structuredClone(input);
+  const merged = Traits.mergeFields(input, { gender: { option: "female" }, hairColor: { option: "black" } });
+  assert.equal(merged.episode, episode);
+  assert.match(merged.target, /문서 보존 담당자[\s\S]*성별: 여성/);
+  assert.match(merged.appearance, /머리색: 흑발/);
+  assert.deepEqual(input, before);
+  const legacy = fields(); delete legacy.episode;
+  assert.deepEqual(Traits.mergeFields(legacy), { episode: "", ...legacy });
+  for (const episode of [null, 1, {}, []]) assert.throws(() => Traits.mergeFields({ ...input, episode }), /형식/);
+  assert.throws(() => Traits.mergeFields({ ...input, arbitrary: "not a field" }), /형식/);
 });
 
 test("chosen traits merge by field while manual Unicode and line endings remain verbatim", () => {

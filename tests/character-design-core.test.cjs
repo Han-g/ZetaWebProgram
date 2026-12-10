@@ -7,7 +7,7 @@ const Cleanup = require("../extension/src/character-text-cleanup.js");
 const Prompt = require("../extension/src/character-prompt-core.js");
 const Profile = require("../extension/src/character-profile-core.js");
 
-const fields = () => ({ concept: "마법이 금지된 항구 도시.", worldbook: "전기는 없고 증기 기관만 허용된다.",
+const fields = () => ({ episode: "밤의 항구에서 잃어버린 출입 기록을 찾던 경비대장과 마주친다.", concept: "마법이 금지된 항구 도시.", worldbook: "전기는 없고 증기 기관만 허용된다.",
   character: "서윤: 항구의 경비대장. 냉정하지만 시민을 보호한다.", target: "", appearance: "", scene: "", constraints: "초능력은 제외한다." });
 const profileSource = { url: "https://zeta-ai.io/ko/plots/design-profile/profile", label: "캐릭터 설정" };
 const lorebookSources = () => Array.from({ length: 5 }, (_, n) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${n + 1}`, label: `설정집 ${n + 1}` }));
@@ -36,7 +36,7 @@ test("five linked lorebooks stay local while all URLs and full concept/cast reac
   for (const source of sources) assert.equal(request.text.includes(source.url), true);
   assert.equal(request.text.includes(input.concept), true);
   assert.equal(request.text.includes("민재: 증기 기관 정비공. 손에 남은 상처를 감춘다."), true);
-  assert.deepEqual(request.sourceIds, ["concept", "cast", "profile", "lorebook-1", "lorebook-2", "lorebook-3", "lorebook-4", "lorebook-5"]);
+  assert.deepEqual(request.sourceIds, ["episode", "concept", "cast", "profile", "lorebook-1", "lorebook-2", "lorebook-3", "lorebook-4", "lorebook-5"]);
   assert.match(request.sourceSummary, /설정집 링크 5개/);
   assert.match(request.text, /읽었다고 가정하거나/);
   assert.match(request.text, /참고 위치일 뿐 내용 검증의 증명이 아닙니다/);
@@ -52,7 +52,8 @@ test("blank character templates need no new-character input and manual world tex
   const begin = "--- 참고 자료와 원하는 특성 JSON ---\n\n", end = "\n\n--- 응답 JSON 형식 ---";
   const data = JSON.parse(request.text.slice(request.text.indexOf(begin) + begin.length, request.text.indexOf(end)));
   assert.deepEqual(data.desired, { target: "", appearance: "", scene: "", constraints: "" });
-  assert.equal(Design.buildRequest({ concept: "", worldbook: "", character: "" }, { sources: [profileSource] }).sourceIds[0], "profile");
+  assert.throws(() => Design.buildRequest({ concept: "", worldbook: "", character: "" }, { sources: [profileSource] }), /에피소드 내용을 먼저/);
+  assert.doesNotThrow(() => Design.fingerprint({ concept: "", worldbook: "", character: "" }, { sources: [profileSource] }), "fingerprints remain independent from request readiness");
 });
 
 test("fingerprint binds the full original reference, desired traits, source identity and candidate count", () => {
@@ -314,4 +315,296 @@ test("revision results preserve fixed edits, identity and source summaries and r
     assert.throws(() => Design.parseRevisionResponse(JSON.stringify(value), request));
   }
   assert.throws(() => Design.parseResponse(JSON.stringify(output), { ...request, kind: undefined }), /요청문/);
+});
+
+function portableCandidate(overrides = {}) {
+  return { title: "항구 기록관", target: "이름: 하린\n역할·직업: 기록관", appearance: "검은 단발과 남색 코트",
+    personality: "차분하며 사실을 확인하고 말한다.", ability: "현물을 보고 기록을 대조한다.",
+    rationale: "잔잔한 항구의 일상에 어울리는 정보 협력자다.", ...overrides };
+}
+
+test("manual imports need only the common format and support one to five editable candidates without a request", () => {
+  for (let count = 1; count <= 5; count++) {
+    const value = { schemaVersion: 1, candidates: Array.from({ length: count }, (_, index) => portableCandidate({ title: `유형 ${index + 1}` })) };
+    const original = JSON.stringify(value), parsed = Design.parseImportedResponse(original);
+    assert.equal(parsed.candidates.length, count);
+    assert.deepEqual(Object.keys(parsed), ["schemaVersion", "requestId", "worldSummary", "castSummary", "unknowns", "candidates"]);
+    assert.match(parsed.requestId, /^design-[a-f0-9]{16}$/);
+    assert.equal(parsed.worldSummary, ""); assert.equal(parsed.castSummary, ""); assert.deepEqual(parsed.unknowns, []);
+    for (const candidate of parsed.candidates) {
+      assert.equal(candidate.scene, ""); assert.equal(candidate.constraints, "");
+      assert.deepEqual(candidate.sourceIds, []); assert.deepEqual(candidate.uncertainties, []);
+      assert.equal(Design.candidateForEditing(parsed, candidate.id).title, candidate.title);
+      assert.equal(Design.selectCandidate(parsed, candidate.id, { appearance: "은발" }).fields.appearance, "은발");
+    }
+    assert.equal(JSON.stringify(value), original);
+  }
+});
+
+test("import identity is deterministic from normalized content while legacy request IDs and JSON key order do not bind it", () => {
+  const request = Design.buildRequest(fields()), legacy = responseFor(request);
+  const first = Design.parseImportedResponse(JSON.stringify(legacy));
+  assert.notEqual(first.requestId, request.requestId);
+  assert.deepEqual(first.candidates, legacy.candidates);
+  legacy.requestId = "a-different-older-request";
+  assert.equal(Design.parseImportedResponse(JSON.stringify(legacy)).requestId, first.requestId);
+  delete legacy.requestId;
+  assert.equal(Design.parseImportedResponse(JSON.stringify(legacy)).requestId, first.requestId);
+  const reversed = Object.fromEntries(Object.entries(legacy).reverse());
+  reversed.candidates = legacy.candidates.map(item => Object.fromEntries(Object.entries(item).reverse()));
+  assert.equal(Design.parseImportedResponse(JSON.stringify(reversed)).requestId, first.requestId);
+  assert.equal(Design.parseImportedResponse(JSON.stringify(first)).requestId, first.requestId, "canonical imports reopen with the same identity");
+  legacy.candidates[0].appearance += " 빨간 리본";
+  assert.notEqual(Design.parseImportedResponse(JSON.stringify(legacy)).requestId, first.requestId);
+});
+
+test("missing candidate IDs avoid every supplied ID and claimed source IDs remain unverified strings", () => {
+  const value = { schemaVersion: 1, candidates: [portableCandidate(), portableCandidate({ id: "candidate-1", sourceIds: ["another-world", "외부자료"] }), portableCandidate({ id: "candidate-3" }), portableCandidate()] };
+  const before = structuredClone(value), parsed = Design.parseImportedResponse(JSON.stringify(value));
+  assert.deepEqual(parsed.candidates.map(item => item.id), ["candidate-2", "candidate-1", "candidate-3", "candidate-4"]);
+  assert.deepEqual(parsed.candidates[1].sourceIds, ["another-world", "외부자료"]);
+  assert.deepEqual(Design.selectCandidate(parsed, "candidate-1").sourceIds, ["another-world", "외부자료"]);
+  assert.deepEqual(value, before);
+  const duplicate = { ...value, candidates: [portableCandidate({ id: "same" }), portableCandidate({ id: "same" })] };
+  assert.throws(() => Design.parseImportedResponse(JSON.stringify(duplicate)), /candidates\[1\]\.id/);
+});
+
+test("common imports reject malformed fields with their paths instead of guessing, clipping or renaming them", () => {
+  const cases = [
+    [v => { delete v.schemaVersion; }, /schemaVersion/], [v => { v.schemaVersion = 2; }, /schemaVersion/],
+    [v => { v.extra = true; }, /extra/], [v => { v.requestId = null; }, /requestId/],
+    [v => { v.candidates = []; }, /candidates/], [v => { v.candidates = Array.from({ length: 6 }, () => portableCandidate()); }, /1~5/],
+    [v => { v.candidates[0].name = "다른키"; }, /candidates\[0\]\.name/],
+    [v => { delete v.candidates[0].target; }, /candidates\[0\]\.target/],
+    [v => { v.candidates[0].appearance = ""; }, /candidates\[0\]\.appearance/],
+    [v => { v.candidates[0].ability = 42; }, /candidates\[0\]\.ability/],
+    [v => { v.candidates[0].scene = null; }, /candidates\[0\]\.scene/],
+    [v => { v.candidates[0].id = "공백 id"; }, /candidates\[0\]\.id/],
+    [v => { v.candidates[0].sourceIds = ["same", "same"]; }, /candidates\[0\]\.sourceIds\[1\]/],
+    [v => { v.candidates[0].sourceIds = ["\n"]; }, /sourceIds\[0\]/],
+    [v => { v.candidates[0].sourceIds = ["a".repeat(129)]; }, /sourceIds\[0\]/],
+    [v => { v.candidates[0].uncertainties = [null]; }, /uncertainties\[0\]/],
+    [v => { v.candidates[0].rationale = "bad\u0000text"; }, /rationale/],
+    [v => { v.worldSummary = "가".repeat(801); }, /worldSummary.*자동으로 자르지/],
+    [v => { v.unknowns = Array(11).fill("미확인"); }, /unknowns/]
+  ];
+  for (const [mutate, error] of cases) {
+    const value = { schemaVersion: 1, candidates: [portableCandidate()] }; mutate(value);
+    const original = JSON.stringify(value);
+    assert.throws(() => Design.parseImportedResponse(original), error);
+    assert.equal(JSON.stringify(value), original);
+  }
+  for (const key of ["title", "target", "appearance", "personality", "ability", "rationale"]) {
+    const value = { schemaVersion: 1, candidates: [portableCandidate({ [key]: "(창작 제안)" })] };
+    assert.throws(() => Design.parseImportedResponse(JSON.stringify(value)), new RegExp(key));
+  }
+  assert.throws(() => Design.parseImportedResponse(" ".repeat(40001)), /40,000/);
+});
+
+test("manual import cannot weaken strict API or revision request checks", () => {
+  const request = Design.buildRequest(fields()), value = responseFor(request);
+  value.requestId = "old-request"; value.candidates[0].sourceIds = ["unbound-source"];
+  const imported = Design.parseImportedResponse(JSON.stringify(value));
+  assert.equal(imported.candidates.length, 3);
+  assert.throws(() => Design.parseResponse(JSON.stringify(value), request), /다른 요청/);
+  value.requestId = request.requestId;
+  assert.throws(() => Design.parseResponse(JSON.stringify(value), request), /sourceIds/);
+  const minimal = { schemaVersion: 1, candidates: [portableCandidate()] };
+  assert.throws(() => Design.parseResponse(JSON.stringify(minimal), request), /형식/);
+  const one = Design.parseImportedResponse(JSON.stringify(minimal));
+  const revision = Design.buildRevisionRequest(fields(), {}, one, one.candidates[0].id, { ability: "새 능력" });
+  assert.equal(revision.count, 1);
+  assert.throws(() => Design.parseRevisionResponse(JSON.stringify(one), revision), /다른 요청/);
+});
+
+test("syntax errors explain line, column and escaped quotes without repairing the pasted JSON", () => {
+  const invalid = '{\n  "schemaVersion": 1,\n  "worldSummary": "그는 "안녕"이라고 말한다.",\n  "candidates": []\n}';
+  for (const parse of [text => Design.parseImportedResponse(text), text => Design.parseResponse(text, Design.buildRequest(fields()))]) {
+    assert.throws(() => parse(invalid), error => {
+      assert.match(error.message, /3줄 \d+열 부근/);
+      assert.ok(error.message.includes('\\"'));
+      assert.ok(error.message.includes('\\n'));
+      assert.match(error.message, /원문은 수정하지 않았습니다/);
+      return true;
+    });
+    assert.throws(() => parse(`\n\`\`\`json\n\n${invalid}\n\`\`\``), /6줄 \d+열 부근/);
+  }
+  const value = { schemaVersion: 1, candidates: [portableCandidate({ target: '이름: 하린\n말투: "안녕"이라고 인사한다.' })] };
+  const parsed = Design.parseImportedResponse(`\`\`\`json\n${JSON.stringify(value)}\n\`\`\``);
+  assert.equal(parsed.candidates[0].target, value.candidates[0].target);
+});
+
+function quoteRepairExample(overrides = {}) {
+  const value = { schemaVersion: 1, candidates: [portableCandidate({
+    rationale: '근거: episode의 "이자 미납액: 1,240,000원", "응급실 출입선 바로 바깥, 면회 통제선 뒤. 규정의 회색지대다", "안색이 별로네요"라는 구절과 연결한다. 보완: 임시 협력 관계를 제안한다.',
+    sourceIds: ["episode", "cast"], ...overrides })] };
+  const valid = JSON.stringify(value, null, 2);
+  return { value, valid, invalid: valid.replace(/\\"/g, '"') };
+}
+
+test("explicit quote repair preserves the real rationale, numbers, source array and every original character", () => {
+  const { value, valid, invalid } = quoteRepairExample();
+  assert.throws(() => Design.parseImportedResponse(invalid), /JSON 문법/);
+  for (const wrap of [text => text, text => ` \n\`\`\`json\r\n${text}\r\n\`\`\`\n `]) {
+    const raw = wrap(invalid), result = Design.repairImportedResponseQuotes(raw);
+    assert.equal(result.text, wrap(valid));
+    assert.equal(result.quoteCount, 6);
+    assert.equal(result.response.candidates[0].rationale, value.candidates[0].rationale);
+    assert.deepEqual(result.response.candidates[0].sourceIds, ["episode", "cast"]);
+    assert.deepEqual(result.response, Design.parseImportedResponse(result.text));
+    assert.equal(result.text.replace(/\\"/g, '"'), raw);
+  }
+});
+
+test("quote repair leaves valid input and existing escapes unchanged, including mixed repaired quotations", () => {
+  const value = { schemaVersion: 1, candidates: [portableCandidate({
+    target: '이름: 하린\n역할·직업: "기록관"', rationale: '기존 "인용"과 경로 C:\\자료를 유지한다. 새 "구절"을 인용한다.' })] };
+  const valid = JSON.stringify(value).replace("하린", "\\uD558\\uB9B0");
+  const intact = Design.repairImportedResponseQuotes(valid);
+  assert.equal(intact.text, valid); assert.equal(intact.quoteCount, 0);
+  const invalid = valid.replace('\\"구절\\"', '"구절"');
+  const repaired = Design.repairImportedResponseQuotes(invalid);
+  assert.equal(repaired.text, valid); assert.equal(repaired.quoteCount, 2);
+  assert.equal(repaired.response.candidates[0].target, value.candidates[0].target);
+  assert.equal(repaired.response.candidates[0].rationale, value.candidates[0].rationale);
+});
+
+test("quote repair refuses keys, array ambiguities, structural corruption and concatenated objects", () => {
+  const { invalid } = quoteRepairExample();
+  const cases = [
+    invalid.replace('"schemaVersion":', '"schema"Version":'),
+    invalid.replace('"schemaVersion": 1,', '"schemaVersion": 1'),
+    invalid.replace('"sourceIds": [', '"sourceIds" ['),
+    invalid.replace('"episode",', '"episode" "cast",'),
+    invalid.replace('"episode",', '"episode "quoted"",'),
+    invalid.replace('"episode",', '"episode", garbage,'),
+    invalid.replace('"cast"\n', '"cast",\n'),
+    invalid.replace('"rationale":', 'rationale:'),
+    invalid.replace('"sourceIds":', '"sourceIds" broken:'),
+    invalid.slice(0, -1), `${invalid}\n{}`, `${invalid} trailing`,
+    invalid.replace('"근거: episode의 ', '"근거: episode의\n'),
+    invalid.replace('"이자 미납액: 1,240,000원"', '"sourceIds": ["episode"]'),
+    invalid.replace('"이자 미납액: 1,240,000원"', '"{ structural }"'),
+    `설명\n${invalid}`, `\`\`\`\n${invalid}\n\`\`\``,
+    `\`\`\`json\n${invalid}\n\`\`\`\n추가 설명`
+  ];
+  for (const raw of cases) assert.throws(() => Design.repairImportedResponseQuotes(raw), undefined, raw);
+});
+
+test("quote repair still enforces the import schema, field limits and both raw and repaired size limits", () => {
+  const { invalid } = quoteRepairExample();
+  for (const raw of [invalid.replace('"schemaVersion": 1', '"schemaVersion": 2'),
+    invalid.replace('"title":', '"unknownTitle":'),
+    quoteRepairExample({ title: "가".repeat(81) }).invalid,
+    quoteRepairExample({ sourceIds: ["episode", "episode"] }).invalid]) {
+    assert.throws(() => Design.repairImportedResponseQuotes(raw));
+  }
+  assert.throws(() => Design.repairImportedResponseQuotes(" ".repeat(40001)), /40,000/);
+  assert.throws(() => Design.repairImportedResponseQuotes(invalid.padEnd(40000)), /40,000/);
+  const fits = Design.repairImportedResponseQuotes(invalid.padEnd(40000 - 6));
+  assert.equal(fits.text.length, 40000); assert.equal(fits.quoteCount, 6);
+});
+
+test("quote recovery is opt-in and does not weaken strict API response validation", () => {
+  const request = Design.buildRequest(fields()), value = responseFor(request);
+  value.candidates[0].rationale = 'episode의 "항구"와 연결한 역할이다.';
+  const valid = JSON.stringify(value), invalid = valid.replace(/\\"/g, '"');
+  assert.throws(() => Design.parseResponse(invalid, request), /JSON 문법/);
+  assert.throws(() => Design.parseImportedResponse(invalid), /JSON 문법/);
+  assert.equal(Design.repairImportedResponseQuotes(invalid).text, valid);
+  assert.deepEqual(Design.parseResponse(valid, request), value);
+});
+
+test("recommendation and revision output contracts contain parseable quote examples and end with checks", () => {
+  const input = fields(), request = Design.buildRequest(input, { count: 5 });
+  const revision = Design.buildRevisionRequest(input, {}, responseFor(request), "kind-1", { ability: "새 기록 분류법" });
+  for (const item of [request, revision]) {
+    for (const text of [item.text, item.fileRequestText]) {
+      assert.ok(text.includes(`정확히 ${item.count}개의 객체 배열`));
+      assert.ok(text.includes(`requestId는 문자열 ${JSON.stringify(item.requestId)} 그대로`));
+      assert.match(text, /키 자체를 생략하지/); assert.match(text, /null·undefined·숫자·불리언/);
+      assert.match(text, /unknowns·sourceIds·uncertainties.*빈 배열/);
+      assert.match(text, /영문·숫자로 시작/); assert.match(text, /중복·추가·이름 변경·누락/);
+      const rules = text.split("\n").find(line => line.startsWith("JSON 문자열 내부"));
+      assert.ok(rules.includes('큰따옴표는 \\"'));
+      assert.equal(rules.includes('큰따옴표는 \\\\"'), false, "runtime quote example must have exactly one backslash");
+      const sampleStart = text.indexOf('{\n  "rationale":'), sampleEnd = text.indexOf("\n}", sampleStart) + 2;
+      const syntax = JSON.parse(text.slice(sampleStart, sampleEnd));
+      assert.ok(syntax.rationale.includes('"짧은 원문 구절"'));
+      assert.ok(syntax.target.includes("\n")); assert.ok(syntax.constraints.includes("\\"));
+      const separator = "--- 응답 JSON 형식 ---\n\n", check = "\n\n--- 출력 전 점검 ---";
+      const schema = JSON.parse(text.slice(text.indexOf(separator) + separator.length, text.indexOf(check)));
+      assert.equal(schema.requestId, item.requestId); assert.equal(schema.candidates.length, item.count);
+      if (item.kind !== "revision") assert.doesNotThrow(() => Design.parseResponse(JSON.stringify(schema), item));
+      assert.match(text, /점검 과정·설명·코드 블록은 출력하지 말고 완성된 JSON 객체 하나만 출력하세요\.$/);
+    }
+  }
+});
+
+test("recommendation and revision prioritize episode roles and evidence while introduction and lorebooks are optional", () => {
+  const input = { ...fields(), concept: "", character: "", worldbook: "" };
+  const request = Design.buildRequest(input);
+  for (const text of [request.text, request.fileRequestText]) {
+    assert.match(text, /반드시 먼저 읽고/); assert.match(text, /시작 상황·장소/);
+    assert.match(text, /기본 기준/); assert.match(text, /선택 보완 자료/); assert.match(text, /각 후보의 rationale/);
+    assert.match(text, /역할 → 관계를 시작할 계기 → 이 장면에 등장하는 이유/);
+    assert.match(text, /‘근거:’와 ‘보완:’/); assert.match(text, /원문의 짧은 구절을 그대로 인용/);
+    assert.match(text, /특별한 능력 없음/);
+    assert.match(text, /충돌 내용을 uncertainties/); assert.ok(text.includes('\\"'));
+  }
+  assert.deepEqual(request.sourceIds, ["episode"]);
+  assert.deepEqual(JSON.parse(request.contextText).references, [{ id: "episode", label: "선택한 에피소드 · 시작 상황과 추천 기준", text: input.episode }]);
+  assert.ok(request.text.includes(input.episode)); assert.ok(!request.fileRequestText.includes(input.episode));
+  const response = responseFor(request), revision = Design.buildRevisionRequest(input, {}, response, "kind-1", { ability: "기록 정리" });
+  assert.match(revision.text, /시작 상황·장소·관계·분위기를 재작성의 기본 기준/);
+  assert.match(revision.text, /고정한 특성이 에피소드나 확인된 규칙과 충돌/);
+  for (const episode of ["", "  "]) {
+    assert.throws(() => Design.buildRequest({ ...fields(), episode }), /에피소드 내용을 먼저/);
+  }
+  assert.doesNotThrow(() => Design.fingerprint({ ...fields(), episode: "" }), "old drafts remain fingerprintable without being ready for a new request");
+  assert.doesNotThrow(() => Design.parseImportedResponse(JSON.stringify({ schemaVersion: 1, candidates: [portableCandidate()] })));
+});
+
+test("creativity binds requests and revisions, stays outside reusable source context, and never mutates user traits", () => {
+  const input = fields(), original = structuredClone(input);
+  const requests = Object.keys(Design.CREATIVITY_OPTIONS).map(creativity => Design.buildRequest(input, { creativity }));
+  assert.equal(new Set(requests.map(item => item.requestId)).size, 3);
+  assert.equal(new Set(requests.map(item => item.inputFingerprint)).size, 3);
+  assert.equal(new Set(requests.map(item => item.contextText)).size, 1);
+  for (const request of requests) {
+    assert.match(request.text, new RegExp(Design.CREATIVITY_OPTIONS[request.creativity].label));
+    assert.ok(request.fileRequestText.includes(`"creativity": "${request.creativity}"`));
+    assert.match(request.text, /사용자 고정 조건과 확인된 원문 사실을 유지/);
+  }
+  assert.equal(Design.buildRequest(input).requestId, requests[1].requestId);
+  const response = responseFor(requests[1]);
+  const revisions = Object.keys(Design.CREATIVITY_OPTIONS).map(creativity => Design.buildRevisionRequest(input, { creativity }, response, "kind-1", { ability: "항구 장부 대조" }));
+  assert.equal(new Set(revisions.map(item => item.requestId)).size, 3);
+  assert.equal(new Set(revisions.map(item => item.contextText)).size, 1);
+  assert.notEqual(Design.buildRequest({ ...input, episode: input.episode + " 새로운 만남" }).contextText, requests[0].contextText);
+  for (const creativity of [null, "", "unbounded", 1, {}]) assert.throws(() => Design.buildRequest(input, { creativity }), /창작 범위/);
+  assert.deepEqual(input, original);
+});
+
+test("revising imported candidates keeps original source claims but limits the response schema to this request's references", () => {
+  const imported = Design.parseImportedResponse(JSON.stringify({ schemaVersion: 1,
+    candidates: [portableCandidate({ sourceIds: ["concept", "old-world-not-provided"] })] }));
+  const before = structuredClone(imported), id = imported.candidates[0].id;
+  const request = Design.buildRevisionRequest(fields(), {}, imported, id, { ability: "새 기록 분류 능력" });
+  const separator = "--- 응답 JSON 형식 ---\n\n", schema = JSON.parse(request.text.split(separator)[1].split("\n\n--- 출력 전 점검 ---")[0]);
+  const dataStart = request.text.indexOf('{\n  "references":');
+  const data = JSON.parse(request.text.slice(dataStart, request.text.indexOf(separator)).trim());
+  assert.deepEqual(data.original.sourceIds, ["concept", "old-world-not-provided"]);
+  assert.deepEqual(data.edited.sourceIds, ["concept", "old-world-not-provided"]);
+  assert.deepEqual(schema.candidates[0].sourceIds, ["concept"]);
+  assert.match(request.text, /기존 후보 sourceIds는 외부 자료가 주장한 출처/);
+  assert.match(request.text, /unknowns 또는 uncertainties에 확인할 수 없다고/);
+  assert.deepEqual(imported, before);
+  schema.candidates[0].target = "이름: 하린\n역할·직업: 기록관\n목표·배경: 새로운 기록 분류법을 공부한다.";
+  schema.candidates[0].uncertainties = ["old-world-not-provided는 이번 참고 자료에서 확인하지 못했다."];
+  const result = Design.parseRevisionResponse(JSON.stringify(schema), request);
+  assert.equal(result.candidates[0].ability, "새 기록 분류 능력");
+  assert.deepEqual(result.candidates[0].sourceIds, ["concept"]);
+  schema.candidates[0].sourceIds.push("old-world-not-provided");
+  assert.throws(() => Design.parseRevisionResponse(JSON.stringify(schema), request), /sourceIds.*현재 요청에 없는/);
 });

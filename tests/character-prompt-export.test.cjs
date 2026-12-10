@@ -6,7 +6,7 @@ const Export = require("../extension/src/character-prompt-export-core.js");
 const metadata = { exportedAt: "2026-12-08T01:02:03.004Z", extensionVersion: "0.23.0" };
 function fixture(overrides = {}) {
   const input = {
-    fields: { concept: "증기 기관을 쓰는 항구 도시", worldbook: "마법은 존재하지 않는다.", character: "경비대장 서윤",
+    fields: { episode: "", concept: "증기 기관을 쓰는 항구 도시", worldbook: "마법은 존재하지 않는다.", character: "경비대장 서윤",
       target: "이름: 하린\n역할·직업: 항구 기록관", appearance: "남색 외투와 수첩", scene: "상반신 초상", constraints: "현대 전자 기기 제외" },
     recommendation: { appearance: "검은 단발", personality: "신중하며 관찰력이 높다.", ability: "필체를 비교한다." },
     selectedDesign: null, sources: [{ label: "캐릭터 설정", url: "https://zeta-ai.io/ko/plots/public-test/profile" }],
@@ -44,6 +44,22 @@ test("portable JSON and exact TXT use versioned schemas and a fixed safe downloa
   assert.deepEqual(document.profileImages, []);
   assert.equal(document.selectedDesign, null);
   assert.match(document.referenceNotice, /이미지 파일이나 API 첨부 상태를 포함하지 않/);
+});
+
+test("advisory-length overflow exports full source, required image instructions and final prompt unchanged", () => {
+  const fields = { ...fixture().fields, concept: "설".repeat(20000), character: "인".repeat(20000), worldbook: "" };
+  const input = fixture({ fields }), before = structuredClone(input);
+  const report = Prompt.analyzeCharacterPrompt(fields, { recommendation: input.recommendation, sources: input.sources });
+  assert.equal(report.withinLimit, false);
+  assert.ok(report.totalChars > 40000);
+  const files = Export.createFiles(input, metadata), restored = JSON.parse(files.json.text);
+  assert.equal(files.txt.text, report.prompt);
+  assert.equal(restored.imagePrompt, files.txt.text);
+  assert.deepEqual(restored.fields, fields);
+  assert.match(restored.imagePrompt, /\[캐릭터 이미지 필수 참고\]/);
+  assert.ok(restored.imagePrompt.includes(fields.concept));
+  assert.ok(restored.imagePrompt.includes(fields.character));
+  assert.deepEqual(input, before);
 });
 
 test("selected AI summary and original reference text both survive export without truncation", () => {
@@ -126,6 +142,7 @@ test("deduplicated full prompt and original duplicate field values both survive 
   const sources = [{ label: "캐릭터 설정", url: "https://zeta-ai.io/ko/plots/11111111-1111-4111-8111-111111111111/profile" },
     ...Array.from({ length: 5 }, (_, n) => ({ label: "설정집", url: `https://zeta-ai.io/ko/lorebooks/22222222-2222-4222-8222-22222222222${n}` }))];
   const fields = {
+    episode: "",
     concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${"가".repeat(800)}`,
     character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${"나".repeat(800)}`,
     worldbook: "", target: "다".repeat(394), appearance: "라".repeat(400), scene: "마".repeat(200), constraints: "바".repeat(200)
@@ -148,4 +165,21 @@ test("deduplicated full prompt and original duplicate field values both survive 
   assert.match(files.txt.text, /\[캐릭터 이미지 필수 참고\]/);
   assert.match(files.txt.text, /첨부[\s\S]*요청/);
   assert.deepEqual(input, before);
+});
+
+test("episode references survive selected-summary exports and old v1 input gains an empty episode only", () => {
+  const oldInput = fixture(); delete oldInput.fields.episode;
+  const oldFiles = Export.createFiles(oldInput, metadata);
+  assert.equal(oldFiles.document.fields.episode, "");
+  assert.equal(oldFiles.document.creativity, "balanced");
+  assert.equal(oldFiles.txt.text, oldInput.imagePrompt);
+  const input = fixture({ fields: { ...fixture().fields, episode: "야간 도서관에서 금지 문서를 발견한다.\n선택한 에피소드 원문" }, selectedDesign: selectedDesign() });
+  const files = Export.createFiles(input, metadata);
+  assert.equal(files.document.fields.episode, input.fields.episode);
+  assert.ok(files.txt.text.includes(input.fields.episode));
+  assert.equal(files.document.imagePrompt, files.txt.text);
+  for (const creativity of ["faithful", "balanced", "expansive"]) {
+    assert.equal(Export.createFiles({ ...input, creativity }, metadata).document.creativity, creativity);
+  }
+  assert.throws(() => Export.createFiles({ ...input, creativity: "anything" }, metadata), /창작 범위/);
 });

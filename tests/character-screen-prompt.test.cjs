@@ -17,6 +17,18 @@ function fixture(overrides = {}) {
     } });
   return { state, service };
 }
+
+test("episode-only collection keeps all source text and treats optional absent references normally", async () => {
+  const { state, service } = fixture();
+  state.snapshot.fields = { episode: "야간 도서관\n문서를 든 방문자가 사서와 만난다.", concept: "", character: "", worldbook: "" };
+  state.snapshot.lorebookUrls = [];
+  const result = await service.collect();
+  assert.deepEqual(result.fields, state.snapshot.fields);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.sources, [{ label: "캐릭터 프로필", url: profileUrl }]);
+  state.snapshot.fields.episode += "\n다른 시작 상황";
+  assert.equal(service.isCurrent(result), false);
+});
 test("screen prompt keeps character text and lorebook links without reading or retaining any book body", async () => {
   const { state, service } = fixture();
   const result = await service.read();
@@ -42,18 +54,19 @@ test("screen prompt replaces a large linked body with all five URLs but keeps ma
   for (const source of sources) assert.ok(result.includes(source.url));
   const manual = "직접 입력한 내용\r\n줄바꿈 유지";
   assert.ok(PromptCore.buildScreenPrompt({ worldbook: manual }).includes(manual));
-  assert.throws(() => PromptCore.buildScreenPrompt({ worldbook }), /6,000/);
+  assert.ok(PromptCore.buildScreenPrompt({ worldbook }).includes(worldbook));
   assert.throws(() => PromptCore.buildScreenPrompt({ worldbook }, { sources: [{ url: "https://example.com/lorebooks/a" }] }), /공개/);
 });
-test("missing visible categories are reported instead of filled from conversations", async () => {
+test("missing optional categories are normal while an unread episode is actionable", async () => {
   const { state, service } = fixture();
   state.snapshot.fields.character = "";
   state.snapshot.lorebookUrls = [];
   const result = await service.read();
   assert.equal(state.calls.length, 0);
   assert.equal(result.fields.worldbook, "");
-  assert.equal(result.warnings.length, 2);
-  assert.ok(result.warnings.every(message => message.includes("미확인")));
+  assert.equal(result.warnings.length, 1);
+  assert.match(result.warnings[0], /에피소드 본문을 읽지 못/);
+  assert.equal(result.fields.character, "");
 });
 test("unreachable linked books do not block a link-only import or claim their content was verified", async () => {
   const { service } = fixture({ readLorebook: async () => { throw new Error("설정집 접근 실패"); } });
@@ -93,11 +106,17 @@ test("too many or deceptive links and unsupported chat pages cannot be copied", 
   });
   assert.equal(c.state.calls.length, 0);
 });
-test("screen prompt accepts a longer complete section within 6000 chars but never truncates overflow", () => {
+test("screen prompt preserves complete source sections beyond the advisory total", () => {
   const text = "캐".repeat(1600);
   assert.throws(() => PromptCore.buildPrompt({ character: text }), /1,400/);
   assert.ok(PromptCore.buildScreenPrompt({ character: text }).includes(text));
-  assert.throws(() => PromptCore.buildScreenPrompt({ character: "캐".repeat(5800), concept: "설".repeat(500) }), /6,000/);
+  const source = { character: "캐".repeat(16000), concept: "설".repeat(500) };
+  const prompt = PromptCore.buildScreenPrompt(source);
+  assert.ok(prompt.length > 15000);
+  assert.ok(prompt.includes(source.character));
+  assert.ok(prompt.includes(source.concept));
+  assert.throws(() => PromptCore.buildScreenPrompt({ character: "캐".repeat(40000), concept: "설" }), /40,000/);
+  assert.throws(() => PromptCore.buildScreenPrompt({ character: "캐", appearance: "외".repeat(6001) }), /6,000/);
 });
 test("collect transfers long reference material without creating a prompt before the target is entered", async () => {
   const { state, service } = fixture();

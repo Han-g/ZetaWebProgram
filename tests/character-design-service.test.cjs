@@ -19,7 +19,7 @@ function fixture() {
   const chromeApi = { permissions: { async contains(value) { assert.deepEqual(value, { origins: ["https://generativelanguage.googleapis.com/*"] }); return state.allowed; } },
     storage: { session: { async get(name) { state.reads.push(name); assert.equal(name, keyName); return { [name]: state.key }; } } } };
   const client = { async recommend(value) { state.calls.push(value); return resultFor(value.request); } };
-  const input = { fields: { concept: "마법 없는 항구", character: "경비대장", worldbook: "증기 기관 시대" }, sources: [], count: 3 };
+  const input = { fields: { episode: "야간 항구에서 분실 장부를 찾는 경비대장을 만난다.", concept: "마법 없는 항구", character: "경비대장", worldbook: "증기 기관 시대" }, sources: [], count: 3 };
   return { state, chromeApi, client, input, service: Service.createService({ chromeApi, client }) };
 }
 
@@ -67,6 +67,27 @@ test("service reuses only the Google session key without touching memory or imag
   assert.deepEqual(Object.keys(result), ["requestId", "text", "response"]);
   assert.equal(JSON.stringify(result).includes(f.state.key), false);
   assert.equal(result.requestId, Design.buildRequest(f.input.fields).requestId);
+});
+
+test("service binds creativity for recommendation and revision before asynchronous preparation", async () => {
+  const f = fixture();
+  f.input.creativity = "expansive";
+  const original = resultFor(Design.buildRequest(f.input.fields, { creativity: "expansive" })).response;
+  await f.service.recommend(f.input);
+  assert.equal(f.state.calls[0].request.creativity, "expansive");
+  const input = { ...f.input, creativity: "faithful", response: original, id: "kind-1", edits: { ability: "장부 대조" } };
+  f.client.recommend = async value => {
+    f.state.calls.push(value);
+    const output = { ...original, requestId: value.request.requestId,
+      candidates: [{ ...original.candidates[0], ...input.edits }] };
+    return { requestId: value.request.requestId, text: JSON.stringify(output) };
+  };
+  const pending = f.service.revise(input); input.creativity = "expansive";
+  await pending;
+  assert.equal(f.state.calls[1].request.creativity, "faithful");
+  f.input.creativity = "invalid";
+  await assert.rejects(f.service.recommend(f.input), { code: "INVALID_REQUEST" });
+  assert.equal(f.state.calls.length, 2);
 });
 test("missing key, permission failure and invalid input prevent requests", async () => {
   for (const [mutate, code] of [
