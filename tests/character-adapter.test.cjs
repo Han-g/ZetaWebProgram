@@ -5,7 +5,7 @@ const Adapter = require("../extension/src/character-adapter.js");
 const Prompts = require("../extension/src/character-screen-prompt.js");
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const lorebook = "https://zeta-ai.io/ko/lorebooks/example";
-function fixture({ frame = false, send, prepare } = {}) {
+function fixture({ frame = false, send, prepare, bridgeFactory } = {}) {
   const state = { reads: [], sends: [], listeners: new Set(), events: new Map(), mounts: 0, open: false, destroyed: false,
     source: { kind: "profile", sourceUrl: profile, fields: { concept: "왕국", worldbook: "", character: "기록관" }, warnings: [], lorebookUrls: [] } };
   const win = { location: { href: profile }, addEventListener(name, fn) { state.events.set(name, fn); }, removeEventListener(name) { state.events.delete(name); } };
@@ -15,6 +15,7 @@ function fixture({ frame = false, send, prepare } = {}) {
   }, async sendMessage(message) { state.sends.push(structuredClone(message)); return send ? send(message) : { ok: true, opened: true }; } } };
   Object.defineProperty(chromeApi, "storage", { get() { throw new Error("Page must not access storage"); } });
   const instance = Adapter.install({ doc: {}, win, chromeApi, prompts: Prompts,
+    bridge: bridgeFactory?.(state, win),
     reader: { prepareDocument: prepare ? (_doc, url) => prepare(state, url) : undefined,
       readDocument(_doc, url) { state.reads.push(url); return structuredClone(state.source); } },
     panels: { mount(callbacks) { state.mounts++; state.callbacks = callbacks; return {
@@ -150,4 +151,55 @@ test("panel import success reports exact collected lengths including missing opt
   assert.match(status, /에피소드 1,234자 · 소개 0자 · 캐릭터 3자/);
   assert.match(status, /기존 초안은 작업 화면에서 확인/);
   assert.equal(f.state.sends.at(-1).context.fields.episode, f.state.source.fields.episode);
+});
+
+test("a public profile round trip appends every recommended profile without replacing captured episode material", async () => {
+  const calls = [], text = "[추천 대화 프로필 1]\n은거기인\n\n[추천 대화 프로필 2]\n천마신교 부교주\n\n[추천 대화 프로필 3]\n화산파 태상장로";
+  const f = fixture({ bridgeFactory: (state, win) => ({ isRoomUrl: () => false, create: () => ({
+    hasMarker: () => true,
+    async readViaChat(url) { calls.push(url); win.location.href = profile + "?fromRoom=true"; return { text, count: 3 }; }
+  }) }) });
+  f.state.source.fields.episode = "처음 선택한 에피소드";
+  await f.state.callbacks.onImport();
+  assert.deepEqual(calls, [profile]);
+  const delivered = f.state.sends.at(-1).context;
+  assert.equal(delivered.fields.episode, "처음 선택한 에피소드");
+  assert.equal(delivered.fields.recommendedProfile, text);
+  assert.equal(delivered.fields.character, "기록관");
+  assert.equal(delivered.sources[0].url, profile);
+});
+
+test("initial room collects recommendation cards before opening the public source, never reading chat as settings", async () => {
+  const calls = [], room = "https://zeta-ai.io/ko/rooms/room-one";
+  const f = fixture({ bridgeFactory: (state, win) => ({ isRoomUrl: url => url === room,
+    profileIdentity: url => ({ sourceUrl: url.split("?")[0] }), create: () => ({
+    async readInitialProfiles() { calls.push("cards"); return { text: "프로필 A\n프로필 B", count: 2 }; },
+    async openPublicProfile(url) { assert.equal(url, room); calls.push("public"); win.location.href = profile + "?fromRoom=true"; state.source.sourceUrl = win.location.href; return profile; },
+    hasMarker() { throw new Error("must not enter room twice"); }
+  }) }) });
+  f.win.location.href = room;
+  const result = await f.instance.collect();
+  assert.deepEqual(calls, ["cards", "public"]);
+  assert.equal(result.fields.recommendedProfile, "프로필 A\n프로필 B");
+  assert.ok(f.state.reads.every(url => url === profile + "?fromRoom=true"));
+});
+
+test("missing initial recommendation cards are explicit and do not substitute a personal profile", async () => {
+  const f = fixture({ bridgeFactory: () => ({ isRoomUrl: () => false, create: () => ({
+    hasMarker: () => true, async readViaChat() { return null; }
+  }) }) });
+  const result = await f.instance.collect();
+  assert.equal(result.fields.recommendedProfile, "");
+  assert.ok(result.warnings.some(text => text.includes("초기 선택 목록") && text.includes("개인 프로필")));
+});
+
+test("over-limit combined references and failed navigation never hand off partial profiles", async () => {
+  for (const broken of [false, true]) {
+    const f = fixture({ bridgeFactory: () => ({ isRoomUrl: () => false, create: () => ({
+      hasMarker: () => true,
+      async readViaChat() { if (broken) throw new Error("페이지가 바뀌었습니다."); return { text: "가".repeat(40000), count: 3 }; }
+    }) }) });
+    await assert.rejects(f.state.callbacks.onImport(), broken ? /페이지/ : /40,000/);
+    assert.equal(f.state.sends.length, 0);
+  }
 });

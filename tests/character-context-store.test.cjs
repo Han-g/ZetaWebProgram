@@ -15,7 +15,8 @@ test("source-only storage preserves text and links, excludes arbitrary draft/key
   const second = Store.createStore({ storage: area }), loaded = await second.load();
   assert.equal(loaded.context.fields.concept, input.fields.concept);
   assert.equal(loaded.savedAt, 2000);
-  assert.deepEqual(Object.keys(loaded.context.fields), ["episode", "concept", "worldbook", "character"]);
+  assert.deepEqual(Object.keys(loaded.context.fields), ["episode", "concept", "worldbook", "character", "recommendedProfile"]);
+  assert.equal(loaded.context.fields.recommendedProfile, "");
   assert.equal(JSON.stringify(area.data).includes("private-key"), false);
   assert.equal(JSON.stringify(area.data).includes("new draft"), false);
   assert.equal(loaded.context.sources[0].url, input.sources[0].url);
@@ -45,11 +46,28 @@ test("episode-only references persist and legacy source records gain a blank epi
   const area = storage({ [Store.STORAGE_KEY]: stored }), store = Store.createStore({ storage: area, now: () => 3000 });
   const migrated = await store.load();
   assert.equal(migrated.context.fields.episode, "");
+  assert.equal(migrated.context.fields.recommendedProfile, "");
   assert.equal(migrated.context.fields.concept, legacy.fields.concept);
   assert.deepEqual(area.data[Store.STORAGE_KEY], stored);
   const fields = { episode: "도서관에서 발견한 문서\n도입 원문 보존", concept: "", worldbook: "", character: "" };
   await store.save({ ...source(), fields });
-  assert.deepEqual((await store.load()).context.fields, fields);
+  assert.deepEqual((await store.load()).context.fields, { ...fields, recommendedProfile: "" });
   for (const episode of [null, 1, {}, []]) assert.throws(() => store.save({ fields: { ...fields, episode } }));
   assert.throws(() => store.save({ fields: { ...fields, episode: "가".repeat(40000), concept: "나" } }));
+});
+
+test("all recommended profiles round-trip as a distinct reference and count toward the source limit", async () => {
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 3000 });
+  const recommendedProfile = "[추천 대화 프로필 1]\n이름: 학생\n설명: 전학생\n\n[추천 대화 프로필 2]\n이름: 교사\n설명: 지도 교사";
+  const value = source(); value.fields.recommendedProfile = recommendedProfile;
+  await store.save(value);
+  const loaded = await store.load();
+  assert.equal(loaded.context.fields.recommendedProfile, recommendedProfile);
+  assert.equal(loaded.context.fields.character, value.fields.character);
+  const saved = structuredClone(area.data);
+  for (const invalid of [undefined, null, 7, {}, []]) {
+    assert.throws(() => store.save({ ...value, fields: { ...value.fields, recommendedProfile: invalid } }));
+  }
+  assert.throws(() => store.save({ ...value, fields: { ...value.fields, recommendedProfile: "가".repeat(40000) } }));
+  assert.deepEqual(area.data, saved);
 });

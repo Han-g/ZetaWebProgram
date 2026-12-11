@@ -10,9 +10,9 @@
 
   const MAX_SOURCE_CHARS = 40000;
   const MAX_RECOMMENDATION_CHARS = 600;
-  const FIELDS = Object.freeze(["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"]);
+  const FIELDS = Object.freeze(["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints", "recommendedProfile"]);
   const LIMITS = Object.freeze({ episode: MAX_SOURCE_CHARS, concept: MAX_SOURCE_CHARS, worldbook: MAX_SOURCE_CHARS, character: MAX_SOURCE_CHARS,
-    target: 1200, appearance: 600, scene: 500, constraints: 500 });
+    target: 1200, appearance: 600, scene: 500, constraints: 500, recommendedProfile: MAX_SOURCE_CHARS });
 
   function normalize(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)
@@ -26,7 +26,7 @@
       if (text.trim().length > LIMITS[key]) throw new RangeError("추천 입력의 글자 한도를 초과했습니다. 원문을 자동으로 자르지 않습니다.");
       input[key] = Prompt.cleanCharacterField(key, text);
     }
-    const sourceLength = input.episode.length + input.concept.length + input.worldbook.length + input.character.length;
+    const sourceLength = input.episode.length + input.concept.length + input.worldbook.length + input.character.length + input.recommendedProfile.length;
     if (!sourceLength) throw new Error("에피소드, 소개, 설정집, 기존 등장인물 중 하나 이상을 불러오거나 입력해 주세요.");
     if (sourceLength > MAX_SOURCE_CHARS) throw new RangeError("참고 자료는 합계 40,000자 이내여야 합니다. 원문을 자동으로 자르지 않습니다.");
     if (!input.target) throw new Error("만들 캐릭터의 역할·성격·관계를 먼저 입력해 주세요.");
@@ -36,7 +36,8 @@
   // Compare the complete normalized input, not a lossy hash or shortened source.
   function fingerprint(value) {
     // A live form can be temporarily empty or over its limit; only recommend() validates it.
-    return JSON.stringify(FIELDS.map(key => typeof value?.[key] === "string" ? Prompt.cleanCharacterField(key, value[key]) : ""));
+    const keys = FIELDS.filter(key => key !== "recommendedProfile" || (typeof value?.[key] === "string" && value[key].trim()));
+    return JSON.stringify(keys.map(key => typeof value?.[key] === "string" ? Prompt.cleanCharacterField(key, value[key]) : ""));
   }
 
   const ROLES = Object.freeze([
@@ -213,6 +214,7 @@
     if (era.mixed) warnings.push("서로 다른 시대·기술의 키워드가 있어 특정 시대의 장비나 복식을 임의로 정하지 않았습니다.");
     if (!world.trim()) warnings.push("세계관 본문이 없어 기존 등장인물의 설정만으로 새 캐릭터의 시대·능력을 확정하지 않았습니다.");
     if (input.constraints) warnings.push("유지·제외 조건은 최종 프롬프트에도 별도로 포함됩니다. 로컬 추천이 모든 자연어 조건을 해석할 수는 없습니다.");
+    if (input.recommendedProfile) warnings.push("추천 대화 프로필 전체는 최종 프롬프트에 별도 참고 자료로 전달합니다. 로컬 추천은 서로 다른 프로필을 하나의 확정된 설정으로 합치지 않습니다.");
     if ([appearance, personality, ability].some(text => text.length > MAX_RECOMMENDATION_CHARS)) {
       throw new RangeError("추천 내용의 글자 한도를 초과했습니다. 내용을 자동으로 자르지 않습니다.");
     }

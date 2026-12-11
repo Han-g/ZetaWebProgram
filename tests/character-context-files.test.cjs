@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { webcrypto, createHash } = require("node:crypto");
 const Files = require("../extension/src/character-context-files.js");
+const Design = require("../extension/src/character-design-core.js");
 const ORIGIN = "https://generativelanguage.googleapis.com";
 const key = "test-google-key-not-a-real-key", text = "기본 설정\n한글과 🐈, 줄바꿈을 그대로 보존\n";
 function fixture(options = {}) {
@@ -53,6 +54,20 @@ test("settings upload once and reopen reuses a verified file with no raw setting
   assert.equal(second.reused, true); assert.equal(second.fileUri, first.fileUri);
   assert.equal(f.calls.length, 3); assert.equal(f.calls[2].method, "GET");
   assert.equal(JSON.stringify(second).includes(key), false);
+});
+
+test("all recommended profiles reach the reusable API file and editing any alternative refreshes it", async () => {
+  const f = fixture(), input = { episode: "기숙사에서 첫 인사를 나눈다.",
+    recommendedProfile: "[추천 대화 프로필 1]\n전학생\n[추천 대화 프로필 2]\n지도 교사" };
+  const request = Design.buildRequest(input), first = await f.store.ensure({ text: request.contextText, apiKey: key });
+  const uploaded = new TextDecoder().decode(f.calls.find(call => call.body instanceof Uint8Array).body);
+  assert.equal(JSON.parse(uploaded).references.find(item => item.id === "recommended-player-profiles").text, input.recommendedProfile);
+  const reused = await f.create().ensure({ text: Design.buildRequest(input).contextText, apiKey: key });
+  assert.equal(reused.fileUri, first.fileUri); assert.equal(reused.reused, true);
+  const changed = Design.buildRequest({ ...input, recommendedProfile: input.recommendedProfile.replace("지도 교사", "도서관 사서") });
+  const next = await f.store.ensure({ text: changed.contextText, apiKey: key });
+  assert.notEqual(next.fileUri, first.fileUri); assert.equal(next.reused, false);
+  assert.ok(!JSON.stringify(f.data).includes("전학생"), "the reusable-file cache retains metadata only");
 });
 test("both raw digest base64 and Gemini hexadecimal digest base64 verify the exact uploaded content", async () => {
   const f = fixture();

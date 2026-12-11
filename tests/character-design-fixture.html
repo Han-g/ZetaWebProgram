@@ -56,7 +56,7 @@
       <details class="key-guide">
         <summary>키 발급·요청 범위·사용 한도 안내</summary>
         <p><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Google AI Studio</a>에서 API 키를 발급해 등록하고 Google 접속을 허용하세요. 무료 등급 지원 여부와 이용 한도는 본인의 모델·프로젝트에서 확인하세요. 확장은 계정의 결제 등급이나 남은 한도를 확인하지 않습니다.</p>
-        <p>‘Gemini로 추천’을 누를 때 소개·기존 등장인물·원하는 특성과 설정집 링크 최대 5개를 보냅니다. 연결 설정집 본문과 프로필 이미지는 추천 요청에 넣지 않으며, API가 링크 본문을 여는 기능도 없습니다. 브라우저 재시작·확장 재로드 후에는 키를 다시 등록하세요.</p>
+        <p>‘Gemini로 추천’을 누를 때 에피소드·추천 대화 프로필·소개·기존 등장인물·원하는 특성과 설정집 링크 최대 5개를 보냅니다. 연결 설정집 본문과 프로필 이미지는 추천 요청에 넣지 않으며, API가 링크 본문을 여는 기능도 없습니다. 브라우저 재시작·확장 재로드 후에는 키를 다시 등록하세요.</p>
         <p>한도에 도달하면 자동 재시도나 다른 모델로 전환하지 않습니다. ‘추천 요청문 복사’로 외부 AI에 전달하고 JSON 결과를 붙여 넣어 이어갈 수 있습니다. 텍스트 추천과 이미지 생성은 별도 요청입니다.</p>
         <p><a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">사용 한도 확인</a> · <a href="https://aistudio.google.com/docs/pricing" target="_blank" rel="noopener noreferrer">요금표 확인</a> · <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noopener noreferrer">데이터 사용 조건</a></p>
       </details>
@@ -257,6 +257,12 @@
             <textarea id="prompt-episode" rows="6" aria-describedby="prompt-episode-count prompt-episode-help" placeholder="공개 프로필에서 읽은 에피소드의 도입 상황과 대사입니다. 직접 붙여 넣을 수도 있습니다."></textarea>
             <p id="prompt-episode-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
             <p id="prompt-episode-help" class="hint">이 장면에 등장할 역할·관계부터 추천합니다. 소개와 설정집은 없어도 됩니다.</p>
+          </div>
+          <div class="full-width">
+            <label for="prompt-recommendedProfile">추천 대화 프로필 · 내 캐릭터의 기본 역할 · 선택</label>
+            <textarea id="prompt-recommendedProfile" rows="5" aria-describedby="prompt-recommendedProfile-count prompt-recommendedProfile-help" placeholder="추천 프로필을 이름·설명별로 모두 불러옵니다. 직접 수정하거나 추가할 수 있습니다."></textarea>
+            <p id="prompt-recommendedProfile-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
+            <p id="prompt-recommendedProfile-help" class="hint">모든 프로필로 역할·관계의 방향을 잡습니다. 서로 다른 선택지는 한 인물로 합치지 않으며, 이 칸을 비우면 참고에서 제외합니다.</p>
           </div>
           <div>
             <label for="prompt-concept">메인 페이지 소개 · 선택</label>

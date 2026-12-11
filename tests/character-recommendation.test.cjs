@@ -8,6 +8,20 @@ const Core = require("../extension/src/character-recommendation-core.js");
 const Prompt = require("../extension/src/character-prompt-core.js");
 const sample = () => ({ concept: "현대의 항구 도시", worldbook: "직업과 신분은 자유롭게 선택한다.", character: "기존 등장인물은 금발의 붉은 눈을 가진 우편 배달원이다.", target: "30대 기록관. 도서관에서 자료를 조사하는 역할." });
 
+test("recommended player alternatives bind local drafts but never merge their incompatible identities", () => {
+  const input = sample(), baseline = Core.recommend(input);
+  assert.equal(Core.fingerprint({ ...input, recommendedProfile: "" }), Core.fingerprint(input));
+  const recommendedProfile = "1. 마법 교사: 불꽃 마법을 쓴다.\n2. 비마법 전학생: 마법을 쓸 수 없다.";
+  const result = Core.recommend({ ...input, recommendedProfile });
+  assert.notEqual(result.inputFingerprint, baseline.inputFingerprint);
+  for (const key of ["appearance", "personality", "ability"]) assert.equal(result[key], baseline[key]);
+  assert.ok(result.warnings.some(text => /하나의 확정된 설정으로 합치지/.test(text)));
+  const prompt = Prompt.buildCharacterPrompt({ ...input, recommendedProfile }, { recommendation: {
+    appearance: result.appearance, personality: result.personality, ability: result.ability } });
+  assert.ok(prompt.includes(recommendedProfile));
+  assert.throws(() => Core.recommend({ ...input, recommendedProfile: "원".repeat(40000) }), /합계 40,000/);
+});
+
 test("an episode alone guides local era and ability limits and changing it invalidates the recommendation", () => {
   const fields = { episode: "현대 도시의 야간 도서관. 마법과 초능력은 존재하지 않는다.", target: "문서 보존 담당자", appearance: "검은 단발" };
   const result = Core.recommend(fields);

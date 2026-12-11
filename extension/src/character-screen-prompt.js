@@ -37,7 +37,8 @@
         const sourceUrl = canonicalUrl(initial.sourceUrl, initial.kind);
         const fields = { episode: initial.kind === "profile" ? initial.fields.episode || "" : "",
           concept: initial.kind === "profile" ? initial.fields.concept || "" : "",
-          worldbook: "", character: initial.kind === "profile" ? initial.fields.character || "" : "" };
+          worldbook: "", character: initial.kind === "profile" ? initial.fields.character || "" : "",
+          recommendedProfile: initial.kind === "profile" ? initial.fields.recommendedProfile || "" : "" };
         const sources = [{ label: initial.kind === "profile" ? "캐릭터 프로필" : "설정집", url: sourceUrl }];
         const warnings = [...initial.warnings];
         const candidates = initial.kind === "lorebook" ? [sourceUrl] : initial.lorebookUrls || [];
@@ -60,7 +61,7 @@
           throw new Error("읽는 동안 페이지나 설정 내용이 바뀌었습니다. 현재 화면에서 다시 눌러 주세요.");
         }
         if (Object.values(fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
-          throw new RangeError("프로필 소개·캐릭터 설정·에피소드와 참고 링크의 합계가 40,000자를 초과했습니다. 설정집 본문은 수집하지 않았으며, 읽은 내용을 잘라내지 않았습니다.");
+          throw new RangeError("프로필 소개·캐릭터 설정·에피소드·추천 대화 프로필과 참고 링크의 합계가 40,000자를 초과했습니다. 설정집 본문은 수집하지 않았으며, 읽은 내용을 잘라내지 않았습니다.");
         }
         if (initial.kind === "profile" && !fields.episode && !warnings.some(text => text.includes("에피소드"))) {
           warnings.push("에피소드 본문을 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러오거나 에피소드 칸에 직접 붙여 넣어 주세요.");

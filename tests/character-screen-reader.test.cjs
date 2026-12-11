@@ -104,7 +104,7 @@ test("unknown routes and deceptive URLs never fall back to chat or page text", (
     "https://name@zeta-ai.io/ko/plots/test/profile", "https://zeta-ai.io:444/ko/plots/test/profile"]) {
     const result = Reader.parseVisibleSections(profileTokens(), url);
     assert.equal(result.kind, "unsupported");
-    assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "" });
+    assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "", recommendedProfile: "" });
     assert.equal(result.sourceUrl, "");
   }
 });
@@ -159,7 +159,7 @@ test("lorebook link reading never traverses DOM, including huge or unloaded page
   const doc = new Proxy({}, { get() { throw new Error("No DOM access for link-only lorebook"); } });
   const result = Reader.readDocument(doc, bookUrl + "/?tracking=1#chapter");
   assert.equal(result.sourceUrl, bookUrl);
-  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "" });
+  assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "", episode: "", recommendedProfile: "" });
   assert.deepEqual(result.lorebookUrls, [bookUrl]);
 });
 
@@ -250,7 +250,7 @@ test("episode-only profiles need no introduction, lorebook, or existing characte
   const result = Reader.parseVisibleSections([heading("에피소드"), token("야간 도서관의 첫 만남"),
     token("사서가 금지 문서를 든 방문자에게 다가온다."), heading("댓글"), token("무관한 사용자 댓글")], profileUrl);
   assert.deepEqual(result.fields, { concept: "", worldbook: "", character: "",
-    episode: "야간 도서관의 첫 만남\n사서가 금지 문서를 든 방문자에게 다가온다." });
+    episode: "야간 도서관의 첫 만남\n사서가 금지 문서를 든 방문자에게 다가온다.", recommendedProfile: "" });
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.lorebookUrls, []);
 });
@@ -381,4 +381,158 @@ test("episode still overflowing after expansion is rejected whole", async () => 
   const f = expansionFixture({ expand: false });
   await assert.rejects(Reader.prepareDocument(f.doc, profileUrl), /끝까지 펼치지 못했습니다/);
   assert.equal(f.clicks(), 1);
+});
+
+class ProfileElement extends Element {
+  constructor(tag, attrs = {}, children = []) { super(tag, attrs, children); this.clicks = 0; this.disabled = false; }
+  get textContent() { return this.childNodes.map(child => child.nodeType === 3 ? child.nodeValue : child.textContent).join(""); }
+  querySelectorAll(selector) {
+    const result = [];
+    const match = node => selector === 'h1, h2, h3, h4, h5, h6, [role="heading"]'
+      ? /^H[1-6]$/.test(node.tagName) || node.getAttribute("role") === "heading"
+      : selector === "button" ? node.tagName === "BUTTON"
+      : node.tagName === "BUTTON" && node.getAttribute("aria-label") === /aria-label="([^"]+)"/.exec(selector)?.[1];
+    const visit = node => { for (const child of node.childNodes) if (child.nodeType === 1) { if (match(child)) result.push(child); visit(child); } };
+    visit(this); return result;
+  }
+  click() { this.clicks++; if (this.onClick) this.onClick(); else throw new Error("Profile selection and editing must not be clicked"); }
+}
+const pe = (tag, children = [], attrs = {}) => new ProfileElement(tag, attrs, Array.isArray(children) ? children : [children]);
+function recommendedFixture({ expanded = [], count = 3 } = {}) {
+  const roles = ["은거기인", "천마신교 부교주", "화산파 태상장로"];
+  const cards = Array.from({ length: count }, (_, index) => {
+    const description = pe("div", [pe("p", `프로필 ${index + 1}의 고유 배경`), pe("p", `프로필 ${index + 1}의 서로 다른 능력`)],
+      expanded.includes(index) ? {} : { hidden: "" });
+    const details = pe("button", [], { "aria-label": "Show profile details" });
+    const edit = pe("button", [], { "aria-label": "Edit chat profile" }), select = pe("button", "선택");
+    const viewImage = pe("button", pe("img", [], { alt: "여우니름" }), { "aria-label": "View image" });
+    const name = pe("h3", "여우니름"), role = pe("p", roles[index] || `역할 ${index + 1}`);
+    const root = pe("article", [pe("div", [viewImage, name, role]), description, pe("div", [details, edit, select])]);
+    details.onClick = () => { if (description.hasAttribute("hidden")) delete description.attrs.hidden; else description.attrs.hidden = ""; name.tagName = "DIV"; };
+    return { root, name, role, description, details, edit, select, viewImage };
+  });
+  const personal = pe("button", "개인 저장 프로필은 자료가 아님"), add = pe("button", "대화 프로필 추가");
+  const heading = pe("h2", "프로필을 선택하세요"), body = pe("main", [heading, ...cards.map(card => card.root), add, personal]);
+  const doc = { body, location: { href: "https://frame.pingpong.ai/v2/index.html#host=https://zeta-ai.io" },
+    querySelectorAll: selector => body.querySelectorAll(selector), defaultView: { getComputedStyle: node => node.style } };
+  return { doc, body, heading, cards, personal, add };
+}
+
+test("every recommended profile is expanded once and retained separately even when names are identical", async () => {
+  const f = recommendedFixture({ expanded: [1] });
+  assert.throws(() => Reader.readRecommendedProfiles(f.doc), /접힌 추천 대화 프로필/);
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 3);
+  for (let index = 0; index < 3; index++) {
+    assert.ok(result.text.includes(`[추천 대화 프로필 ${index + 1}]\n이름: 여우니름`));
+    assert.ok(result.text.includes(f.cards[index].role.textContent));
+    assert.ok(result.text.includes(`프로필 ${index + 1}의 고유 배경`));
+    assert.equal(f.cards[index].details.clicks, index === 1 ? 0 : 1);
+    for (const control of [f.cards[index].edit, f.cards[index].select, f.cards[index].viewImage]) assert.equal(control.clicks, 0);
+  }
+  assert.equal(result.text.includes("개인 저장 프로필"), false);
+  assert.equal(result.text.includes("선택"), false);
+  assert.equal(f.personal.clicks, 0); assert.equal(f.add.clicks, 0);
+  assert.deepEqual(await Reader.prepareRecommendedProfiles(f.doc), result);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 0, 1]);
+});
+
+test("profile collectors ignore other screens and reject ambiguous cards without partial output", async () => {
+  const f = recommendedFixture();
+  f.heading.childNodes[0].nodeValue = "대화 프로필 편집";
+  assert.equal(Reader.readRecommendedProfiles(f.doc), null);
+  assert.equal(await Reader.prepareRecommendedProfiles(f.doc), null);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [0, 0, 0]);
+  const empty = recommendedFixture({ count: 0 });
+  assert.equal(await Reader.prepareRecommendedProfiles(empty.doc), null);
+  const ambiguous = recommendedFixture();
+  ambiguous.cards[1].edit.attrs["aria-label"] = "다른 편집";
+  await assert.rejects(Reader.prepareRecommendedProfiles(ambiguous.doc), /카드 경계/);
+  assert.deepEqual(ambiguous.cards.map(card => card.details.clicks), [0, 0, 0]);
+});
+
+test("profile source changes, disabled details and a failed expansion cannot produce partial imported profiles", async () => {
+  const moved = recommendedFixture();
+  moved.cards[0].details.onClick = () => { moved.doc.location.href += "&room=another"; };
+  await assert.rejects(Reader.prepareRecommendedProfiles(moved.doc), /화면이나 목록/);
+  assert.deepEqual(moved.cards.map(card => card.details.clicks), [1, 0, 0]);
+  const replaced = recommendedFixture();
+  replaced.cards[0].details.onClick = () => { replaced.cards[1].role.childNodes[0].nodeValue = "다른 역할"; };
+  await assert.rejects(Reader.prepareRecommendedProfiles(replaced.doc), /화면이나 목록/);
+  const disabled = recommendedFixture(); disabled.cards[0].details.disabled = true;
+  await assert.rejects(Reader.prepareRecommendedProfiles(disabled.doc), /상세 내용을 펼치지/);
+  assert.equal(disabled.cards[0].details.clicks, 0);
+  const failed = recommendedFixture(); failed.cards[0].details.onClick = () => {};
+  await assert.rejects(Reader.prepareRecommendedProfiles(failed.doc), /끝까지 확인하지/);
+  assert.deepEqual(failed.cards.map(card => card.details.clicks), [1, 0, 0]);
+});
+
+test("all recommendation source text is bounded as a whole and never silently drops excess profiles", async () => {
+  const f = recommendedFixture({ count: 6, expanded: [0, 1, 2, 3, 4, 5] });
+  const result = Reader.readRecommendedProfiles(f.doc);
+  assert.equal(result.count, 6); assert.ok(result.text.includes("[추천 대화 프로필 6]"));
+  f.cards[5].description.append(pe("p", "긴".repeat(40000)));
+  assert.throws(() => Reader.readRecommendedProfiles(f.doc), /40,000자/);
+  assert.equal(f.cards[5].description.textContent.includes("긴".repeat(40000)), true);
+  const hidden = recommendedFixture({ expanded: [0, 1, 2] });
+  hidden.cards[0].description.append(pe("p", "숨은 입력값", { hidden: "" }));
+  hidden.cards[0].description.append(pe("textarea", "수정 중인 개인 설정"));
+  const visible = Reader.readRecommendedProfiles(hidden.doc).text;
+  assert.equal(visible.includes("숨은 입력값"), false); assert.equal(visible.includes("수정 중인 개인 설정"), false);
+});
+
+test("a cancelled parent read never expands another recommendation card", async () => {
+  const f = recommendedFixture(); let current = true;
+  const expand = f.cards[0].details.onClick;
+  f.cards[0].details.onClick = () => { expand(); current = false; };
+  await assert.rejects(Reader.prepareRecommendedProfiles(f.doc, { isCurrent: () => current }), /화면이나 목록/);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 0, 0]);
+});
+
+test("fixed chooser cards remain readable below zero-height and chat-log shells", async () => {
+  const f = recommendedFixture();
+  f.body.attrs.role = "log";
+  f.body.getClientRects = () => [{ width: 500, height: 0 }];
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 3); assert.ok(result.text.includes("화산파 태상장로"));
+  f.cards[0].root.attrs["data-key"] = "message-unrelated-content";
+  assert.equal(Reader.readRecommendedProfiles(f.doc).count, 2, "actual chat message rows remain excluded");
+});
+
+test("profile controls use their accessible title or SVG title as well as aria-label", async () => {
+  const f = recommendedFixture();
+  for (const card of f.cards) {
+    delete card.details.attrs["aria-label"];
+    card.details.attrs.title = "Show profile details";
+    delete card.edit.attrs["aria-label"];
+    card.edit.append(pe("svg", pe("title", "Edit chat profile")));
+  }
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 3);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 1, 1]);
+  assert.deepEqual(f.cards.map(card => card.edit.clicks), [0, 0, 0]);
+  assert.equal(result.text.includes("Edit chat profile"), false);
+});
+
+test("observed expansion from a heading to adjacent flex-column spans keeps each name and role separate", async () => {
+  const f = recommendedFixture();
+  f.body.attrs.role = "log";
+  f.body.attrs["aria-label"] = "Chat messages";
+  for (const card of f.cards) {
+    card.details.onClick = () => {
+      delete card.description.attrs.hidden;
+      const header = pe("div", [pe("span", "여우니름"), pe("span", card.role.textContent)],
+        { class: "relative flex flex-col items-center gap-1 pt-3", style: { display: "flex", flexDirection: "column" } });
+      header.parentElement = card.root;
+      card.root.childNodes[0] = header;
+    };
+  }
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 3);
+  for (const card of f.cards) {
+    assert.ok(result.text.includes(`이름: 여우니름\n기본 역할: ${card.role.textContent}\n설명:`));
+    assert.equal(card.details.clicks, 1);
+  }
+  assert.deepEqual(await Reader.prepareRecommendedProfiles(f.doc), result);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 1, 1]);
 });

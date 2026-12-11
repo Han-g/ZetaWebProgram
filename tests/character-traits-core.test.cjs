@@ -6,6 +6,14 @@ const Traits = require("../extension/src/character-traits-core.js");
 const fields = () => ({ episode: "", concept: "항구 도시", worldbook: "증기 기관 시대", character: "도시 경비대장",
   target: "  이름: 세라\r\n역할: 항구의 기록관  ", appearance: "  녹색 외투\n붉은 장갑  ", scene: "항구", constraints: "마법 제외" });
 
+test("trait choices retain every recommended player profile without copying them into fixed character fields", () => {
+  const recommendedProfile = "  1. 전학생\r\n2. 교사  ", input = { ...fields(), recommendedProfile };
+  const result = Traits.mergeFields(input, { gender: { option: "female" } });
+  assert.equal(result.recommendedProfile, recommendedProfile);
+  assert.ok(!result.target.includes("전학생"));
+  assert.deepEqual(Traits.mergeFields({ ...fields(), recommendedProfile: "" }), Traits.mergeFields(fields()));
+});
+
 test("six optional groups have unique button choices and their own custom entry", () => {
   assert.deepEqual(Traits.GROUPS.map(item => item.key), ["gender", "age", "hairColor", "eyeColor", "height", "build"]);
   for (const item of Traits.GROUPS) {

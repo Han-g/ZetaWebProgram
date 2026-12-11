@@ -6,9 +6,9 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
   "use strict";
   const STORAGE_KEY = "zetaCharacter.referenceSource.v1";
-  const SOURCE_FIELDS = ["episode", "concept", "worldbook", "character"];
+  const SOURCE_FIELDS = ["episode", "concept", "worldbook", "character", "recommendedProfile"];
   function normalize(value) {
-    const inputFields = value?.fields && { episode: "", ...value.fields };
+    const inputFields = value?.fields && { episode: "", recommendedProfile: "", ...value.fields };
     if (!value || !inputFields || SOURCE_FIELDS.some(key => typeof inputFields[key] !== "string")
       || !SOURCE_FIELDS.some(key => inputFields[key].trim())
       || SOURCE_FIELDS.reduce((n, key) => n + inputFields[key].length, 0) > 40000) {

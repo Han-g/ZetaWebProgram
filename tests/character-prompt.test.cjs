@@ -57,11 +57,28 @@ test("field limits reject oversized input instead of silently cutting any settin
 test("a full 40000-character source budget remains intact even above the advisory length", () => {
   const input = Object.fromEntries(Object.entries(Core.FIELD_LIMITS).map(([field, limit], index) => [field, String(index).repeat(limit)]));
   assert.throws(() => Core.buildPrompt(input), /합계 40,000/);
-  input.episode = "에".repeat(40000 - input.concept.length - input.worldbook.length - input.character.length);
+  input.recommendedProfile = "추천".repeat(500);
+  input.episode = "에".repeat(40000 - input.concept.length - input.worldbook.length - input.character.length - input.recommendedProfile.length);
   const result = Core.buildPrompt(input);
   assert.ok(result.length > Core.MAX_PROMPT_CHARS);
   assert.equal(Core.MAX_PROMPT_CHARS, 15000);
   for (const text of Object.values(input)) assert.ok(result.includes(text));
+});
+
+test("all recommended player profiles reach image and copy prompts separately without replacing the target", () => {
+  const recommendedProfile = "[추천 대화 프로필 1]\n기억을 잃은 전학생\n[추천 대화 프로필 2]\n기억을 간직한 교사";
+  const input = { episode: "기숙사에서 처음 만난다.", character: "기존 인물: 사감", recommendedProfile,
+    target: "이름: 유나\n도서관 기록관", appearance: "검은 머리", constraints: "사용자 외형 유지" };
+  const before = structuredClone(input), report = Core.analyzeCharacterPrompt(input);
+  assert.ok(report.prompt.includes(recommendedProfile));
+  assert.ok(report.prompt.includes(input.target));
+  assert.ok(report.prompt.includes(input.appearance));
+  assert.match(report.prompt, /서로 다른 역할의 참고 자료/);
+  assert.match(report.prompt, /상호 배타적인/);
+  assert.ok(report.parts.some(part => part.key === "recommendedProfile"));
+  assert.ok(Core.buildScreenPrompt({ episode: input.episode, recommendedProfile }).includes(recommendedProfile));
+  assert.throws(() => Core.buildCharacterPrompt({ ...input, recommendedProfile: "원".repeat(40000) }), /합계 40,000/);
+  assert.deepEqual(input, before);
 });
 
 test("episode-only image prompts retain the scene, target and required profile-image instructions", () => {

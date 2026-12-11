@@ -104,6 +104,70 @@ test("popup collection uses active-tab id and top-frame URL replies without tabs
   assert.ok(state.sent.every(call => call.id === 7 && call.options.frameId === 0));
   assert.equal((await take()).context.fields.concept, "바다의 왕국");
 });
+
+test("all recommended player profiles survive handoff while legacy contexts and size checks remain intact", async () => {
+  const f = fixture(), input = context();
+  input.fields.recommendedProfile = "[추천 대화 프로필 1]\n이름: 전학생\n설명: 첫 입학\n\n[추천 대화 프로필 2]\n이름: 교사\n설명: 기숙사 지도";
+  const before = clone(input);
+  await f.open(input);
+  assert.equal((await f.take()).context.fields.recommendedProfile, input.fields.recommendedProfile);
+  assert.deepEqual(input, before);
+  for (const recommendedProfile of [null, 3, {}, []]) {
+    await assert.rejects(f.open({ ...input, fields: { ...input.fields, recommendedProfile } }), { code: "DATA" });
+  }
+  await assert.rejects(f.open({ ...input, fields: { ...input.fields, recommendedProfile: "원".repeat(40000) } }), { code: "LIMIT" });
+  await f.open({ ...input, fields: { ...input.fields, recommendedProfile: "" } });
+  assert.equal((await f.take()).context.fields.recommendedProfile, "");
+});
+
+test("popup room collection binds its resulting public plot and preserves all profile alternatives", async () => {
+  const input = context(); input.fields.recommendedProfile = "1. 학생\n2. 교사\n3. 사서";
+  const f = fixture({ sendMessage: async (tabId, message, options, state) => {
+    assert.equal(tabId, 7); assert.equal(options.frameId, 0);
+    if (message.type === "ZETA_CHARACTER_COLLECT") {
+      state.currentUrl = profile + "?fromRoom=true";
+      return { ok: true, ...input };
+    }
+    return { ok: true, sourceUrl: state.currentUrl };
+  } });
+  f.state.currentUrl = "https://zeta-ai.io/ko/rooms/room-123";
+  await f.service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender);
+  const delivered = (await f.take()).context;
+  assert.equal(delivered.fields.recommendedProfile, input.fields.recommendedProfile);
+  assert.equal(delivered.sources[0].url, profile);
+  assert.equal(f.state.created.length, 1);
+  assert.deepEqual(f.state.sent.map(call => call.message.type), ["ZETA_CHARACTER_SCREEN_CONTEXT", "ZETA_CHARACTER_COLLECT", "ZETA_CHARACTER_SCREEN_CONTEXT"]);
+});
+
+test("popup profile round trips may change query but cannot substitute the origin, plot or returned source", async () => {
+  const variants = [
+    { before: profile, after: profile + "?fromRoom=true", source: profile, code: null },
+    { before: profile + "?entry=main", after: profile + "?fromRoom=true#intro", source: profile, code: null },
+    { before: profile, after: profile.replace("example", "different"), source: profile, code: "CHANGED" },
+    { before: "https://zeta-ai.io/ko/rooms/room-123", after: profile.replace("zeta-ai.io", "other.zeta-ai.io"), source: profile, code: "CHANGED" },
+    { before: "https://zeta-ai.io/ko/rooms/room-123", after: lorebook, source: lorebook, code: "CHANGED" },
+    { before: "https://zeta-ai.io/ko/rooms/room-123", after: profile, source: profile.replace("example", "different"), code: "DATA" },
+    { before: "https://zeta-ai.io/ko/rooms/room-123", after: "https://zeta-ai.io/ko/rooms/room-123", source: profile, code: "SOURCE" }
+  ];
+  for (const item of variants) {
+    const f = fixture({ sendMessage: async (_tabId, message, _options, state) => {
+      if (message.type === "ZETA_CHARACTER_COLLECT") {
+        state.currentUrl = item.after;
+        return { ok: true, ...context(), sources: [{ label: "현재 공개 프로필", url: item.source }] };
+      }
+      return { ok: true, sourceUrl: state.currentUrl };
+    } });
+    f.state.currentUrl = item.before;
+    const action = f.service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender);
+    if (item.code) {
+      await assert.rejects(action, { code: item.code });
+      assert.equal(f.state.created.length, 0); assert.equal(f.state.writeKeys.length, 0);
+    } else {
+      assert.deepEqual(await action, { opened: true });
+      assert.equal((await f.take()).context.sources[0].url, profile);
+    }
+  }
+});
 test("foreign senders and incorrect extension pages cannot stage, collect or consume settings", async () => {
   const { service, state } = fixture();
   for (const sender of [{ ...siteSender, id: "another-extension" }, { ...siteSender, frameId: 4 },
@@ -237,7 +301,7 @@ test("missing session storage does not fall back to persistent storage", async (
 });
 test("popup collection rejects changed pages and a different profile's returned source", async () => {
   const f = fixture({ sendMessage: async (_id, message, _options, state) => {
-    if (message.type === "ZETA_CHARACTER_COLLECT") { state.currentUrl += "#changed"; return { ok: true, ...context() }; }
+    if (message.type === "ZETA_CHARACTER_COLLECT") { state.currentUrl = profile.replace("example", "changed"); return { ok: true, ...context() }; }
     return { ok: true, sourceUrl: state.currentUrl };
   } });
   await assert.rejects(f.service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender), error => error.code === "CHANGED");

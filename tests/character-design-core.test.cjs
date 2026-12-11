@@ -12,6 +12,44 @@ const fields = () => ({ episode: "밤의 항구에서 잃어버린 출입 기록
 const profileSource = { url: "https://zeta-ai.io/ko/plots/design-profile/profile", label: "캐릭터 설정" };
 const lorebookSources = () => Array.from({ length: 5 }, (_, n) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${n + 1}`, label: `설정집 ${n + 1}` }));
 
+test("optional recommended profiles preserve legacy requests when empty and bind every profile when present", () => {
+  const input = fields(), original = Design.buildRequest(input);
+  for (const recommendedProfile of ["", " \n\t"]) {
+    const empty = Design.buildRequest({ ...input, recommendedProfile });
+    assert.equal(empty.inputFingerprint, original.inputFingerprint);
+    assert.equal(empty.requestId, original.requestId);
+    assert.equal(empty.contextText, original.contextText);
+    assert.equal(empty.text, original.text);
+  }
+  assert.equal(original.inputFingerprint, JSON.stringify({ fields: input, sources: [], count: 3, creativity: "balanced" }));
+  const recommendedProfile = "[추천 대화 프로필 1]\n이름: 전학생\n설명: 기억을 잃고 같은 기숙사에 들어온 학생.\n\n[추천 대화 프로필 2]\n이름: 교사\n설명: 기숙사의 전담 생활 지도 교사.";
+  const before = structuredClone(input), request = Design.buildRequest({ ...input, recommendedProfile });
+  const references = JSON.parse(request.contextText).references;
+  assert.equal(references.find(item => item.id === "recommended-player-profiles").text, recommendedProfile);
+  assert.equal(references.find(item => item.id === "cast").text, input.character);
+  for (const text of [request.text, request.fileRequestText]) {
+    assert.match(text, /번호·이름별 모든 프로필/);
+    assert.match(text, /상호 배타적인/);
+    assert.match(text, /사용자가 직접 입력한 조건을 유지/);
+  }
+  assert.notEqual(request.requestId, original.requestId);
+  assert.notEqual(Design.buildRequest({ ...input, recommendedProfile: recommendedProfile.replace("교사.", "교사와 도서관 사서.") }).requestId, request.requestId);
+  const response = responseFor(request); response.candidates[0].sourceIds = ["episode", "recommended-player-profiles"];
+  const parsed = Design.parseResponse(JSON.stringify(response), request);
+  const revision = Design.buildRevisionRequest({ ...input, recommendedProfile }, {}, parsed, "kind-1", { ability: "문서 대조" });
+  assert.ok(revision.contextText.includes("전학생") && revision.contextText.includes("교사"));
+  assert.match(revision.text, /recommended-player-profiles는/);
+  assert.deepEqual(input, before);
+});
+
+test("recommended profile references keep episode required and share the full source budget", () => {
+  assert.throws(() => Design.buildRequest({ recommendedProfile: "추천 프로필만 있음" }), /에피소드/);
+  const input = { episode: "시작", recommendedProfile: "원".repeat(39998) };
+  assert.ok(JSON.parse(Design.buildRequest(input).contextText).references.some(item => item.text?.length === 39998));
+  assert.throws(() => Design.buildRequest({ ...input, recommendedProfile: input.recommendedProfile + "끝" }), /40,000/);
+  assert.equal(input.recommendedProfile.length, 39998);
+});
+
 test("field modes keep default fingerprints compatible and bind manual choices independently from source files", () => {
   const input = { ...fields(), target: "이름: 수현\n역할: 항구 기록관", appearance: "검은 머리" };
   const defaultModes = { target: "recommend", appearance: "recommend", scene: "recommend", constraints: "recommend" };

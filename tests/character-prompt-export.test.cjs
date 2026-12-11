@@ -13,9 +13,9 @@ function fixture(overrides = {}) {
     profileImages: [], ...overrides
   };
   const effective = input.selectedDesign ? { ...input.fields,
-    concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${input.selectedDesign.referenceSummary.concept}`,
-    character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${input.selectedDesign.referenceSummary.character}`,
-    worldbook: "" } : input.fields;
+    concept: input.selectedDesign.referenceSummary.concept ? `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${input.selectedDesign.referenceSummary.concept}` : input.fields.concept,
+    character: input.selectedDesign.referenceSummary.character ? `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${input.selectedDesign.referenceSummary.character}` : input.fields.character,
+    worldbook: input.selectedDesign.referenceSummary.concept ? "" : input.fields.worldbook } : input.fields;
   input.imagePrompt = Prompt.buildCharacterPrompt(effective, { recommendation: input.recommendation, sources: input.sources });
   return input;
 }
@@ -24,6 +24,35 @@ function selectedDesign() {
     referenceSummary: { concept: "증기 기관의 항구", character: "경비대장 서윤" },
     rationale: "기존 인물과 협력하는 역할 제안", uncertainties: ["동료 관계는 창작 제안"] };
 }
+
+test("portable files retain all recommended player profiles even with a selected NPC summary", () => {
+  const inputFields = { ...fixture().fields, recommendedProfile: "[추천 대화 프로필 1]\n전학생\n\n[추천 대화 프로필 2]\n전담 교사" };
+  const input = fixture({ fields: inputFields, selectedDesign: selectedDesign() });
+  const files = Export.createFiles(input, metadata);
+  assert.equal(files.document.fields.recommendedProfile, inputFields.recommendedProfile);
+  assert.ok(files.txt.text.includes(inputFields.recommendedProfile));
+  assert.ok(files.txt.text.includes(input.selectedDesign.referenceSummary.character));
+  assert.equal(files.txt.text, input.imagePrompt);
+  assert.match(files.txt.text, /상호 배타적인/);
+});
+
+test("empty imported AI summaries retain original source and all profiles when exporting the current UI prompt", () => {
+  for (const referenceSummary of [{ concept: "", character: "" }, { concept: "짧은 도시 요약", character: "" }, { concept: "", character: "짧은 인물 요약" }]) {
+    const inputFields = { ...fixture().fields, recommendedProfile: "1. 신입 기록관\n2. 숙련 경비병" };
+    const input = fixture({ fields: inputFields, selectedDesign: { ...selectedDesign(), referenceSummary } });
+    const files = Export.createFiles(input, metadata);
+    assert.equal(files.txt.text, input.imagePrompt);
+    assert.deepEqual(files.document.fields, inputFields);
+    assert.ok(files.txt.text.includes(inputFields.target));
+    assert.ok(files.txt.text.includes(inputFields.appearance));
+    assert.ok(files.txt.text.includes(inputFields.recommendedProfile));
+    if (!referenceSummary.concept) {
+      assert.ok(files.txt.text.includes(inputFields.concept));
+      assert.ok(files.txt.text.includes(inputFields.worldbook));
+    }
+    if (!referenceSummary.character) assert.ok(files.txt.text.includes(inputFields.character));
+  }
+});
 
 test("portable JSON and exact TXT use versioned schemas and a fixed safe download path", () => {
   const input = fixture();

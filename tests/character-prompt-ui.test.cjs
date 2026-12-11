@@ -811,7 +811,11 @@ test("the profile image bridge accepts canonical plot covers and rejects lookali
 });
 
 const designFieldNames = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
-function currentDesignFields(h) { return Object.fromEntries(designFieldNames.map(key => [key, h.el[`prompt-${key}`].value])); }
+function currentDesignFields(h) {
+  const input = Object.fromEntries(designFieldNames.map(key => [key, h.el[`prompt-${key}`].value]));
+  if (h.el["prompt-recommendedProfile"].value.trim()) input.recommendedProfile = h.el["prompt-recommendedProfile"].value;
+  return input;
+}
 function recommendationResponse(request) {
   return { schemaVersion: 1, requestId: request.requestId,
     worldSummary: "마법이 없는 항구 도시. 증기 기관을 사용한다.", castSummary: "서윤은 시민을 보호하는 경비대장이다.",
@@ -1359,6 +1363,70 @@ test("candidate apply waits for active image requests and pending imports leave 
   assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
 });
 
+test("recommended profiles remain separate from cast and all reach copy prompts and restored drafts", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
+  const profiles = "[추천 대화 프로필 1]\n이름: 기록관\n설명: 항구의 기록을 조사한다.\n\n[추천 대화 프로필 2]\n이름: 경비원\n설명: 항구를 순찰한다.";
+  const data = importedContext({ fields: { recommendedProfile: profiles } });
+  const { request, response } = prepareDesign(h, data);
+  assert.equal(h.el["prompt-recommendedProfile"].value, profiles);
+  assert.equal(h.el["prompt-character"].value, data.fields.character);
+  assert.ok(request.text.includes(profiles.replaceAll("\n", "\\n")) || request.text.includes(profiles));
+  h.fire("copy-design-request", "click"); await settle();
+  assert.ok(h.state.copied[0].includes("기록관")); assert.ok(h.state.copied[0].includes("경비원"));
+  parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-appearance", "input", "사용자가 선택한 붉은 코트");
+  h.fire("apply-design-candidate", "click");
+  const target = h.el["prompt-target"].value, raw = h.el["design-response-input"].value;
+  h.fire("local-prompt-form", "submit");
+  assert.ok(h.el["local-prompt-output"].value.includes(profiles), h.el["local-prompt-status"].textContent);
+  assert.equal(h.el["prompt-recommendedProfile"].value, profiles);
+  await h.flushDraft();
+  const restored = setup({ draftStore: store.module }); await settle();
+  assert.equal(restored.el["prompt-recommendedProfile"].value, profiles);
+  assert.equal(restored.el["prompt-target"].value, target);
+  assert.equal(restored.el["design-response-input"].value, raw);
+  assert.equal(restored.el["design-edit-appearance"].value, "사용자가 선택한 붉은 코트");
+  assert.equal(restored.el["copy-local-prompt"].disabled, false);
+  assert.equal(restored.state.paidSubmissions, 0);
+});
+
+test("new profile imports wait for review and removing the optional reference leaves AI and character text intact", () => {
+  const h = setup(), { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  h.fire("apply-design-candidate", "click");
+  const target = h.el["prompt-target"].value, raw = h.el["design-response-input"].value;
+  const profiles = "[추천 대화 프로필 1]\n이름: 학생\n설명: 학교에 입학한다.\n\n[추천 대화 프로필 2]\n이름: 교수\n설명: 학교에서 가르친다.";
+  assert.equal(h.importContext(importedContext({ fields: { recommendedProfile: profiles } })), false);
+  assert.equal(h.el["prompt-recommendedProfile"].value, "");
+  assert.equal(h.el["character-import-pending"].hidden, false);
+  assert.equal(h.el["prompt-target"].value, target); assert.equal(h.el["design-response-input"].value, raw);
+  h.fire("apply-imported-context", "click");
+  assert.equal(h.el["prompt-recommendedProfile"].value, profiles);
+  assert.equal(h.el["prompt-target"].value, target); assert.equal(h.el["design-response-input"].value, raw);
+  h.fire("prompt-recommendedProfile", "input", "");
+  assert.equal(h.el["prompt-target"].value, target); assert.equal(h.el["design-response-input"].value, raw);
+  h.fire("build-design-request", "click");
+  assert.ok(!h.el["design-request-output"].value.includes("recommended-player-profiles"));
+});
+
+test("pre-profile drafts restore active AI edits and generated prompts without rebinding or clearing them", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
+  const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-appearance", "input", "이전 버전에서 고친 외형");
+  h.fire("apply-design-candidate", "click"); h.fire("local-prompt-form", "submit");
+  await h.flushDraft();
+  const snapshot = store.data[DraftStore.STORAGE_KEY].snapshot;
+  delete snapshot.fields.recommendedProfile; delete snapshot.design.requestSeed.fields.recommendedProfile;
+  const original = structuredClone(snapshot);
+  const restored = setup({ draftStore: store.module }); await settle();
+  assert.equal(restored.el["prompt-recommendedProfile"].value, "");
+  assert.equal(restored.el["design-response-input"].value, original.design.responseText);
+  assert.equal(restored.el["design-edit-appearance"].value, "이전 버전에서 고친 외형");
+  assert.equal(restored.el["prompt-target"].value, original.fields.target);
+  assert.equal(restored.el["local-prompt-output"].value, original.generated.text);
+  assert.equal(restored.el["copy-local-prompt"].disabled, false);
+  assert.equal(restored.el["apply-design-candidate"].disabled, false);
+});
+
 test("type request clipboard fallback preserves the request and missing design module leaves existing workflow usable", async () => {
   const h = setup({ clipboardFailure: true }); prepareDesign(h);
   h.fire("copy-design-request", "click"); await settle();
@@ -1448,7 +1516,7 @@ test("an applied import is cached without an API key and reopens as references w
   first.fire("prompt-target", "input", "나만의 새 캐릭터 초안");
   await settle();
   assert.equal(store.state.writes.length, 1);
-  assert.deepEqual(Object.keys(store.state.saved.context.fields), ["episode", "concept", "worldbook", "character"]);
+  assert.deepEqual(Object.keys(store.state.saved.context.fields), ["episode", "concept", "worldbook", "character", "recommendedProfile"]);
   assert.equal(JSON.stringify(store.state.saved).includes("나만의 새 캐릭터"), false);
   first.pagehide();
   const reopened = setup({ contextStore: store }); await settle();
@@ -1614,7 +1682,7 @@ test("Gemini reference mode saves only sources and reopens them without draft re
   assert.equal(first.el["forget-design-context"].disabled, true);
   await settle();
   assert.equal(service.calls[0].reuseContext, true);
-  assert.deepEqual(Object.keys(store.state.writes[0].fields), ["episode", "concept", "worldbook", "character"]);
+  assert.deepEqual(Object.keys(store.state.writes[0].fields), ["episode", "concept", "worldbook", "character", "recommendedProfile"]);
   assert.equal(JSON.stringify(store.state.saved).includes("영구 저장하지 않는"), false);
   assert.match(first.el["design-context-status"].textContent, /새 Gemini 참조 파일/);
   assert.match(first.el["design-context-status"].textContent, /만료/);

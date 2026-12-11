@@ -34,6 +34,7 @@
         "src/character-prompt-core.js",
         "src/character-screen-reader.js",
         "src/character-screen-prompt.js",
+        "src/character-recommended-bridge.js",
         "src/character-panel.js",
         "src/character-adapter.js",
         "src/character-profile-core.js",

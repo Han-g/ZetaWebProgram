@@ -20,7 +20,7 @@
   const EPISODE = ["에피소드", "에피소드 소개", "시작 에피소드"];
   const END = ["댓글", "크리에이터 코멘트", "추천 플롯", "추천 이야기"];
   const BOUNDARIES = [...INTRO, ...CHARACTER, "설정집", ...EPISODE, ...END];
-  const emptyFields = () => ({ concept: "", worldbook: "", character: "", episode: "" });
+  const emptyFields = () => ({ concept: "", worldbook: "", character: "", episode: "", recommendedProfile: "" });
   const clean = value => String(value || "").replace(/\r\n?/g, "\n").trim();
 
   function pageIdentity(value) {
@@ -282,6 +282,145 @@
     return result;
   }
 
+  // Only the initial recommended-profile chooser is supported here. Personal
+  // saved profiles and profile editors use different screens and are not sources.
+  const PROFILE_CHOOSER_TITLE = "프로필을 선택하세요";
+  const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+  function recommendedVisible(node, doc) {
+    if (!node || node.isConnected === false || !node.getClientRects?.().length) return false;
+    for (let current = node; current; current = current.parentElement) {
+      // A fixed/absolute chooser can sit under a zero-height root or the chat
+      // log shell. Neither makes its own rendered cards hidden. Message rows,
+      // editable values and unrelated modal/form contents remain excluded.
+      if (["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "INPUT", "TEXTAREA", "SELECT", "SVG"].includes(current.tagName)
+        || String(current.getAttribute?.("data-key") || "").startsWith("message-")
+        || (current.hasAttribute?.("contenteditable") && current.getAttribute("contenteditable") !== "false")
+        || current.hasAttribute?.("hidden") || current.hasAttribute?.("inert")
+        || current.getAttribute?.("aria-hidden") === "true" || current.hasAttribute?.("data-zeta-probe-owned")) return false;
+      const style = doc.defaultView?.getComputedStyle?.(current);
+      if (style?.display === "none" || ["hidden", "collapse"].includes(style?.visibility)) return false;
+    }
+    return true;
+  }
+  function recommendedControlName(node, doc) {
+    const labelled = (node.getAttribute?.("aria-labelledby") || "").split(/\s+/).filter(Boolean)
+      .map(id => clean(doc.getElementById?.(id)?.textContent)).filter(Boolean).join(" ");
+    return clean(node.getAttribute?.("aria-label") || labelled || node.getAttribute?.("title") || node.textContent).replace(/\s+/g, " ");
+  }
+  function recommendedButtons(scope, doc, label) {
+    return [...scope.querySelectorAll("button")].filter(node => recommendedVisible(node, doc)
+      && recommendedControlName(node, doc) === label);
+  }
+  function recommendedCards(doc) {
+    if (!doc?.querySelectorAll) return null;
+    const headings = [...doc.querySelectorAll(HEADINGS)].filter(node => recommendedVisible(node, doc)
+      && clean(node.textContent).replace(/\s+/g, " ") === PROFILE_CHOOSER_TITLE);
+    if (!headings.length) return null;
+    if (headings.length !== 1) throw new Error("추천 대화 프로필 선택 화면이 여러 개입니다. 현재 화면 하나에서 다시 불러와 주세요.");
+    const details = recommendedButtons(doc, doc, "Show profile details");
+    if (!details.length) return null;
+    const cards = details.map(button => {
+      for (let scope = button.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
+        if (typeof scope.querySelectorAll !== "function") continue;
+        const toggles = recommendedButtons(scope, doc, "Show profile details");
+        if (toggles.length !== 1 || toggles[0] !== button) continue;
+        const selects = [...scope.querySelectorAll("button")].filter(node => recommendedVisible(node, doc)
+          && clean(node.textContent) === "선택");
+        const edits = recommendedButtons(scope, doc, "Edit chat profile");
+        if (edits.length === 1 && selects.length === 1
+          && recommendedCardLines({ root: scope }, doc).length >= 2) return { root: scope, button };
+      }
+      throw new Error("추천 대화 프로필의 카드 경계를 확인하지 못했습니다. 일부 프로필만 가져오지 않았습니다.");
+    });
+    if (new Set(cards.map(card => card.root)).size !== cards.length) {
+      throw new Error("추천 대화 프로필을 각각 구분하지 못했습니다. 일부 프로필만 가져오지 않았습니다.");
+    }
+    return cards;
+  }
+  function recommendedCardLines(card, doc) {
+    let text = "", nodes = 0;
+    const append = value => {
+      text += value;
+      if (text.length > MAX_SCAN_CHARS) throw new RangeError("추천 대화 프로필이 너무 커서 읽기를 중단했습니다. 내용을 잘라내지 않았습니다.");
+    };
+    const walk = node => {
+      if (++nodes > MAX_WALK_NODES) throw new RangeError("추천 대화 프로필의 요소가 너무 많아 읽기를 중단했습니다.");
+      if (node.nodeType === 3) { append(node.nodeValue || ""); return; }
+      if (node.nodeType !== 1 || !recommendedVisible(node, doc)
+        || ["BUTTON", "IMG"].includes(node.tagName) || ["button", "img"].includes(node.getAttribute?.("role"))) return;
+      const block = BLOCKS.has(node.tagName) || /^H[1-6]$/.test(node.tagName);
+      if (block || node.tagName === "BR") append("\n");
+      // Expanded Zeta cards replace their name heading with adjacent spans in
+      // a flex column. Preserve those visual rows instead of joining name+role.
+      const style = doc.defaultView?.getComputedStyle?.(node);
+      const separateChildren = (style?.display === "flex" && /^column/.test(style.flexDirection || "")) || style?.display === "grid";
+      for (const child of node.childNodes || []) {
+        if (separateChildren && child.nodeType === 1) append("\n");
+        walk(child);
+        if (separateChildren && child.nodeType === 1) append("\n");
+      }
+      if (block) append("\n");
+    };
+    walk(card.root);
+    return text.split("\n").map(clean).filter(Boolean);
+  }
+  function recommendedExpanded(card, doc) {
+    const state = card.button.getAttribute?.("aria-expanded");
+    if (state === "false") return false;
+    // Observed collapsed cards contain only the name and short role. Opening
+    // details adds a separate description; the button's aria-label stays the same.
+    return recommendedCardLines(card, doc).length > 2;
+  }
+  function readRecommendedProfiles(doc) {
+    const cards = recommendedCards(doc);
+    if (!cards) return null;
+    const sections = cards.map((card, index) => {
+      if (!recommendedExpanded(card, doc)) {
+        throw new Error("접힌 추천 대화 프로필이 있습니다. 모든 상세 내용을 펼친 뒤 다시 불러와 주세요. 일부 프로필만 가져오지 않았습니다.");
+      }
+      const [name, role, ...description] = recommendedCardLines(card, doc);
+      return `[추천 대화 프로필 ${index + 1}]\n이름: ${name}\n기본 역할: ${role}\n설명:\n${description.join("\n")}`;
+    });
+    const text = sections.join("\n\n");
+    if (text.length > MAX_SOURCE_CHARS) throw new RangeError("추천 대화 프로필의 합계가 40,000자를 초과했습니다. 일부 프로필을 제외하거나 내용을 잘라내지 않았습니다.");
+    return { text, count: cards.length };
+  }
+  async function prepareRecommendedProfiles(doc, { isCurrent = () => true } = {}) {
+    if (!isCurrent()) throw new Error("추천 대화 프로필 읽기가 취소되었습니다.");
+    const initial = recommendedCards(doc);
+    if (!initial) return null;
+    const location = doc.location?.href;
+    const identity = cards => cards.map(card => recommendedCardLines(card, doc).slice(0, 2).join("\n")).sort().join("\n\n");
+    const stamp = identity(initial), clicked = new Set();
+    const current = () => {
+      const cards = recommendedCards(doc);
+      if (!isCurrent() || doc.location?.href !== location || !cards || cards.length !== initial.length || identity(cards) !== stamp) {
+        throw new Error("추천 대화 프로필을 읽는 동안 화면이나 목록이 바뀌었습니다. 현재 화면에서 다시 불러와 주세요.");
+      }
+      return cards;
+    };
+    for (let index = 0; index < initial.length; index++) {
+      const cards = current(), next = cards.find(card => !recommendedExpanded(card, doc));
+      if (!next) return readRecommendedProfiles(doc);
+      if (clicked.has(next.button) || next.button.disabled || next.button.getAttribute?.("aria-disabled") === "true"
+        || typeof next.button.click !== "function") {
+        throw new Error("추천 대화 프로필의 상세 내용을 펼치지 못했습니다. 모든 프로필을 펼친 뒤 다시 불러와 주세요.");
+      }
+      clicked.add(next.button);
+      const before = cards.filter(card => recommendedExpanded(card, doc)).length;
+      next.button.click();
+      let expanded = false;
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const after = current();
+        if (after.filter(card => recommendedExpanded(card, doc)).length > before) { expanded = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!expanded) throw new Error("추천 대화 프로필의 상세 내용을 끝까지 확인하지 못했습니다. 일부 프로필만 가져오지 않았습니다.");
+    }
+    current();
+    return readRecommendedProfiles(doc);
+  }
+
   // Observed Zeta PlotIntro uses a max-height section and a dedicated collapse
   // button. Reveal that section only; never click episode launch/chat buttons.
   async function prepareDocument(doc, value) {
@@ -330,5 +469,6 @@
     throw new Error("에피소드를 끝까지 펼치지 못했습니다. 펼친 상태에서 다시 불러와 주세요. 일부 내용만 가져오지 않았습니다.");
   }
 
-  return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument, prepareDocument });
+  return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument, prepareDocument,
+    readRecommendedProfiles, prepareRecommendedProfiles });
 });

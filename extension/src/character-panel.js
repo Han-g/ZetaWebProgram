@@ -32,7 +32,7 @@
     card.setAttribute("aria-label", "캐릭터 초기 설정");
     const header = el("header"), close = el("button", "접기"); close.type = "button";
     header.append(el("h2", "캐릭터 초기 설정"), close);
-    const hint = el("p", "공개 프로필의 에피소드로 캐릭터를 만드세요. 소개·설정집은 있을 때만 참고합니다."); hint.className = "hint";
+    const hint = el("p", "에피소드와 추천 프로필 전체를 읽습니다. 추천 프로필은 대화 시작 화면에서 읽고 돌아오며, 프로필 선택이나 메시지 전송은 하지 않습니다."); hint.className = "hint";
     const actions = el("div"); actions.className = "actions";
     const importButton = el("button", "설정 불러오기"), optionsButton = el("button", "캐릭터 작업 열기");
     importButton.type = optionsButton.type = "button"; importButton.className = "primary";

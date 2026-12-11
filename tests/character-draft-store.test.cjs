@@ -3,7 +3,7 @@ const test = require("node:test"), assert = require("node:assert/strict");
 const Store = require("../extension/src/character-draft-store.js");
 function snapshot() {
   return {
-    fields: { episode: "", concept: "달빛 도시", worldbook: "", character: "기존 인물", target: "이름: 렌\n성격: 침착", appearance: "흑발", scene: "", constraints: "" },
+    fields: { episode: "", concept: "달빛 도시", worldbook: "", character: "기존 인물", recommendedProfile: "", target: "이름: 렌\n성격: 침착", appearance: "흑발", scene: "", constraints: "" },
     traits: { gender: { option: "male", custom: "" }, height: { option: "other", custom: "" } },
     context: { sources: [], profileImages: [], warnings: [], createdAt: null },
     recommendation: { present: true, values: { appearance: "흑발", personality: "침착", ability: "기록" }, variant: 0, inputs: "before", edited: true, rationale: "추천 이유", warnings: "참고" },
@@ -25,7 +25,7 @@ function sharedLocks() {
 }
 
 test("legacy v1 drafts gain episode, creativity and recommendation mode defaults while AI text and candidate edits remain exact", async () => {
-  const legacy = snapshot(); delete legacy.fields.episode;
+  const legacy = snapshot(); delete legacy.fields.episode; delete legacy.fields.recommendedProfile;
   legacy.design.requestSeed = { fields: structuredClone(legacy.fields), sources: [], count: 3 };
   legacy.design.validatedText = '{"schemaVersion":1,"candidates":[]}';
   legacy.design.selectedId = "candidate-1";
@@ -35,8 +35,10 @@ test("legacy v1 drafts gain episode, creativity and recommendation mode defaults
   const area = storage({ [Store.STORAGE_KEY]: record }), store = Store.createStore({ storage: area });
   const migrated = (await store.load()).snapshot;
   assert.equal(migrated.fields.episode, "");
+  assert.equal(migrated.fields.recommendedProfile, "");
   assert.equal(migrated.design.creativity, "balanced");
   assert.equal(migrated.design.requestSeed.fields.episode, "");
+  assert.equal(migrated.design.requestSeed.fields.recommendedProfile, "");
   assert.equal(migrated.design.requestSeed.creativity, "balanced");
   const defaultModes = { target: "recommend", appearance: "recommend", scene: "recommend", constraints: "recommend" };
   assert.deepEqual(migrated.design.fieldModes, defaultModes);
@@ -93,6 +95,26 @@ test("invalid field mode maps cannot overwrite either current choices or origina
   }
   assert.equal(area.calls.length, callsBefore);
   assert.deepEqual(area.data[Store.STORAGE_KEY], record);
+});
+
+test("multiple recommended profiles survive draft and request-seed storage without changing character or AI edits", async () => {
+  const value = snapshot(), area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  value.fields.recommendedProfile = "[추천 대화 프로필 1]\n이름: 신입\n설명: 첫날 입학\n\n[추천 대화 프로필 2]\n이름: 선배\n설명: 기숙사 안내자";
+  value.design.requestSeed = { fields: { ...value.fields }, sources: [], count: 3 };
+  value.design.drafts = [{ id: "candidate-1", edits: { title: "제목", target: "원하는 역할", appearance: "붉은 코트",
+    personality: "수동 성격", ability: "수동 능력", scene: "", constraints: "" } }];
+  await store.save(value, { expectedRevision: 0 });
+  const restored = (await store.load()).snapshot;
+  assert.equal(restored.fields.recommendedProfile, value.fields.recommendedProfile);
+  assert.equal(restored.design.requestSeed.fields.recommendedProfile, value.fields.recommendedProfile);
+  assert.equal(restored.fields.target, value.fields.target);
+  assert.equal(restored.design.responseText, value.design.responseText);
+  assert.deepEqual(restored.design.drafts, value.design.drafts);
+  const saved = structuredClone(area.data);
+  for (const recommendedProfile of [undefined, null, 1, [], {}]) {
+    assert.throws(() => store.save({ ...value, fields: { ...value.fields, recommendedProfile } }, { expectedRevision: 1 }), { code: "INVALID" });
+  }
+  assert.deepEqual(area.data, saved);
 });
 
 test("episode and creativity survive round trips and invalid creativity cannot replace a saved draft", async () => {

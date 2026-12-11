@@ -7,7 +7,7 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Prompt) {
   "use strict";
   const SCHEMA_VERSION = 1;
-  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints", "recommendedProfile"];
   const RECOMMENDATION_KEYS = ["appearance", "personality", "ability"];
   const DESIGN_KEYS = ["id", "title", "requestId", "referenceSummary", "rationale", "uncertainties"];
   const INPUT_KEYS = ["fields", "recommendation", "selectedDesign", "sources", "profileImages", "imagePrompt", "creativity"];
@@ -79,10 +79,11 @@
       throw new TypeError("확장 프로그램 버전을 확인할 수 없습니다. 확장 프로그램 설정 화면에서 다시 시도해 주세요.");
     }
     const fields = Object.fromEntries(FIELD_KEYS.map(key => [key,
-      text(value.fields[key] ?? "", ["episode", "concept", "worldbook", "character"].includes(key) ? Prompt.MAX_SOURCE_CHARS : 40000, key)]));
-    if (["episode", "concept", "worldbook", "character"].reduce((sum, key) => sum + fields[key].length, 0) > Prompt.MAX_SOURCE_CHARS) {
+      text(value.fields[key] ?? "", ["episode", "concept", "worldbook", "character", "recommendedProfile"].includes(key) ? Prompt.MAX_SOURCE_CHARS : 40000, key)]));
+    if (["episode", "concept", "worldbook", "character", "recommendedProfile"].reduce((sum, key) => sum + fields[key].length, 0) > Prompt.MAX_SOURCE_CHARS) {
       throw new RangeError("참고 자료 합계가 40,000자를 넘습니다. 내용을 자동으로 자르지 않았습니다.");
     }
+    if (!fields.recommendedProfile) delete fields.recommendedProfile;
     const recommendation = Object.fromEntries(RECOMMENDATION_KEYS.map(key => [key,
       text(value.recommendation[key] ?? "", 40000, `추천 ${key}`)]));
     const sources = Prompt.normalizeSources(value.sources);
@@ -90,9 +91,9 @@
     if (!["faithful", "balanced", "expansive"].includes(creativity)) throw new TypeError("창작 범위의 내보내기 형식을 확인해 주세요.");
     const selectedDesign = normalizeDesign(value.selectedDesign);
     const promptFields = selectedDesign ? { ...fields,
-      concept: `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${selectedDesign.referenceSummary.concept}`,
-      character: `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${selectedDesign.referenceSummary.character}`,
-      worldbook: "" } : fields;
+      concept: selectedDesign.referenceSummary.concept ? `선택한 추천 결과의 세계관 요약 · 원문 검증 결과가 아님:\n${selectedDesign.referenceSummary.concept}` : fields.concept,
+      character: selectedDesign.referenceSummary.character ? `선택한 추천 결과의 기존 등장인물 요약 · 새 이미지의 주인공이 아님:\n${selectedDesign.referenceSummary.character}` : fields.character,
+      worldbook: selectedDesign.referenceSummary.concept ? "" : fields.worldbook } : fields;
     const expected = Prompt.buildCharacterPrompt(promptFields, { recommendation, sources });
     if (typeof value.imagePrompt !== "string" || value.imagePrompt !== expected) {
       throw new Error("현재 설정·추천과 생성된 프롬프트가 다릅니다. 프롬프트를 다시 생성한 뒤 저장해 주세요.");

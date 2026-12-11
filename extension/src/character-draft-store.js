@@ -8,7 +8,7 @@
   "use strict";
   const STORAGE_KEY = "zetaCharacter.workingDraft.v1", LOCK_NAME = "zeta-character-working-draft-v1";
   const MAX_SNAPSHOT_CHARS = 1024 * 1024;
-  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
+  const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "recommendedProfile", "target", "appearance", "scene", "constraints"];
   const EDIT_KEYS = ["title", "target", "appearance", "personality", "ability", "scene", "constraints"];
   const RECOMMENDATION_KEYS = ["appearance", "personality", "ability"];
   const FIELD_MODE_KEYS = ["target", "appearance", "scene", "constraints"];
@@ -34,10 +34,10 @@
     shape(value, keys); return Object.fromEntries(keys.map(key => [key, string(value[key], limit)]));
   }
   function fields(value) {
-    // Version 1 drafts predate episode support. Only that newly added key is optional.
+    // Earlier version 1 drafts predate these optional reference fields.
     if (!plain(value)) fail("INVALID");
-    shape(value, FIELD_KEYS.filter(key => key !== "episode" || Object.hasOwn(value, key)));
-    return strings({ episode: "", ...value }, FIELD_KEYS);
+    shape(value, FIELD_KEYS.filter(key => !["episode", "recommendedProfile"].includes(key) || Object.hasOwn(value, key)));
+    return strings({ episode: "", recommendedProfile: "", ...value }, FIELD_KEYS);
   }
   function creativity(value) {
     if (!["faithful", "balanced", "expansive"].includes(value)) fail("INVALID");

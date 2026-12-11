@@ -8,15 +8,16 @@
       root.__zetaCharacterSetupInstalled = true;
       api.install({ doc: root.document, win: root.window, chromeApi: root.chrome,
         reader: root.ZetaCharacterScreenReader, prompts: root.ZetaCharacterScreenPrompt,
-        panels: root.ZetaCharacterPanel });
+        panels: root.ZetaCharacterPanel, bridge: root.ZetaRecommendedProfileBridge });
     }
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  function install({ doc, win, chromeApi, reader, prompts, panels }) {
+  function install({ doc, win, chromeApi, reader, prompts, panels, bridge }) {
     // Profile-editor messages are handled by character-profile-editor in frames.
     if (win !== win.top) return null;
     let disposed = false, collecting = false;
+    const recommended = bridge?.create?.({ doc, win, reader });
     const active = () => !disposed;
     const service = prompts.createService({
       readCurrent: () => {
@@ -31,10 +32,31 @@
       const originalUrl = win.location.href;
       try {
         if (!active()) throw new Error("이 페이지의 연결이 종료되었습니다. 현재 화면에서 다시 불러와 주세요.");
-        await reader.prepareDocument?.(doc, originalUrl);
-        if (!active() || originalUrl !== win.location.href) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        let profileUrl = originalUrl, profiles = null, attempted = false;
+        if (recommended && bridge.isRoomUrl(originalUrl)) {
+          attempted = true;
+          profiles = await recommended.readInitialProfiles();
+          const openedProfile = await recommended.openPublicProfile(originalUrl);
+          profileUrl = win.location.href;
+          if (bridge.profileIdentity && bridge.profileIdentity(profileUrl)?.sourceUrl !== openedProfile) {
+            throw new Error("돌아온 공개 프로필의 출처를 확인하지 못했습니다. 현재 화면에서 다시 불러와 주세요.");
+          }
+        }
+        await reader.prepareDocument?.(doc, profileUrl);
+        if (!active() || profileUrl !== win.location.href) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
         const context = await service.collect();
         if (!active() || !service.isCurrent(context)) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        if (!attempted && recommended?.hasMarker()) {
+          attempted = true;
+          profiles = await recommended.readViaChat(profileUrl);
+        }
+        if (!active()) throw new Error("이 페이지의 연결이 종료되었습니다. 현재 화면에서 다시 불러와 주세요.");
+        if (profiles) context.fields.recommendedProfile = profiles.text;
+        else if (attempted) context.warnings = [...new Set([...context.warnings,
+          "추천 대화 프로필의 초기 선택 목록을 확인하지 못했습니다. 개인 프로필이나 편집한 프로필로 대신하지 않았습니다. 추천 프로필 칸에 원문을 직접 넣을 수도 있습니다."])];
+        if (Object.values(context.fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
+          throw new RangeError("추천 대화 프로필을 포함한 참고 자료가 합계 40,000자를 초과했습니다. 일부 내용을 제외하거나 자르지 않았습니다.");
+        }
         return context;
       } finally { collecting = false; }
     }
@@ -43,7 +65,7 @@
         const context = await collect();
         const response = await chromeApi.runtime.sendMessage({ type: "ZETA_CHARACTER_CONTEXT_OPEN", context });
         if (response?.ok !== true || response.opened !== true) throw new Error(response?.error || "캐릭터 설정을 생성 화면에 전달하지 못했습니다.");
-        const counts = [["episode", "에피소드"], ["concept", "소개"], ["character", "캐릭터"]]
+        const counts = [["episode", "에피소드"], ["concept", "소개"], ["character", "캐릭터"], ["recommendedProfile", "추천 프로필"]]
           .map(([key, label]) => `${label} ${(context.fields[key] || "").length.toLocaleString("ko-KR")}자`).join(" · ");
         return `${counts}를 전달했습니다. 기존 초안은 작업 화면에서 확인하세요.`;
       },
@@ -75,6 +97,7 @@
       if (disposed) return;
       disposed = true;
       chromeApi.runtime.onMessage.removeListener?.(receive);
+      recommended?.destroy?.();
       win.removeEventListener?.("pagehide", onPageHide);
       panel.destroy();
     }

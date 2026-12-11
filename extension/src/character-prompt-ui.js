@@ -6,7 +6,7 @@
   const Design = globalThis.ZetaCharacterDesignCore;
   const Export = globalThis.ZetaCharacterPromptExportCore;
   const Traits = globalThis.ZetaCharacterTraitsCore;
-  const sourceFields = ["episode", "concept", "worldbook", "character"];
+  const sourceFields = ["episode", "concept", "worldbook", "character", "recommendedProfile"];
   const fields = [...sourceFields, "target", "appearance", "scene", "constraints"];
   const recommendationFields = ["appearance", "personality", "ability"];
   const ids = ["workflow-mode", "workflow-status", "image-workflow", "prompt-workflow", "generation-form", "cancel-request",
@@ -99,6 +99,10 @@
     ui["character-import-status"].classList.toggle("error", error);
   }
   function rawValues() { return Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value])); }
+  // An unused new reference must not invalidate previously saved AI results.
+  function fingerprintFields(input) {
+    return Object.fromEntries(Object.entries(input).filter(([key, value]) => key !== "recommendedProfile" || value.trim()));
+  }
   function traitInfo() { return hasTraitsUI ? Traits.inspect(traitSelections) : { valid: true, errors: [], selectedCount: 0, fingerprint: "" }; }
   function requireTraits() { const info = traitInfo(); if (!info.valid) throw new Error(info.errors.join(" ")); }
   function values() { return hasTraitsUI ? Traits.mergeFields(rawValues(), traitSelections, { strict: false }) : rawValues(); }
@@ -273,7 +277,7 @@
         }
       }
       // Rebind only an exact old-shape match. Stale saved results remain stale.
-      if (!values().episode) {
+      if (!values().episode && !(values().recommendedProfile || "").trim()) {
         const oldSource = JSON.stringify([["concept", "worldbook", "character"].map(key => ui[`prompt-${key}`].value), contextSources]);
         if (appliedDesign?.sourceFingerprint === oldSource) appliedDesign.sourceFingerprint = sourceFingerprint();
         const stamp = JSON.parse(inputFingerprint());
@@ -371,7 +375,7 @@
     contextUI["design-context-status"].classList.toggle("error", error);
   }
   function sourceSnapshot(input = values()) {
-    return { fields: Object.fromEntries(sourceFields.map(key => [key, input[key]])),
+    return { fields: Object.fromEntries(sourceFields.map(key => [key, input[key] || ""])),
       sources: contextSources.map(source => ({ ...source })), profileImages: contextProfileImages.map(image => ({ ...image })),
       warnings: [...contextMeta.warnings], createdAt: contextMeta.createdAt };
   }
@@ -447,9 +451,10 @@
   }
   function inputFingerprint() { return JSON.stringify([Recommendation?.fingerprint?.(values()), contextSources, traitInfo().fingerprint]); }
   function currentRecommendation() { return !!recommendation && recommendationInputs === inputFingerprint(); }
-  function sourceFingerprint() { return JSON.stringify([sourceFields.map(key => ui[`prompt-${key}`].value), contextSources]); }
+  function sourceFingerprint() { return JSON.stringify([sourceFields.filter(key => key !== "recommendedProfile" || ui[`prompt-${key}`].value.trim())
+    .map(key => ui[`prompt-${key}`].value), contextSources]); }
   function currentDesignSummary() { return !appliedDesign || appliedDesign.sourceFingerprint === sourceFingerprint(); }
-  function outputFingerprint() { return JSON.stringify([values(), recommendationValues(), contextSources, appliedDesign]); }
+  function outputFingerprint() { return JSON.stringify([fingerprintFields(values()), recommendationValues(), contextSources, appliedDesign]); }
   function fresh() { return traitInfo().valid && !!generated && currentRecommendation() && currentDesignSummary() && outputFingerprint() === generatedInputs; }
   function recommendationMessage(text, error = false) {
     ui["recommendation-status"].textContent = text;
@@ -536,15 +541,15 @@
   // Manual imports do not require a source or a generated request. Still track edits
   // so applying old candidates after changes requires an explicit import/review.
   function importInputFingerprint(input = values()) {
-    return JSON.stringify({ fields: input, sources: contextSources, count: designOptions().count, creativity: designOptions().creativity,
+    return JSON.stringify({ fields: fingerprintFields(input), sources: contextSources, count: designOptions().count, creativity: designOptions().creativity,
       ...(designFieldKeys.some(key => fieldModes[key] === "manual") ? { fieldModes } : {}) });
   }
   function legacyDesignStamp(input = values(), sources = contextSources, count = designOptions().count) {
-    const legacyFields = Object.fromEntries(fields.filter(key => key !== "episode").map(key => [key, input[key] || ""]));
+    const legacyFields = Object.fromEntries(fields.filter(key => !["episode", "recommendedProfile"].includes(key)).map(key => [key, input[key] || ""]));
     return JSON.stringify({ fields: legacyFields, sources, count });
   }
   function migrateLegacyDesignStamp(stamp) {
-    return !values().episode && designOptions().creativity === "balanced" && stamp === legacyDesignStamp()
+    return !values().episode && !(values().recommendedProfile || "").trim() && designOptions().creativity === "balanced" && stamp === legacyDesignStamp()
       ? importInputFingerprint() : stamp ?? null;
   }
   function currentDesignRequest() {
@@ -1138,7 +1143,7 @@
     const rawCount = ui[`prompt-${key}`].value.trim().length;
     const count = ["target", "appearance"].includes(key) ? values()[key].trim().length : rawCount;
     const linked = key === "worldbook" && (Core?.getLorebookSources?.(contextSources).length || 0);
-    const summarized = !!appliedDesign && currentDesignSummary() && sourceFields.includes(key) && key !== "episode"
+    const summarized = !!appliedDesign && currentDesignSummary() && ["concept", "worldbook", "character"].includes(key)
       && !!appliedDesign.referenceSummary[key === "character" ? "character" : "concept"];
     const limit = linked || summarized ? Core.MAX_SOURCE_CHARS : Core?.CHARACTER_FIELD_LIMITS?.[key];
     const label = linked ? `${count.toLocaleString("ko-KR")}자 · 설정집 ${linked}개 링크만 수집 · 본문 미수집 · 직접 입력한 텍스트는 유지`
@@ -1312,7 +1317,7 @@
   });
 
   function normalizeContext(value) {
-    if (value?.fields && value.fields.episode === undefined) value = { ...value, fields: { ...value.fields, episode: "" } };
+    if (value?.fields) value = { ...value, fields: { episode: "", recommendedProfile: "", ...value.fields } };
     if (!value || typeof value !== "object" || !value.fields || sourceFields.some(key => typeof value.fields[key] !== "string")
       || !sourceFields.some(key => value.fields[key].trim())
       || sourceFields.reduce((total, key) => total + value.fields[key].length, 0) > 40000) {

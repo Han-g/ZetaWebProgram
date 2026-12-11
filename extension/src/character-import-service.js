@@ -18,11 +18,11 @@
   const TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const messages = Object.freeze({
     SENDER: "설정을 가져오는 요청의 출처를 확인하지 못했습니다. 제타 공개 프로필의 캐릭터 설정 패널이나 확장 팝업에서 실행해 주세요.",
-    SOURCE: "현재 탭은 설정을 읽을 수 있는 캐릭터 공개 프로필·설정집 화면이 아닙니다. 채팅방에서는 대화 상대의 공개 프로필을 연 뒤 ‘설정 불러오기’를 누르세요.",
+    SOURCE: "현재 탭은 설정을 읽을 수 있는 제타 공개 프로필·설정집·채팅방 화면이 아닙니다. 해당 화면에서 ‘설정 불러오기’를 눌러 주세요.",
     CONNECTION: "현재 탭의 확장 연결에 응답이 없습니다. 확장을 설치·업데이트한 직후라면 제타 탭을 한 번 새로고침해 연결해 주세요. 이후 제타 안에서 화면을 이동할 때는 새로고침할 필요가 없습니다.",
     CHANGED: "읽는 동안 원래 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.",
     DATA: "읽은 설정 정보의 형식이나 출처를 확인하지 못했습니다. 원래 프로필에서 다시 불러와 주세요.",
-    LIMIT: "프로필 소개·캐릭터 설정·에피소드와 참고 링크의 합계가 40,000자를 초과했습니다. 내용을 잘라내지 않았습니다.",
+    LIMIT: "소개·캐릭터 설정·에피소드·추천 대화 프로필과 참고 링크의 합계가 40,000자를 초과했습니다. 내용을 잘라내지 않았습니다.",
     STORAGE: "설정 전달용 세션 저장소를 사용할 수 없습니다. Chrome을 확인하고 다시 시도해 주세요.",
     OPEN: "프롬프트·이미지 생성 화면을 열지 못했습니다. 다시 불러와 주세요.",
     EXPIRED: "전달할 설정이 만료되었거나 이미 불러왔습니다. 제타 프로필에서 다시 불러와 주세요.",
@@ -53,6 +53,11 @@
     if (!url || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?(?:plots\/[A-Za-z0-9_-]{1,128}\/profile|lorebooks\/[A-Za-z0-9_-]{1,128})\/?$/.test(url.pathname)) return null;
     return { identity: url.href, origin: url.origin, sourceUrl: `${url.origin}${url.pathname.replace(/\/$/, "")}` };
   }
+  function roomIdentity(value) {
+    const url = zetaUrl(value);
+    if (!url || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?rooms\/[A-Za-z0-9_-]{1,128}\/?$/.test(url.pathname)) return null;
+    return { identity: url.href, origin: url.origin, sourceUrl: `${url.origin}${url.pathname.replace(/\/$/, "")}`, room: true };
+  }
   function ownPage(sender, extensionId, page) {
     if (!extensionId || sender?.id !== extensionId || (sender.frameId !== undefined && sender.frameId !== 0)) return null;
     try {
@@ -65,9 +70,10 @@
     const hasImage = plain(value) && Object.hasOwn(value, "profileImage");
     const hasImages = plain(value) && Object.hasOwn(value, "profileImages");
     if (!exact(value, ["fields", "sources", "warnings", ...(hasImage ? ["profileImage"] : []), ...(hasImages ? ["profileImages"] : [])])
-      || !exact(value.fields, ["concept", "worldbook", "character", ...(plain(value.fields) && Object.hasOwn(value.fields, "episode") ? ["episode"] : [])])) fail("DATA");
+      || !exact(value.fields, ["concept", "worldbook", "character", ...(plain(value.fields) && Object.hasOwn(value.fields, "episode") ? ["episode"] : []),
+        ...(plain(value.fields) && Object.hasOwn(value.fields, "recommendedProfile") ? ["recommendedProfile"] : [])])) fail("DATA");
     const fields = {};
-    for (const key of ["concept", "worldbook", "character", "episode"]) {
+    for (const key of ["concept", "worldbook", "character", "episode", ...(Object.hasOwn(value.fields, "recommendedProfile") ? ["recommendedProfile"] : [])]) {
       const text = key === "episode" && !Object.hasOwn(value.fields, key) ? "" : value.fields[key];
       if (typeof text !== "string") fail("DATA");
       fields[key] = text;
@@ -173,7 +179,7 @@
       }
       return { opened: true };
     }
-    async function pageContext(tabId, documentId) {
+    async function pageContext(tabId, documentId, allowRoom = false) {
       let reply, timer;
       try {
         reply = await Promise.race([
@@ -184,7 +190,7 @@
       } catch { fail("CONNECTION"); }
       finally { clearTimeout(timer); }
       if (reply?.ok !== true || typeof reply.sourceUrl !== "string") fail("CONNECTION");
-      const identity = sourceIdentity(reply.sourceUrl);
+      const identity = sourceIdentity(reply.sourceUrl) || (allowRoom ? roomIdentity(reply.sourceUrl) : null);
       if (!identity) fail("SOURCE");
       return identity;
     }
@@ -202,7 +208,7 @@
         if (tabs?.length !== 1 || !Number.isSafeInteger(tabs[0]?.id) || tabs[0].id < 0) fail("SOURCE");
         const tabId = tabs[0].id;
         return withSource(tabId, async () => {
-          const before = await pageContext(tabId);
+          const before = await pageContext(tabId, undefined, true);
           let reply, timer;
           try {
             reply = await Promise.race([
@@ -212,11 +218,15 @@
           } catch { fail("COLLECT"); }
           finally { clearTimeout(timer); }
           if (reply?.ok !== true) fail("COLLECT");
+          const after = await pageContext(tabId);
+          // Collection may visit the room's profile list and return with ?fromRoom=true.
+          // Bind the same tab/origin and public source; a room can only hand off its
+          // resulting public plot, never a room URL or a detached supplied context.
+          if (after.origin !== before.origin || (!before.room && after.sourceUrl !== before.sourceUrl)
+            || (before.room && !/\/plots\/[^/]+\/profile$/.test(after.sourceUrl))) fail("CHANGED");
           const context = normalizeContext({ fields: reply.fields, sources: reply.sources, warnings: reply.warnings,
             ...(Object.hasOwn(reply, "profileImage") ? { profileImage: reply.profileImage } : {}),
-            ...(Object.hasOwn(reply, "profileImages") ? { profileImages: reply.profileImages } : {}) }, before.sourceUrl);
-          const after = await pageContext(tabId);
-          if (after.identity !== before.identity) fail("CHANGED");
+            ...(Object.hasOwn(reply, "profileImages") ? { profileImages: reply.profileImages } : {}) }, after.sourceUrl);
           return openContext(context);
         });
       }

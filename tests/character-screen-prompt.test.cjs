@@ -23,7 +23,7 @@ test("episode-only collection keeps all source text and treats optional absent r
   state.snapshot.fields = { episode: "야간 도서관\n문서를 든 방문자가 사서와 만난다.", concept: "", character: "", worldbook: "" };
   state.snapshot.lorebookUrls = [];
   const result = await service.collect();
-  assert.deepEqual(result.fields, state.snapshot.fields);
+  assert.deepEqual(result.fields, { ...state.snapshot.fields, recommendedProfile: "" });
   assert.deepEqual(result.warnings, []);
   assert.deepEqual(result.sources, [{ label: "캐릭터 프로필", url: profileUrl }]);
   state.snapshot.fields.episode += "\n다른 시작 상황";
@@ -203,4 +203,36 @@ test("profile text limits remain enforced without truncating the introduction or
   await assert.rejects(service.collect(), /프로필 소개.*40,000자/);
   assert.equal(state.snapshot.fields.character.length, 20001);
   assert.equal(state.calls.length, 0);
+});
+
+test("all recommended player profiles travel separately from cast and invalidate changed source content", async () => {
+  const { state, service } = fixture();
+  const profiles = "[추천 대화 프로필 1]\n이름: 방문자\n설명: 처음 도시를 방문한 항해사.\n\n[추천 대화 프로필 2]\n이름: 기록관\n설명: 도시를 떠나지 않은 사서.";
+  state.snapshot.fields.episode = "항구에 새로운 배가 들어온다.";
+  state.snapshot.fields.recommendedProfile = profiles;
+  const result = await service.collect();
+  assert.equal(result.fields.recommendedProfile, profiles);
+  assert.equal(result.fields.character, state.snapshot.fields.character);
+  assert.equal(result.fields.character.includes("항해사"), false);
+  assert.equal(service.isCurrent(result), true);
+  assert.deepEqual(state.calls, []);
+  state.snapshot.fields.recommendedProfile += "\n선택지별 배경이 다르다.";
+  assert.equal(service.isCurrent(result), false);
+  const pending = service.collect();
+  state.snapshot.fields.recommendedProfile = "다른 플롯의 프로필";
+  await assert.rejects(pending, /페이지나 설정 내용이 바뀌었습니다/);
+});
+
+test("recommended player profiles count toward the whole source limit without clipping or selective omission", async () => {
+  const { state, service } = fixture();
+  state.snapshot.lorebookUrls = [];
+  state.snapshot.fields = { episode: "가".repeat(20000), concept: "", character: "", worldbook: "", recommendedProfile: "나".repeat(20001) };
+  await assert.rejects(service.collect(), /추천 대화 프로필.*40,000자/);
+  assert.equal(state.snapshot.fields.recommendedProfile.length, 20001);
+  const old = fixture();
+  assert.equal((await old.service.collect()).fields.recommendedProfile, "");
+  old.state.snapshot.kind = "lorebook";
+  old.state.snapshot.sourceUrl = loreUrl;
+  old.state.snapshot.fields.recommendedProfile = "다른 플롯의 추천 프로필";
+  assert.equal((await old.service.collect()).fields.recommendedProfile, "");
 });
