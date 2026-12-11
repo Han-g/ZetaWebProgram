@@ -87,6 +87,15 @@ a { color: #c7d2fe; text-underline-offset: 3px; }
 .design-guide { padding-left: 22px; color: #d1d9e8; font-size: 14px; }
 .design-guide li + li { margin-top: 6px; }
 #design-count { max-width: 360px; }
+.design-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.design-field-card { min-width: 0; padding: 14px; border: 1px solid #4b5971; border-radius: 10px; background: #111b2b; }
+.design-field-card h5 { margin: 0 0 10px; font-size: 14px; color: #e2e8f0; }
+.design-mode-buttons { display: flex; gap: 8px; }
+.design-mode-buttons button { flex: 1; min-width: 0; }
+.design-mode-buttons button[aria-pressed="true"] { border-color: #c4b5fd; background: #5740a3; color: #fff; box-shadow: inset 0 0 0 1px #c4b5fd; }
+.design-mode-buttons button:focus-visible { outline: 2px solid #ddd6fe; outline-offset: 3px; }
+.design-field-card label { font-size: 12px; }
+.design-field-card textarea { min-height: 100px; resize: vertical; }
 .design-candidates { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: 14px; margin-top: 20px; }
 .design-candidate { min-width: 0; padding: 17px; border: 1px solid #4b5971; border-radius: 10px; background: #111b2b; overflow-wrap: anywhere; }
 .design-candidate h4 { margin-top: 0; }

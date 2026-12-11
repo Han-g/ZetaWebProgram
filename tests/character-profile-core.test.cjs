@@ -4,16 +4,46 @@ const assert = require("node:assert/strict");
 const Core = require("../extension/src/character-profile-core.js");
 const Prompt = require("../extension/src/character-prompt-core.js");
 
-test("profile mapping extracts a standalone name and preserves all other written sections", () => {
+test("profile mapping extracts name and character content while excluding image-only sections", () => {
   const fields = { target: "이름: 서린\r\n나이·성별: 성인 여성\r\n성격·말투: 차분함\r\n목표·배경: ",
     appearance: "머리·눈: 검은 머리와 은빛 눈\n체형·인상: \n의상·색상: 파란 코트",
     scene: "장소·배경: 항구\n표정·자세: 미소 🦊", constraints: "유지할 설정: 비행 능력 없음\n제외할 요소: " };
   const before = structuredClone(fields), result = Core.fromFields(fields);
   assert.equal(result.name, "서린");
-  assert.equal(result.description, "[역할·성격·관계]\n나이·성별: 성인 여성\r\n성격·말투: 차분함\n\n[외형·특성]\n머리·눈: 검은 머리와 은빛 눈\n의상·색상: 파란 코트\n\n[장면·구도]\n장소·배경: 항구\n표정·자세: 미소 🦊\n\n[유지 조건]\n유지할 설정: 비행 능력 없음");
+  assert.equal(result.description, "[역할·성격·관계]\n나이·성별: 성인 여성\r\n성격·말투: 차분함\n\n[외형·특성]\n머리·눈: 검은 머리와 은빛 눈\n의상·색상: 파란 코트");
   assert.deepEqual(fields, before);
   assert.ok(!result.description.includes("이름:"));
   assert.ok(!result.description.includes("목표·배경:"));
+  assert.ok(!result.description.includes("항구"));
+  assert.ok(!result.description.includes("비행 능력 없음"));
+});
+
+test("image-only text does not consume profile input or description limits and stays unchanged", () => {
+  const fields = { target: "이름: 서린\n역할: 기록관", appearance: "파란 코트",
+    scene: "장면".repeat(25000), constraints: "조건".repeat(25000) };
+  const before = structuredClone(fields);
+  const preview = Core.fromFields(fields);
+  assert.deepEqual(preview, Core.fromFields({ target: fields.target, appearance: fields.appearance }));
+  assert.doesNotThrow(() => Core.normalizeDraft(preview));
+  assert.deepEqual(fields, before);
+  assert.throws(() => Core.fromFields({ scene: "항구 장면", constraints: "빨간색 제외" }), /먼저 입력/);
+  for (const invalid of [{ target: "기록관", scene: {} }, { target: "기록관", constraints: 42 }]) {
+    assert.throws(() => Core.fromFields(invalid), /글자로 입력/);
+  }
+});
+
+test("legacy preview migration removes only generated image sections and preserves other edited sections", () => {
+  const before = "  [직접 쓴 메모 아님]\r\n보존할 첫 문장  \r\n\r\n[역할·성격·관계]\r\n수정한 성격\r\n\r\n"
+    + "[장면·구도]\r\n삭제할 장면\r\n\r\n[외형·특성]\r\n사용자 편집 코트  \r\n\r\n"
+    + "[유지 조건]\r\n삭제할 이미지 조건\r\n\r\n[직접 추가한 배경]\r\n수정한 과거\r\n";
+  const expected = "  [직접 쓴 메모 아님]\r\n보존할 첫 문장  \r\n\r\n[역할·성격·관계]\r\n수정한 성격\r\n\r\n"
+    + "[외형·특성]\r\n사용자 편집 코트  \r\n\r\n[직접 추가한 배경]\r\n수정한 과거\r\n";
+  assert.equal(Core.stripImageOnlySections(before), expected);
+  assert.equal(Core.stripImageOnlySections(expected), expected);
+  assert.equal(Core.stripImageOnlySections("[장면·구도]\n항구\n\n[유지 조건]\n제외 조건"), "");
+  const plain = "  서술 속 [장면·구도]는 유지\n[유지 조건]이라는 단어\n [장면·구도]\n직접 쓴 형식  ";
+  assert.equal(Core.stripImageOnlySections(plain), plain);
+  assert.throws(() => Core.stripImageOnlySections({}), /글자로 입력/);
 });
 
 test("name-only drafts leave description empty and duplicate equal names are harmless", () => {

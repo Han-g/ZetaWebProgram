@@ -44,6 +44,14 @@
   const traitsUI = Object.fromEntries(["character-traits-groups", "character-traits-summary", "character-traits-error", "reset-character-traits"]
     .map(id => [id, document.getElementById(id)]));
   const hasTraitsUI = Object.values(traitsUI).every(Boolean) && !!Traits?.inspect && !!Traits?.mergeFields;
+  const designFieldKeys = ["target", "appearance", "scene", "constraints"];
+  const fieldModeUI = Object.fromEntries(designFieldKeys.map(key => [key, {
+    recommend: document.getElementById(`design-mode-${key}-recommend`),
+    manual: document.getElementById(`design-mode-${key}-manual`),
+    wrap: document.getElementById(`design-manual-${key}-wrap`),
+    input: document.getElementById(`design-manual-${key}`)
+  }]));
+  let fieldModes = Object.fromEntries(designFieldKeys.map(key => [key, "recommend"]));
   let traitSelections = {};
   const traitControls = new Map();
   let contextStore = null, sourceRevision = 0, contextStoreBusy = false;
@@ -94,6 +102,22 @@
   function traitInfo() { return hasTraitsUI ? Traits.inspect(traitSelections) : { valid: true, errors: [], selectedCount: 0, fingerprint: "" }; }
   function requireTraits() { const info = traitInfo(); if (!info.valid) throw new Error(info.errors.join(" ")); }
   function values() { return hasTraitsUI ? Traits.mergeFields(rawValues(), traitSelections, { strict: false }) : rawValues(); }
+  function refreshFieldModeControls() {
+    for (const key of designFieldKeys) {
+      const control = fieldModeUI[key];
+      if (!control.input || !control.wrap || !control.manual || !control.recommend) continue;
+      const manual = fieldModes[key] === "manual";
+      control.manual.setAttribute("aria-pressed", String(manual));
+      control.recommend.setAttribute("aria-pressed", String(!manual));
+      control.wrap.hidden = !manual; control.input.disabled = !manual;
+      const text = ui[`prompt-${key}`].value;
+      if (control.input.value !== text) control.input.value = text;
+    }
+    const count = designFieldKeys.filter(key => fieldModes[key] === "manual").length;
+    const summary = document.getElementById("design-field-modes-summary");
+    if (summary) summary.textContent = `AI 추천 ${4 - count}개 · 직접 입력 ${count}개${count === 4 ? " · 입력한 내용을 유지해 설정 적합성을 검토합니다." : ""}`;
+  }
+  function selectionOptions() { return { fieldModes: { ...fieldModes }, fields: values() }; }
   function draftMessage(text, error = false) {
     if (!draftStatus) return;
     draftStatus.textContent = text; draftStatus.classList.toggle("error", error);
@@ -111,7 +135,7 @@
         inputs: recommendationInputs, edited: recommendationEdited, rationale: ui["recommendation-rationale"].textContent,
         warnings: ui["recommendation-warnings"].textContent },
       design: { count: hasDesignUI ? Number(designUI["design-count"].value || 3) : 3,
-        creativity: designOptions().creativity, requestSeed: designRequestSeed, requestOutputCleared,
+        creativity: designOptions().creativity, fieldModes: { ...fieldModes }, requestSeed: designRequestSeed, requestOutputCleared,
         responseMode: designResponseMode, importInputs: designImportInputs,
         responseText: hasDesignUI ? designUI["design-response-input"].value : "",
         responseOriginalText: designResponseOriginalText,
@@ -188,11 +212,13 @@
       if (hasDesignUI) {
         designUI["design-count"].value = String(snapshot.design.count);
         designUI["design-creativity"].value = snapshot.design.creativity || "balanced";
+        fieldModes = Object.fromEntries(designFieldKeys.map(key => [key, snapshot.design.fieldModes?.[key] || "recommend"]));
+        refreshFieldModeControls();
         designRequestSeed = cloneDraft(snapshot.design.requestSeed);
         requestOutputCleared = snapshot.design.requestOutputCleared === true;
         if (designRequestSeed) {
           try {
-            designRequest = Design.buildRequest(designRequestSeed.fields, { sources: designRequestSeed.sources, count: designRequestSeed.count, creativity: designRequestSeed.creativity || "balanced" });
+            designRequest = Design.buildRequest(designRequestSeed.fields, { sources: designRequestSeed.sources, count: designRequestSeed.count, creativity: designRequestSeed.creativity || "balanced", fieldModes: designRequestSeed.fieldModes });
             designUI["design-request-output"].value = requestOutputCleared ? "" : designRequest.text;
             designUI["design-source-summary"].textContent = designRequest.sourceSummary;
             designUI["design-request-result"].hidden = false;
@@ -506,11 +532,12 @@
     designUI["design-status"].textContent = text;
     designUI["design-status"].classList.toggle("error", error);
   }
-  function designOptions() { return { sources: contextSources, count: Number(designUI["design-count"].value || 3), creativity: designUI["design-creativity"]?.value || "balanced" }; }
+  function designOptions() { return { sources: contextSources, count: Number(designUI["design-count"].value || 3), creativity: designUI["design-creativity"]?.value || "balanced", fieldModes: { ...fieldModes } }; }
   // Manual imports do not require a source or a generated request. Still track edits
   // so applying old candidates after changes requires an explicit import/review.
   function importInputFingerprint(input = values()) {
-    return JSON.stringify({ fields: input, sources: contextSources, count: designOptions().count, creativity: designOptions().creativity });
+    return JSON.stringify({ fields: input, sources: contextSources, count: designOptions().count, creativity: designOptions().creativity,
+      ...(designFieldKeys.some(key => fieldModes[key] === "manual") ? { fieldModes } : {}) });
   }
   function legacyDesignStamp(input = values(), sources = contextSources, count = designOptions().count) {
     const legacyFields = Object.fromEntries(fields.filter(key => key !== "episode").map(key => [key, input[key] || ""]));
@@ -559,13 +586,14 @@
   }
   function selectedDesignValue() {
     if (!currentDesignResponse() || !selectedDesignId) throw new Error("현재 설정에 맞는 추천 유형을 먼저 선택해 주세요.");
-    return Design.selectCandidate(revisionResponse(), selectedDesignId, designEdits());
+    return Design.selectCandidate(revisionResponse(), selectedDesignId, designEdits(), selectionOptions());
   }
   function revisionResponse() {
     const revised = designRevisions.get(selectedDesignId);
     return revised ? { ...designResponse, candidates: designResponse.candidates.map(item => item.id === selectedDesignId ? revised : item) } : designResponse;
   }
   function needsDesignRevision() {
+    if (fieldModes.target === "manual") return false;
     const baseline = designRevisions.get(selectedDesignId) || originalDesignEdits();
     if (!baseline) return false;
     const edits = designEdits();
@@ -579,10 +607,12 @@
     const enabled = !!selectedDesignId && responseFresh && !designJob;
     designUI["design-editor"].disabled = !enabled;
     for (const key of designEditFields) {
-      const input = designUI[`design-edit-${key}`]; input.disabled = !enabled;
+      const input = designUI[`design-edit-${key}`];
+      input.disabled = !enabled || fieldModes[key] === "manual" || (fieldModes.target === "manual" && ["personality", "ability"].includes(key));
       const text = (Design?.cleanProposalText ? Design.cleanProposalText(input.value) : input.value).trim();
       const limit = Design?.LIMITS?.[key] || 0;
-      input.setAttribute("aria-invalid", String(!!selectedDesignId && (text.length > limit || (!["scene", "constraints"].includes(key) && !text.trim()))));
+      const suppressed = fieldModes.target === "manual" && ["personality", "ability"].includes(key);
+      input.setAttribute("aria-invalid", String(!suppressed && !!selectedDesignId && (text.length > limit || (!["scene", "constraints"].includes(key) && !text.trim()))));
       designUI[`design-edit-${key}-count`].textContent = `${text.length.toLocaleString("ko-KR")} / ${limit.toLocaleString("ko-KR")}자${text !== input.value ? " · 표식 정리 후" : ""}${text.length > limit ? " · 한도 초과: 내용을 줄여 주세요. 자동으로 자르지 않습니다." : ""}`;
     }
     const original = originalDesignEdits();
@@ -593,18 +623,20 @@
     if (!responseFresh) error = "참고 설정이나 추천 결과가 바뀌었습니다. 편집 내용은 남겨 두었지만 현재 자료의 추천을 다시 받아야 적용할 수 있습니다.";
     else if (designJob) error = "추천 요청을 처리 중입니다. 완료 후 편집할 수 있습니다.";
     else try {
-      if (needsDesignRevision()) Design.candidateForEditing(revisionResponse(), selectedDesignId, designEdits());
+      if (needsDesignRevision()) Design.candidateForEditing(revisionResponse(), selectedDesignId, designEdits(), selectionOptions());
       else selectedDesignValue();
     } catch (reason) { error = reason?.message || "편집한 내용을 확인해 주세요."; }
     designUI["design-editor-status"].textContent = error || (changed
       ? needsDesignRevision() ? "성격·능력이 바뀌었습니다. 아래 적용 버튼을 누르면 Gemini가 역할·배경·관계·장면을 다시 작성한 뒤 캐릭터와 프로필 미리보기에 반영합니다." : "직접 편집한 내용입니다. 아래 적용 버튼을 눌러야 내 캐릭터와 프롬프트에 반영됩니다."
       : "추천 내용은 여기에서 직접 수정할 수 있습니다. 적용하기 전까지 내 캐릭터 입력은 바뀌지 않습니다.");
     designUI["design-editor-status"].classList.toggle("error", !!error);
+    if (!error && designFieldKeys.some(key => fieldModes[key] === "manual")) designUI["design-editor-status"].textContent += " 직접 입력한 항목은 위 ‘추천받을 항목’에서 수정하세요.";
     return enabled && !error;
   }
   function updateDesignState(announce = false) {
     if (!hasDesignUI) return;
     if (announce) invalidateDesignJob();
+    refreshFieldModeControls();
     updateContextControls();
     const requestFresh = currentDesignRequest(), responseFresh = currentDesignResponse();
     designUI["copy-design-request"].disabled = !requestFresh || requestOutputCleared || !designUI["design-request-output"].value.trim();
@@ -662,7 +694,7 @@
     if (!Design?.buildRequest) throw new Error("캐릭터 유형 추천 모듈을 불러오지 못했습니다. 확장을 다시 로드한 뒤 설정 화면을 열어 주세요.");
     const next = Design.buildRequest(values(), designOptions());
     requestOutputCleared = false;
-    designRequestSeed = { fields: cloneDraft(values()), sources: cloneDraft(contextSources), count: designOptions().count, creativity: designOptions().creativity };
+    designRequestSeed = { fields: cloneDraft(values()), sources: cloneDraft(contextSources), count: designOptions().count, creativity: designOptions().creativity, fieldModes: { ...fieldModes } };
     // A request is not a result. Preserve prior JSON, selected candidate and edits
     // until a new response passes validation, including quota errors and cancel.
     if (designResponse && designResponseMode === "request") {
@@ -776,7 +808,7 @@
         }
       }
       const result = await designService.recommend({ fields: requestFields, sources,
-        count: options.count, creativity: options.creativity, signal: job.controller.signal, reuseContext });
+        count: options.count, creativity: options.creativity, fieldModes: options.fieldModes, signal: job.controller.signal, reuseContext });
       if (!designJobCurrent(job)) return;
       if (result?.requestId !== request.requestId || typeof result.text !== "string") throw new Error("invalid result");
       // Validate before replacing the editable response; never trust a remote
@@ -808,9 +840,11 @@
   }
   function selectedDesignPreview(loadEditor = false) {
     if (!currentDesignResponse()) throw new Error("현재 설정에 맞는 추천 결과를 먼저 확인해 주세요.");
-    const selected = Design.selectCandidate(revisionResponse(), selectedDesignId);
+    const selected = Design.selectCandidate(revisionResponse(), selectedDesignId, undefined, selectionOptions());
     if (loadEditor) {
-      const draft = designDrafts.get(selectedDesignId) || originalDesignEdits();
+      const draft = { ...(designDrafts.get(selectedDesignId) || originalDesignEdits()) };
+      for (const key of designFieldKeys) if (fieldModes[key] === "manual") draft[key] = selected.fields[key];
+      if (fieldModes.target === "manual") { draft.personality = ""; draft.ability = ""; }
       designDrafts.set(selectedDesignId, { ...draft });
       for (const key of designEditFields) designUI[`design-edit-${key}`].value = draft[key];
       designUI["design-editor"].hidden = false;
@@ -854,6 +888,12 @@
   function applySelectedDesign(selected, revisedCandidate = null) {
     if (imageBusy()) throw new Error("이미지 요청을 마치거나 취소한 뒤 적용해 주세요.");
     if (globalThis.ZetaCharacterProfileUI?.isApplying?.()) throw new Error("프로필 입력 요청을 마친 뒤 다시 적용해 주세요.");
+    // Imported JSON is not trusted to honor the prompt. Keep direct inputs at
+    // the final apply boundary, including whitespace and intentionally empty fields.
+    const protectedFields = { ...selected.fields };
+    for (const key of designFieldKeys) if (fieldModes[key] === "manual") protectedFields[key] = ui[`prompt-${key}`].value;
+    selected = { ...selected, fields: protectedFields, recommendation: { ...selected.recommendation,
+      ...(fieldModes.appearance === "manual" ? { appearance: Core.cleanCharacterField("appearance", values().appearance) } : {}) } };
     const nextFields = { ...rawValues(), ...selected.fields };
     const nextValues = Traits?.mergeFields ? Traits.mergeFields(nextFields, traitSelections, { strict: false }) : nextFields;
     const designInputs = designResponseMode === "import" ? importInputFingerprint(nextValues) : Design.fingerprint(nextValues, designOptions());
@@ -905,7 +945,7 @@
     }
     const response = Design.parseRevisionResponse(text, pending.request), candidate = response.candidates[0];
     const updated = { ...designResponse, candidates: designResponse.candidates.map(item => item.id === candidate.id ? candidate : item) };
-    const selected = Design.selectCandidate(updated, candidate.id);
+    const selected = Design.selectCandidate(updated, candidate.id, undefined, selectionOptions());
     applySelectedDesign(selected, candidate);
     revisionPending = null;
     revisionUI["design-revision-result"].hidden = true;
@@ -914,10 +954,10 @@
     let job;
     try {
       if (!currentDesignResponse() || imageBusy()) throw new Error("현재 추천과 이미지 요청 상태를 확인한 뒤 적용해 주세요.");
-      const input = { fields: cloneDraft(values()), sources: cloneDraft(contextSources), count: designOptions().count, creativity: designOptions().creativity,
+      const input = { fields: cloneDraft(values()), sources: cloneDraft(contextSources), count: designOptions().count, creativity: designOptions().creativity, fieldModes: { ...fieldModes },
         response: cloneDraft(revisionResponse()), id: selectedDesignId, edits: designEdits(),
         reuseContext: hasContextUI && contextUI["design-reuse-context"].checked === true };
-      const request = Design.buildRevisionRequest(input.fields, { sources: input.sources, count: input.count, creativity: input.creativity }, input.response, input.id, input.edits);
+      const request = Design.buildRevisionRequest(input.fields, { sources: input.sources, count: input.count, creativity: input.creativity, fieldModes: input.fieldModes }, input.response, input.id, input.edits);
       revisionPending = { request, stamp: revisionStamp() };
       revisionUI["design-revision-request"].value = request.text;
       revisionUI["design-revision-response"].value = "";
@@ -1135,6 +1175,21 @@
     updateResultActions();
     globalThis.ZetaCharacterWorkspaceUI?.syncWorkflow?.(ui["workflow-mode"].value);
   }
+  for (const key of designFieldKeys) {
+    const control = fieldModeUI[key];
+    for (const mode of ["recommend", "manual"]) control[mode]?.addEventListener("click", () => {
+      if (fieldModes[key] === mode) return;
+      fieldModes = { ...fieldModes, [key]: mode };
+      updateDesignState(true); queueDraftSave();
+      if (mode === "manual") control.input?.focus();
+    });
+    control.input?.addEventListener("input", () => {
+      if (fieldModes[key] !== "manual") return;
+      ui[`prompt-${key}`].value = control.input.value;
+      ui[`prompt-${key}`].dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  refreshFieldModeControls();
   ui["workflow-mode"].addEventListener("change", showWorkflow);
   ui["image-prompt"].addEventListener("input", updateResultActions);
   for (const key of fields) {

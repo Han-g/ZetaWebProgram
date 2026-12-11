@@ -319,6 +319,53 @@
       assert(!byId("design-request-output").value.includes("165~172cm"), "초기화 뒤 기타 조건 잔존");
       assert(networkCalls === 0 && paidSubmissions === 0, "조건 변경 중 실제 외부 요청 발생");
     });
+    await check("네 항목의 추천·직접 입력 전환과 양방향 입력 동기화·고정 조건 요청문", async () => {
+      const entered = {
+        target: "이름: 하린\n역할·직업: 항구의 기록 정리사\n성격·말투: 차분하게 묻고 확인한다.",
+        appearance: "짧은 검은 머리, 회색 눈, 짙은 남색 작업복과 황동 나침반.",
+        scene: "항구의 작업대에서 지도를 펼치는 상반신, 부드러운 아침빛.",
+        constraints: "마법 효과와 무기는 제외하고 실용적인 항구 작업복을 유지한다."
+      };
+      const originalAIText = byId("design-response-input").value, callsBefore = api.calls;
+      for (const key of targetFields) {
+        const manualId = `design-manual-${key}`, wrapper = byId(`${manualId}-wrap`);
+        assert(byId(`design-mode-${key}-recommend`).getAttribute("aria-pressed") === "true", `${key} 기본 추천 선택 누락`);
+        assert(wrapper.hidden && byId(manualId).disabled, `${key} 추천 상태에서 직접 입력 활성화`);
+        click(`design-mode-${key}-manual`);
+        assert(!wrapper.hidden && !byId(manualId).disabled, `${key} 직접 입력칸 활성화 실패`);
+        assert(byId(`design-mode-${key}-manual`).getAttribute("aria-pressed") === "true"
+          && byId(`design-mode-${key}-recommend`).getAttribute("aria-pressed") === "false", `${key} 선택 버튼 상태 불일치`);
+        assert(document.activeElement === byId(manualId), `${key} 직접 입력 초점 이동 누락`);
+        set(manualId, entered[key]);
+        assert(fields()[key] === entered[key], `${key} 직접 입력이 내 캐릭터 칸에 동기화되지 않음`);
+        click(`design-mode-${key}-recommend`);
+        assert(wrapper.hidden && byId(manualId).disabled, `${key} 추천 복귀 시 입력칸이 계속 활성화됨`);
+        assert(fields()[key] === entered[key] && byId(manualId).value === entered[key], `${key} 추천 전환 중 작성 내용 소실`);
+        click(`design-mode-${key}-manual`);
+        assert(byId(manualId).value === entered[key], `${key} 직접 입력 재진입 시 내용 복원 실패`);
+        if (key !== "appearance") click(`design-mode-${key}-recommend`);
+      }
+      const mirroredAppearance = "은빛 단발, 회색 눈, 남색 작업복.\n작은 황동 나침반을 허리에 단다.";
+      set("prompt-appearance", mirroredAppearance);
+      assert(byId("design-manual-appearance").value === mirroredAppearance, "내 캐릭터 편집이 직접 입력칸에 역동기화되지 않음");
+      click("design-mode-appearance-recommend"); click("design-mode-appearance-manual");
+      assert(byId("design-manual-appearance").value === mirroredAppearance, "외형 선택 재전환 중 내용 소실");
+      assert(byId("design-field-modes-summary").textContent.includes("AI 추천 3개 · 직접 입력 1개"), "항목별 선택 요약 오류");
+      const fieldModes = { target: "recommend", appearance: "manual", scene: "recommend", constraints: "recommend" };
+      const mixedRequest = ZetaCharacterDesignCore.buildRequest(ZetaCharacterPromptUI.getFields(), {
+        sources: sourceUrls, count: Number(byId("design-count").value), creativity: byId("design-creativity").value, fieldModes
+      });
+      click("build-design-request");
+      assert(byId("design-request-output").value === mixedRequest.text, "UI 선택과 생성된 요청문의 항목 모드 불일치");
+      assert(mixedRequest.manualFields.appearance === mirroredAppearance, "직접 입력 외형이 고정 조건에서 누락됨");
+      assert(mixedRequest.text.includes('"appearance": "manual"'), "요청문에 직접 입력 모드 누락");
+      click("copy-design-request"); await turn();
+      assert(copied.at(-1) === mixedRequest.text, "항목별 선택 요청문 복사 실패");
+      assert(byId("design-response-input").value === originalAIText, "작성 방식 선택이 기존 AI 결과를 변경함");
+      assert(api.calls === callsBefore && networkCalls === 0 && paidSubmissions === 0, "항목 선택·요청문 생성 중 API 호출 발생");
+      reveal(byId("design-mode-appearance-manual"));
+      byId("design-field-modes-heading").scrollIntoView({ block: "start" });
+    });
     byId("design-fixture-summary").textContent = `${results.filter(item => item.ok).length}/${results.length} 통과 · 외부 API 호출 ${networkCalls}회 · 유료 생성 ${paidSubmissions}회 · 사용자 저장소 사용 없음`;
     document.title = results.every(item => item.ok) ? "캐릭터 설계 통합 테스트 · 모두 통과" : "캐릭터 설계 통합 테스트 · 실패";
     globalThis.__characterDesignFixtureResults = results;

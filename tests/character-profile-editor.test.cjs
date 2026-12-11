@@ -19,12 +19,13 @@ class Element {
   contains(node) { return node === this || this.children.some(child => child.contains(node)); }
   querySelectorAll(selector) {
     const parts = selector.split(",").map(value => value.trim());
-    const matches = node => parts.some(part => part === '[role="heading"]' ? node.attrs.role === "heading"
+    const matches = node => parts.some(part => part.startsWith('[role="') ? node.attrs.role === part.slice(7, -2)
+      : part === "a[href]" ? node.tagName === "A" && node.hasAttribute("href")
       : part === "#portal-container" ? node.attrs.id === "portal-container" : node.tagName.toLowerCase() === part);
     return this.children.flatMap(child => [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)]);
   }
   dispatchEvent(event) { this.events.push(event.type); this.onEvent?.(event); return true; }
-  click() { this.clicks++; throw new Error("Save/select must never be clicked"); }
+  click() { this.clicks++; if (this.onClick) return this.onClick(); throw new Error("Save/select must never be clicked"); }
 }
 class Input extends Element {
   constructor(value, attrs = {}) { super("input", "", { placeholder: "이름을 입력해주세요", ...attrs }); this.type = "text"; this.internal = value; }
@@ -49,7 +50,7 @@ function fixture() {
   const state = { time: 100, settle: async () => {} }; let serial = 0;
   const controller = Editor.createController({ doc, now: () => state.time, randomUUID: () => `document-token-${++serial}`, settle: () => state.settle() });
   const fill = (draft, probe = controller.probe()) => controller.fill({ ...probe, draft });
-  return { doc, state, name, description, form, heading, save, portal, outside, controller, fill };
+  return { doc, state, root, name, description, form, heading, save, portal, outside, controller, fill };
 }
 test("only the observed editor inside the Zeta portal is discovered; probe never edits inputs", () => {
   const f = fixture(), probe = f.controller.probe();
@@ -57,7 +58,7 @@ test("only the observed editor inside the Zeta portal is discovered; probe never
   assert.equal(probe.nameMaxLength, 20); assert.equal(probe.descriptionMaxLength, 1000);
   assert.equal(Object.hasOwn(probe, "description"), false);
   assert.deepEqual(f.name.events, []); assert.equal(f.outside.value, "대화 입력창은 유지");
-  for (const url of ["https://evil.test/ko/rooms/a", "https://frame.pingpong.ai/v1/index.html#host=https://evil.test", "https://zeta-ai.io/ko/plots/a/profile"]) {
+  for (const url of ["https://evil.test/ko/rooms/a", "https://frame.pingpong.ai/v1/index.html#host=https://evil.test", "https://zeta-ai.io/ko/plots/a/edit"]) {
     f.doc.location.href = url; assert.equal(f.controller.probe(), null);
   }
 });
@@ -192,4 +193,242 @@ test("written character fields travel through the actual preview service into on
   assert.deepEqual(result, { applied: true, saved: false });
   assert.equal(f.name.value, "새 인물"); assert.equal(f.description.value, draft.description);
   assert.equal(f.save.clicks, 0); assert.equal(f.outside.value, "대화 입력창은 유지");
+});
+
+function navigationFixture(start = "plot", ctaLabel = "대화 시작하기") {
+  const f = fixture(), history = [];
+  const cta = new Element("button", ctaLabel), menu = new Element("button", "", { "aria-label": "Open chat menu" });
+  const profiles = new Element("button", "대화 프로필 기존 이름"), edit = new Element("button", "", { "aria-label": "edit-my-plot-chat-profile" });
+  const send = new Element("button", "메시지 보내기"), reusable = new Element("button", "", { "aria-label": "edit-user-profile-one" });
+  const chatDialog = new Element("section", "", { role: "dialog", "aria-label": "Chat menu" }).append(profiles);
+  const profileDialog = new Element("section", "", { role: "dialog", "aria-label": "대화 프로필" }).append(edit, reusable);
+  function show(stage) {
+    f.doc.location.href = stage === "plot" ? "https://zeta-ai.io/ko/plots/plot-123/profile" : "https://zeta-ai.io/ko/rooms/room-123";
+    f.portal.hidden = stage !== "editor";
+    f.root.children = [];
+    f.root.append(f.outside, f.portal, send);
+    if (stage === "plot") f.root.append(cta);
+    if (stage === "room") f.root.append(menu);
+    if (stage === "menu") f.root.append(menu, chatDialog);
+    if (stage === "profiles") f.root.append(menu, profileDialog);
+  }
+  for (const [node, action, next] of [[cta, "enter-room", "room"], [menu, "open-menu", "menu"],
+    [profiles, "open-profiles", "profiles"], [edit, "edit-profile", "editor"]]) {
+    node.onClick = () => { history.push(action); show(next); };
+  }
+  show(start);
+  return { ...f, history, cta, menu, profiles, edit, send, reusable, chatDialog, profileDialog, show };
+}
+
+function serviceForNavigation(f) {
+  const sender = { id: "extension-id", frameId: 0, url: "chrome-extension://extension-id/options.html", tab: { id: 10, windowId: 1 } };
+  const messages = [];
+  const chromeApi = { runtime: { id: "extension-id" }, tabs: {
+    async query() { return [{ id: 10, windowId: 1 }, { id: 20, windowId: 1 }]; },
+    async get(id) { return { id, windowId: 1 }; },
+    async sendMessage(tabId, message) {
+      assert.equal(tabId, 20); messages.push(message.type);
+      if (message.type === "ZETA_PROFILE_EDITOR_PROBE") {
+        const editor = f.controller.probe(); return editor ? { ok: true, editor } : undefined;
+      }
+      if (message.type === "ZETA_PROFILE_NAV_PROBE") {
+        const navigation = f.controller.navigationProbe(); return navigation ? { ok: true, navigation } : undefined;
+      }
+      if (message.type === "ZETA_PROFILE_NAV_STEP") return { ok: true, ...f.controller.navigate(message) };
+      if (message.type === "ZETA_PROFILE_EDITOR_FILL") return { ok: true, ...await f.controller.fill(message) };
+      throw new Error(`Unexpected message ${message.type}`);
+    }
+  } };
+  let serial = 0;
+  const service = Service.createService({ chromeApi, randomUUID: () => `preview-token-${++serial}`, navigationPollMs: 1, navigationTimeoutMs: 1000 });
+  return { messages, handle: message => service.handle(message, sender) };
+}
+
+test("actual service opens the profile from start, resume, room, menu, list and existing editor before explicit apply", async () => {
+  const cases = [
+    ["plot", "대화 시작하기", ["enter-room", "open-menu", "open-profiles", "edit-profile"]],
+    ["plot", "이어하기", ["enter-room", "open-menu", "open-profiles", "edit-profile"]],
+    ["plot", "이어서 대화하기", ["enter-room", "open-menu", "open-profiles", "edit-profile"]],
+    ["room", "", ["open-menu", "open-profiles", "edit-profile"]],
+    ["menu", "", ["open-profiles", "edit-profile"]],
+    ["profiles", "", ["edit-profile"]],
+    ["editor", "", []]
+  ];
+  for (const [stage, label, expected] of cases) {
+    const f = navigationFixture(stage, label), service = serviceForNavigation(f);
+    const { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+    assert.deepEqual(f.history, expected, `${stage}: ${label}`);
+    assert.equal(f.name.value, "기존 이름"); assert.equal(f.description.value, "기존 설명");
+    assert.deepEqual(f.name.events, []); assert.deepEqual(f.description.events, []);
+    assert.ok(!service.messages.includes("ZETA_PROFILE_EDITOR_FILL"));
+    const draft = Profiles.fromFields({ target: "이름: 새 인물\n성격: 차분함", appearance: "회색 눈",
+      scene: "이미지 전용 항구", constraints: "이미지 전용 역광 제외" });
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }), { applied: true, saved: false });
+    assert.equal(f.name.value, "새 인물"); assert.equal(f.description.value, draft.description);
+    assert.ok(!f.description.value.includes("이미지 전용"));
+    assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0); assert.equal(f.reusable.clicks, 0);
+    assert.equal(f.outside.value, "대화 입력창은 유지");
+  }
+});
+
+test("profile navigation tolerates joined inline labels and names while completing open and apply without saving", async () => {
+  const labels = [
+    button => { button.ownText = "대화 프로필강시혁"; },
+    button => { button.ownText = "대화프로필강시혁"; },
+    button => {
+      button.ownText = "";
+      button.append(new Element("span", "대화 프로필"), new Element("span", "강시혁"));
+      // Real DOM textContent concatenates sibling elements without inserting spaces.
+      Object.defineProperty(button, "textContent", { get() { return this.children.map(child => child.textContent.trim()).join(""); } });
+    }
+  ];
+  for (const setLabel of labels) {
+    const f = navigationFixture("plot", "이어서 대화하기");
+    setLabel(f.profiles);
+    const service = serviceForNavigation(f);
+    const { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+    assert.deepEqual(f.history, ["enter-room", "open-menu", "open-profiles", "edit-profile"]);
+    assert.equal(f.name.value, "기존 이름"); assert.equal(f.description.value, "기존 설명");
+    const draft = Profiles.fromFields({ target: "이름: 강시혁\n성격: 신중함", appearance: "검은 머리",
+      scene: "이미지 전용 장면", constraints: "이미지 전용 유지 조건" });
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }), { applied: true, saved: false });
+    assert.equal(f.name.value, draft.name); assert.equal(f.description.value, draft.description);
+    assert.equal(f.profiles.clicks, 1); assert.equal(f.edit.clicks, 1);
+    assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0); assert.equal(f.reusable.clicks, 0);
+    assert.equal(f.outside.value, "대화 입력창은 유지");
+  }
+});
+
+test("navigation probes are read-only and stable while consumed steps cannot be replayed", () => {
+  const f = navigationFixture("room");
+  f.menu.onClick = () => {};
+  const first = f.controller.navigationProbe(), again = f.controller.navigationProbe();
+  assert.deepEqual(again, first); assert.equal(first.kind, "open-menu");
+  assert.equal(f.menu.clicks, 0); assert.equal(f.controller.probe(), null);
+  assert.equal(f.controller.navigate({ ...first, documentToken: "wrong-document" }), null);
+  assert.equal(f.menu.clicks, 0);
+  assert.deepEqual(f.controller.navigate(first), { navigated: true });
+  assert.deepEqual(f.controller.navigationProbe(), first, "same node retains consumed token to prevent duplicate actions");
+  assert.throws(() => f.controller.navigate(first), { code: "CHANGED" });
+  assert.equal(f.menu.clicks, 1); assert.deepEqual(f.name.events, []);
+});
+
+test("reprobing recovers an unused navigation token after expiry, clock rollback or a valid label change", () => {
+  const changes = [
+    f => { f.state.time += 120000; },
+    f => { f.state.time = 0; },
+    f => { f.cta.ownText = "대화하기"; }
+  ];
+  for (const change of changes) {
+    const f = navigationFixture("plot"), oldStep = f.controller.navigationProbe();
+    change(f);
+    assert.throws(() => f.controller.navigate(oldStep), { code: "CHANGED" });
+    assert.equal(f.cta.clicks, 0);
+    const freshStep = f.controller.navigationProbe();
+    assert.notEqual(freshStep.actionToken, oldStep.actionToken);
+    assert.equal(freshStep.documentToken, oldStep.documentToken);
+    assert.equal(freshStep.label, f.cta.ownText);
+    assert.deepEqual(f.controller.navigationProbe(), freshStep, "the renewed token remains stable before use");
+    assert.throws(() => f.controller.navigate(oldStep), { code: "CHANGED" });
+    assert.deepEqual(f.controller.navigate(freshStep), { navigated: true });
+    assert.equal(f.cta.clicks, 1); assert.deepEqual(f.history, ["enter-room"]);
+    assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0);
+    assert.deepEqual(f.name.events, []); assert.deepEqual(f.description.events, []);
+  }
+});
+
+test("expiry, clock rollback and valid label changes cannot renew an already consumed navigation action", () => {
+  const changes = [
+    f => { f.state.time += 120000; },
+    f => { f.state.time = 0; },
+    f => { f.cta.ownText = "대화하기"; }
+  ];
+  for (const change of changes) {
+    const f = navigationFixture("plot");
+    f.cta.onClick = () => {};
+    const consumedStep = f.controller.navigationProbe();
+    assert.deepEqual(f.controller.navigate(consumedStep), { navigated: true });
+    change(f);
+    const retryStep = f.controller.navigationProbe();
+    assert.deepEqual(retryStep, consumedStep, "the same clicked control must not gain a replayable token");
+    assert.throws(() => f.controller.navigate(retryStep), { code: "CHANGED" });
+    assert.equal(f.cta.clicks, 1); assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0);
+  }
+});
+
+test("navigation rejects changed DOM, label, route, expiry or disabled/hidden controls before clicking", () => {
+  const changes = [
+    f => { f.menu.attrs["aria-label"] = "Other menu"; },
+    f => { f.menu.hidden = true; },
+    f => { f.menu.disabled = true; },
+    f => { f.menu.attrs["aria-disabled"] = "true"; },
+    f => { f.menu.isConnected = false; },
+    f => { f.root.children = [new Element("button", "", { "aria-label": "Open chat menu" })]; },
+    f => { f.doc.location.href = "https://zeta-ai.io/ko/rooms/another-room"; },
+    f => { f.doc.location.href = "https://evil.test/ko/rooms/room-123"; },
+    f => { f.state.time += 120000; },
+    f => { f.state.time = 0; }
+  ];
+  for (const change of changes) {
+    const f = navigationFixture("room"), step = f.controller.navigationProbe(); change(f);
+    assert.throws(() => f.controller.navigate(step), { code: "CHANGED" });
+    assert.equal(f.menu.clicks, 0); assert.equal(f.save.clicks, 0); assert.deepEqual(f.name.events, []);
+  }
+});
+
+test("navigation prioritizes the plot-specific edit and refuses ambiguous reusable profiles", () => {
+  const f = navigationFixture("profiles");
+  f.profileDialog.append(new Element("button", "", { "aria-label": "edit-user-profile-two" }));
+  assert.equal(Editor.findNavigationAction(f.doc).node, f.edit);
+  f.edit.hidden = true;
+  assert.throws(() => Editor.findNavigationAction(f.doc), { code: "MULTIPLE" });
+  assert.throws(() => f.controller.navigationProbe(), { code: "MULTIPLE" });
+  assert.equal(f.reusable.clicks, 0); assert.equal(f.edit.clicks, 0);
+  f.profileDialog.children = [f.reusable];
+  assert.equal(Editor.findNavigationAction(f.doc).node, f.reusable);
+});
+
+test("only the explicit add-profile action opens an empty editor without saving it", async () => {
+  const f = navigationFixture("profiles"), add = new Element("button", "대화 프로필 추가");
+  f.profileDialog.children = []; f.profileDialog.append(add);
+  add.onClick = () => {
+    f.heading.ownText = "새 대화 프로필"; f.save.ownText = "추가하기";
+    f.name.value = ""; f.description.value = ""; f.show("editor");
+  };
+  assert.equal(Editor.findNavigationAction(f.doc).kind, "add-profile");
+  const service = serviceForNavigation(f), { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+  assert.equal(add.clicks, 1); assert.equal(f.name.value, ""); assert.equal(f.description.value, "");
+  assert.equal(f.save.clicks, 0);
+  await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft: { name: "새 캐릭터", description: "직접 쓴 설정" } });
+  assert.equal(f.name.value, "새 캐릭터"); assert.equal(f.save.clicks, 0);
+});
+
+test("unrelated dialogs, ambiguous start controls and untrusted hosts never trigger navigation", () => {
+  const modal = navigationFixture("room");
+  modal.root.append(new Element("section", "", { role: "dialog", "aria-label": "에피소드 선택" }));
+  assert.equal(modal.controller.navigationProbe(), null); assert.equal(modal.menu.clicks, 0);
+  const duplicate = navigationFixture("plot"); duplicate.root.append(new Element("button", "대화 시작하기"));
+  assert.throws(() => duplicate.controller.navigationProbe(), { code: "MULTIPLE" });
+  assert.equal(duplicate.cta.clicks, 0);
+  const resume = navigationFixture("plot", "이어하기"), start = new Element("button", "대화 시작하기"); resume.root.append(start);
+  assert.equal(Editor.findNavigationAction(resume.doc).node, resume.cta, "resume takes precedence over creating another room");
+  for (const url of ["http://zeta-ai.io/ko/rooms/a", "https://zeta-ai.io.evil.test/ko/rooms/a", "https://evil.test/ko/plots/a/profile",
+    "https://frame.pingpong.ai/v2/index.html#host=https://evil.test", "https://zeta-ai.io/ko/plots/a/edit"]) {
+    const f = navigationFixture("room"); f.doc.location.href = url;
+    assert.equal(f.controller.navigationProbe(), null); assert.equal(f.menu.clicks, 0);
+  }
+});
+
+test("navigation message bridge ignores foreign senders and other document tokens", () => {
+  const f = navigationFixture("room"); let listener;
+  Editor.install({ doc: f.doc, chromeApi: { runtime: { id: "own-extension", onMessage: { addListener: value => listener = value } } } });
+  const replies = [], respond = value => replies.push(value);
+  listener({ type: "ZETA_PROFILE_NAV_PROBE" }, { id: "foreign" }, respond);
+  listener({ type: "ZETA_PROFILE_NAV_PROBE" }, { id: "own-extension", tab: { id: 7 } }, respond);
+  listener({ type: "ZETA_PROFILE_NAV_STEP", documentToken: "wrong" }, { id: "own-extension" }, respond);
+  assert.deepEqual(replies, []); assert.equal(f.menu.clicks, 0);
+  listener({ type: "ZETA_PROFILE_NAV_PROBE" }, { id: "own-extension" }, respond);
+  assert.equal(replies[0].navigation.kind, "open-menu");
+  listener({ type: "ZETA_PROFILE_NAV_STEP", ...replies[0].navigation }, { id: "own-extension" }, respond);
+  assert.deepEqual(replies[1], { ok: true, navigated: true }); assert.equal(f.menu.clicks, 1);
 });

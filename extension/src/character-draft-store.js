@@ -11,6 +11,7 @@
   const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "target", "appearance", "scene", "constraints"];
   const EDIT_KEYS = ["title", "target", "appearance", "personality", "ability", "scene", "constraints"];
   const RECOMMENDATION_KEYS = ["appearance", "personality", "ability"];
+  const FIELD_MODE_KEYS = ["target", "appearance", "scene", "constraints"];
   const messages = {
     INVALID: "작성 중인 캐릭터 자료의 보관 형식을 확인하지 못했습니다. 내용을 파일로 보존해 주세요.",
     SIZE: "작성 중인 자료가 초안 보관 한도를 초과했습니다. 내용을 자르지 않았으므로 파일로 보존해 주세요.",
@@ -41,6 +42,14 @@
   function creativity(value) {
     if (!["faithful", "balanced", "expansive"].includes(value)) fail("INVALID");
     return value;
+  }
+  function fieldModes(value) {
+    if (!plain(value) || Object.keys(value).some(key => !FIELD_MODE_KEYS.includes(key))) fail("INVALID");
+    return Object.fromEntries(FIELD_MODE_KEYS.map(key => {
+      const mode = Object.hasOwn(value, key) ? value[key] : "recommend";
+      if (!["recommend", "manual"].includes(mode)) fail("INVALID");
+      return [key, mode];
+    }));
   }
   function list(value, max, normalize) {
     if (!Array.isArray(value)) fail("INVALID"); if (value.length > max) fail("SIZE"); return value.map(normalize);
@@ -85,9 +94,11 @@
   }
   function requestSeed(value) {
     if (value === null) return null;
-    shape(value, ["fields", "sources", "count", ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : [])]);
+    shape(value, ["fields", "sources", "count", ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : []),
+      ...(plain(value) && Object.hasOwn(value, "fieldModes") ? ["fieldModes"] : [])]);
     return { fields: fields(value.fields), sources: sources(value.sources), count: count(value.count),
-      creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced" };
+      creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced",
+      fieldModes: fieldModes(Object.hasOwn(value, "fieldModes") ? value.fieldModes : {}) };
   }
   function applied(value) {
     if (value === null) return null;
@@ -100,6 +111,7 @@
   function design(value) {
     shape(value, ["count", "requestSeed", "responseText", "validatedText", "selectedId", "drafts", "applied",
       ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : []),
+      ...(plain(value) && Object.hasOwn(value, "fieldModes") ? ["fieldModes"] : []),
       ...(plain(value) && Object.hasOwn(value, "responseMode") ? ["responseMode"] : []),
       ...(plain(value) && Object.hasOwn(value, "responseOriginalText") ? ["responseOriginalText"] : []),
       ...(plain(value) && Object.hasOwn(value, "importInputs") ? ["importInputs"] : []),
@@ -115,6 +127,7 @@
     });
     const revisionIds = new Set();
     return { count: count(value.count), creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced",
+      fieldModes: fieldModes(Object.hasOwn(value, "fieldModes") ? value.fieldModes : {}),
       requestSeed: requestSeed(value.requestSeed), responseText: string(value.responseText, 200000),
       responseOriginalText: Object.hasOwn(value, "responseOriginalText") ? string(value.responseOriginalText, 40000) : "",
       responseMode,

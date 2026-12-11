@@ -23,10 +23,12 @@ function fixture(overrides = {}) {
   } };
   Object.defineProperty(chromeApi, "storage", { get() { throw new Error("Profile transfer must not touch storage or keys"); } });
   const service = Service.createService({ chromeApi, now: () => state.now, randomUUID: () => `preview-token-${++state.serial}`,
-    probeTimeoutMs: overrides.probeTimeoutMs ?? 100, fillTimeoutMs: overrides.fillTimeoutMs ?? 100 });
+    probeTimeoutMs: overrides.probeTimeoutMs ?? 100, fillTimeoutMs: overrides.fillTimeoutMs ?? 100,
+    navigationTimeoutMs: overrides.navigationTimeoutMs ?? 100, navigationPollMs: overrides.navigationPollMs ?? 1 });
   const inspect = () => service.handle({ type: "ZETA_PROFILE_EDITOR_INSPECT" }, sender);
+  const open = () => service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" }, sender);
   const apply = (token, value = draft(), who = sender) => service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token, draft: value }, who);
-  return { state, chromeApi, service, inspect, apply };
+  return { state, chromeApi, service, inspect, open, apply };
 }
 
 test("inspect discovers one editor without sending drafts and apply routes only to its captured document", async () => {
@@ -139,4 +141,111 @@ test("duplicate actions are blocked and a delayed or missing fill acknowledgemen
   release({ ok: true, applied: true, saved: false });
   await assert.rejects(f.apply(target.token), { code: "EXPIRED" });
   assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL").length, 1);
+});
+
+const navigation = (kind = "open-menu", action = kind) => ({ documentToken: "navigation-document", actionToken: `action-token-${action}`, kind, label: kind });
+
+test("open prefers an existing editor and does not navigate or write its fields", async () => {
+  const f = fixture(), { target } = await f.open();
+  assert.equal(target.tabId, 20);
+  assert.ok(f.state.sends.every(item => item.message.type === "ZETA_PROFILE_EDITOR_PROBE"));
+  assert.deepEqual(f.state.gets, [20]);
+  assert.deepEqual(await f.apply(target.token), { applied: true, saved: false });
+});
+
+test("open follows plot, menu, profiles and edit steps on the same tab before issuing a fill token", async () => {
+  const kinds = ["enter-room", "open-menu", "open-profiles", "edit-profile"];
+  let step = 0;
+  const f = fixture({ sendMessage(tabId, message) {
+    if (tabId !== 20) return undefined;
+    if (message.type === "ZETA_PROFILE_EDITOR_PROBE") return step === kinds.length ? { ok: true, editor: editor() } : undefined;
+    if (message.type === "ZETA_PROFILE_NAV_PROBE") return { ok: true, navigation: navigation(kinds[step]) };
+    if (message.type === "ZETA_PROFILE_NAV_STEP") {
+      assert.deepEqual(message, { type: "ZETA_PROFILE_NAV_STEP", documentToken: "navigation-document", actionToken: `action-token-${kinds[step]}` });
+      step++;
+      // Entering a room can unload the replying document after its click.
+      if (step === 1) throw new Error("message channel closed during navigation");
+      return { ok: true, navigated: true };
+    }
+    return { ok: true, applied: true, saved: false };
+  } });
+  const { target } = await f.open();
+  assert.equal(step, 4);
+  assert.equal(target.tabId, 20);
+  assert.ok(f.state.gets.every(tabId => tabId === 20));
+  assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP").length, 4);
+  assert.equal(f.state.sends.some(item => Object.hasOwn(item.message, "draft")), false);
+  assert.deepEqual(await f.apply(target.token), { applied: true, saved: false });
+});
+
+test("open refuses multiple navigation targets and malformed navigation metadata without clicking", async () => {
+  for (const [metadata, code] of [
+    [navigation(), "MULTIPLE"],
+    [{ ...navigation(), actionToken: "bad" }, "DISCOVERY"],
+    [{ ...navigation(), kind: "save-profile" }, "DISCOVERY"],
+    [{ ...navigation(), label: "bad\nlabel" }, "DISCOVERY"],
+    [{ ...navigation(), privateText: "must-not-expose" }, "DISCOVERY"]
+  ]) {
+    const f = fixture({ sendMessage: (_, message) => message.type === "ZETA_PROFILE_NAV_PROBE"
+      ? { ok: true, navigation: metadata } : undefined });
+    await assert.rejects(f.open(), { code });
+    assert.equal(f.state.sends.some(item => item.message.type === "ZETA_PROFILE_NAV_STEP"), false);
+  }
+});
+
+test("open times out without repeating a consumed action even when its acknowledgement is lost", async () => {
+  const f = fixture({ navigationTimeoutMs: 25, sendMessage(tabId, message) {
+    if (tabId !== 20) return undefined;
+    if (message.type === "ZETA_PROFILE_NAV_PROBE") return { ok: true, navigation: navigation() };
+    if (message.type === "ZETA_PROFILE_NAV_STEP") throw new Error("lost acknowledgement");
+    return undefined;
+  } });
+  await assert.rejects(f.open(), { code: "NAVIGATION" });
+  assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP").length, 1);
+  assert.equal(f.state.sends.some(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL"), false);
+});
+
+test("open remains bound to its original tab and stops when it closes or moves windows", async () => {
+  for (const moved of [undefined, { id: 20, windowId: 2 }]) {
+    let entered = false;
+    const f = fixture({ get: () => entered ? moved : { id: 20, windowId: 1 }, sendMessage(tabId, message) {
+      if (tabId !== 20) return undefined;
+      if (message.type === "ZETA_PROFILE_NAV_PROBE") return { ok: true, navigation: navigation("enter-room") };
+      if (message.type === "ZETA_PROFILE_NAV_STEP") { entered = true; return { ok: true, navigated: true }; }
+      return undefined;
+    } });
+    await assert.rejects(f.open(), { code: "WINDOW" });
+    assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP").length, 1);
+  }
+});
+
+test("open does not fall through content ambiguity or changed navigation tokens", async () => {
+  for (const code of ["MULTIPLE", "CHANGED", "TARGET"]) {
+    const f = fixture({ sendMessage(tabId, message) {
+      if (tabId !== 20) return undefined;
+      if (message.type === "ZETA_PROFILE_NAV_PROBE") return { ok: true, navigation: navigation() };
+      if (message.type === "ZETA_PROFILE_NAV_STEP") return { ok: false, code, error: "private-page-detail" };
+      return undefined;
+    } });
+    await assert.rejects(f.open(), error => error.code === (code === "TARGET" ? "NAVIGATION" : code)
+      && !Service.safeError(error).message.includes("private-page-detail"));
+    assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP").length, 1);
+  }
+});
+
+test("open is bounded with hung probes and rejects duplicate requests while navigating", async () => {
+  const hanging = fixture({ navigationTimeoutMs: 10, probeTimeoutMs: 100, sendMessage: () => new Promise(() => {}) });
+  const pending = hanging.open();
+  await assert.rejects(hanging.open(), { code: "BUSY" });
+  await assert.rejects(hanging.inspect(), { code: "BUSY" });
+  await assert.rejects(pending, { code: "DISCOVERY" });
+  assert.equal(hanging.state.sends.some(item => item.message.type === "ZETA_PROFILE_NAV_STEP"), false);
+});
+
+test("open ignores a caller-supplied target tab and accepts only the options page sender", async () => {
+  const f = fixture();
+  await assert.rejects(f.service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" }, { ...sender, id: "foreign" }), { code: "SENDER" });
+  const { target } = await f.service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN", tabId: 99 }, sender);
+  assert.equal(target.tabId, 20);
+  assert.equal(f.state.sends.some(item => item.tabId === 99), false);
 });

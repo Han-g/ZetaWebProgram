@@ -291,6 +291,57 @@
             <option value="expansive">새로운 요소 허용</option>
           </select>
           <p id="design-creativity-help" class="hint">모든 범위에서 명시된 설정과 직접 지정한 조건은 유지합니다. 새로 보완한 내용은 근거와 구분해 표시합니다.</p>
+          <section class="design-field-modes" aria-labelledby="design-field-modes-heading">
+            <h4 id="design-field-modes-heading">추천받을 항목</h4>
+            <p class="hint">AI 추천은 작성한 조건을 바탕으로 보완합니다. 직접 입력은 추천을 적용해도 유지합니다.</p>
+            <div class="design-field-grid">
+              <div class="design-field-card">
+                <h5 id="design-field-target-label">이름·역할·배경</h5>
+                <div class="design-mode-buttons" role="group" aria-labelledby="design-field-target-label">
+                  <button id="design-mode-target-recommend" type="button" class="secondary" aria-pressed="true" aria-controls="design-manual-target-wrap">AI 추천</button>
+                  <button id="design-mode-target-manual" type="button" class="secondary" aria-pressed="false" aria-controls="design-manual-target-wrap">직접 입력</button>
+                </div>
+                <div id="design-manual-target-wrap" hidden>
+                  <label for="design-manual-target">유지할 캐릭터 설정 · 최대 1,200자</label>
+                  <textarea id="design-manual-target" rows="5" disabled placeholder="이름, 역할, 배경, 성격과 관계를 입력하세요."></textarea>
+                </div>
+              </div>
+              <div class="design-field-card">
+                <h5 id="design-field-appearance-label">외형·의상·신체 특징</h5>
+                <div class="design-mode-buttons" role="group" aria-labelledby="design-field-appearance-label">
+                  <button id="design-mode-appearance-recommend" type="button" class="secondary" aria-pressed="true" aria-controls="design-manual-appearance-wrap">AI 추천</button>
+                  <button id="design-mode-appearance-manual" type="button" class="secondary" aria-pressed="false" aria-controls="design-manual-appearance-wrap">직접 입력</button>
+                </div>
+                <div id="design-manual-appearance-wrap" hidden>
+                  <label for="design-manual-appearance">유지할 외형 · 최대 600자</label>
+                  <textarea id="design-manual-appearance" rows="5" disabled placeholder="외형, 의상, 신체 특징을 입력하세요."></textarea>
+                </div>
+              </div>
+              <div class="design-field-card">
+                <h5 id="design-field-scene-label">표정·자세·배경·구도</h5>
+                <div class="design-mode-buttons" role="group" aria-labelledby="design-field-scene-label">
+                  <button id="design-mode-scene-recommend" type="button" class="secondary" aria-pressed="true" aria-controls="design-manual-scene-wrap">AI 추천</button>
+                  <button id="design-mode-scene-manual" type="button" class="secondary" aria-pressed="false" aria-controls="design-manual-scene-wrap">직접 입력</button>
+                </div>
+                <div id="design-manual-scene-wrap" hidden>
+                  <label for="design-manual-scene">유지할 이미지 장면 · 최대 500자</label>
+                  <textarea id="design-manual-scene" rows="4" disabled placeholder="표정, 자세, 배경, 구도와 화풍. 비우면 지정하지 않습니다."></textarea>
+                </div>
+              </div>
+              <div class="design-field-card">
+                <h5 id="design-field-constraints-label">유지·제외할 조건</h5>
+                <div class="design-mode-buttons" role="group" aria-labelledby="design-field-constraints-label">
+                  <button id="design-mode-constraints-recommend" type="button" class="secondary" aria-pressed="true" aria-controls="design-manual-constraints-wrap">AI 추천</button>
+                  <button id="design-mode-constraints-manual" type="button" class="secondary" aria-pressed="false" aria-controls="design-manual-constraints-wrap">직접 입력</button>
+                </div>
+                <div id="design-manual-constraints-wrap" hidden>
+                  <label for="design-manual-constraints">유지할 조건 · 최대 500자</label>
+                  <textarea id="design-manual-constraints" rows="4" disabled placeholder="반드시 지킬 조건, 제외할 요소. 비우면 추가 조건을 지정하지 않습니다."></textarea>
+                </div>
+              </div>
+            </div>
+            <p id="design-field-modes-summary" class="hint" role="status" aria-live="polite">AI 추천 4개 · 직접 입력 0개</p>
+          </section>
           <section id="character-traits" class="character-traits" aria-labelledby="character-traits-heading" aria-describedby="character-traits-help">
             <h4 id="character-traits-heading">원하는 캐릭터의 기본 조건</h4>
             <p id="character-traits-help" class="hint">필요한 조건만 선택하세요. ‘기타’에서 직접 입력할 수 있습니다.</p>
@@ -454,9 +505,12 @@
         </div>
         <div id="workspace-profile" class="card reference-settings" data-workspace-panel="profile" role="tabpanel" aria-labelledby="workspace-tab-profile" hidden>
           <h3 id="profile-apply-heading">제타에 적용</h3>
-          <p class="hint">같은 Chrome 창에서 제타의 ‘새 대화 프로필’ 또는 ‘대화 프로필 편집’을 열어 두세요.</p>
-          <details class="compact-help"><summary>적용할 내용</summary><p>내 캐릭터의 이름·특성·외형·장면·유지 조건을 이름과 설명으로 정리합니다. 세계관 원문·별도 추천 칸·이미지는 포함하지 않습니다.</p></details>
-          <div class="actions"><button id="profile-prepare" class="secondary" type="button">적용 대상 확인</button></div>
+          <p class="hint">같은 Chrome 창에 적용할 제타 플롯이나 채팅을 열어 두세요. 적용을 누르면 대화 프로필 편집창까지 열어 입력합니다.</p>
+          <details class="compact-help"><summary>적용할 내용·이동 경로</summary><p>이름·역할·성격·관계와 외형만 반영합니다. 장면·구도와 유지 조건은 이미지용으로 남겨 둡니다. 플롯에서는 이어서 대화하기 또는 대화 시작하기, 채팅에서는 메뉴 → 대화 프로필 → 편집 순서로 이동합니다. 여러 탭이나 프로필 중 대상을 특정할 수 없으면 직접 선택하도록 안내합니다. 최종 저장·선택은 제타에서 직접 눌러 주세요.</p></details>
+          <div class="actions">
+            <button id="profile-apply" class="primary" type="button" disabled>제타에 적용</button>
+            <button id="profile-prepare" class="secondary" type="button">적용 대상 확인</button>
+          </div>
           <div id="profile-preview" hidden>
             <p id="profile-target-info" class="hint"></p>
             <label for="profile-draft-name">적용할 이름</label>
@@ -465,7 +519,6 @@
             <textarea id="profile-draft-description" rows="8" aria-describedby="profile-draft-count"></textarea>
             <p id="profile-draft-count" class="hint"></p>
             <p class="hint">빈 칸은 기존 값을 유지합니다. 입력칸을 채운 뒤 제타의 ‘이 프로필 선택하기’는 직접 눌러 주세요.</p>
-            <div class="actions"><button id="profile-apply" class="primary" type="button" disabled>제타 입력칸 교체</button></div>
           </div>
           <p id="profile-apply-status" class="hint" role="status" aria-live="polite"></p>
         </div>

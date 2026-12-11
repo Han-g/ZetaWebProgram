@@ -9,9 +9,26 @@
   const MAX_NAME_CHARS = 100;
   const MAX_DESCRIPTION_CHARS = 1000;
   const MAX_INPUT_CHARS = 40000;
+  // Keep accepting all character fields from existing callers and drafts, but
+  // image-only direction is never mapped into the Zeta conversation profile.
   const FIELDS = Object.freeze(["target", "appearance", "scene", "constraints"]);
-  const LABELS = Object.freeze({ target: "역할·성격·관계", appearance: "외형·특성", scene: "장면·구도", constraints: "유지 조건" });
+  const PROFILE_FIELDS = Object.freeze(["target", "appearance"]);
+  const LABELS = Object.freeze({ target: "역할·성격·관계", appearance: "외형·특성" });
   const plain = value => value !== null && typeof value === "object" && !Array.isArray(value);
+
+  function stripImageOnlySections(description) {
+    if (typeof description !== "string") throw new TypeError("프로필 설명은 글자로 입력해 주세요.");
+    const lines = description.match(/[^\r\n]*(?:\r\n|\r|\n|$)/g) || [];
+    let skipping = false;
+    return lines.filter(line => {
+      const heading = line.replace(/[\r\n]+$/, "");
+      if (heading === "[장면·구도]" || heading === "[유지 조건]") { skipping = true; return false; }
+      // Only an exact whole-line section heading ends a generated section.
+      // Keep retained bytes unchanged, including custom headings and whitespace.
+      if (skipping && /^\[[^\]\r\n]+\]$/.test(heading)) skipping = false;
+      return !skipping;
+    }).join("");
+  }
 
   function fromFields(value) {
     if (!plain(value) || Object.keys(value).some(key => !FIELDS.includes(key))) {
@@ -25,6 +42,7 @@
     for (const key of FIELDS) {
       const text = value[key] === undefined ? "" : value[key];
       if (typeof text !== "string") throw new TypeError("캐릭터 입력 항목은 글자로 입력해 주세요.");
+      if (!PROFILE_FIELDS.includes(key)) continue;
       total += text.length;
       if (total > MAX_INPUT_CHARS) throw new RangeError("캐릭터 입력 합계가 40,000자를 초과했습니다. 내용을 자르지 않았습니다.");
       fields[key] = PromptCore.cleanCharacterField(key, text);
@@ -39,7 +57,7 @@
       if (found) name = found;
       return false;
     }).join("").trim();
-    const description = FIELDS.filter(key => fields[key])
+    const description = PROFILE_FIELDS.filter(key => fields[key])
       .map(key => `[${LABELS[key]}]\n${fields[key]}`).join("\n\n");
     if (!name && !description) throw new Error("‘내가 만들 캐릭터’에 이름이나 특성을 먼저 입력해 주세요. 빈 작성 양식은 적용하지 않습니다.");
     // The preview deliberately keeps over-limit input so the user can edit it.
@@ -60,5 +78,5 @@
     return { name, description };
   }
 
-  return Object.freeze({ MAX_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_INPUT_CHARS, FIELDS, fromFields, normalizeDraft });
+  return Object.freeze({ MAX_NAME_CHARS, MAX_DESCRIPTION_CHARS, MAX_INPUT_CHARS, FIELDS, PROFILE_FIELDS, fromFields, stripImageOnlySections, normalizeDraft });
 });

@@ -11,6 +11,99 @@ const fields = () => ({ episode: "밤의 항구에서 잃어버린 출입 기록
   character: "서윤: 항구의 경비대장. 냉정하지만 시민을 보호한다.", target: "", appearance: "", scene: "", constraints: "초능력은 제외한다." });
 const profileSource = { url: "https://zeta-ai.io/ko/plots/design-profile/profile", label: "캐릭터 설정" };
 const lorebookSources = () => Array.from({ length: 5 }, (_, n) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${n + 1}`, label: `설정집 ${n + 1}` }));
+
+test("field modes keep default fingerprints compatible and bind manual choices independently from source files", () => {
+  const input = { ...fields(), target: "이름: 수현\n역할: 항구 기록관", appearance: "검은 머리" };
+  const defaultModes = { target: "recommend", appearance: "recommend", scene: "recommend", constraints: "recommend" };
+  assert.deepEqual(Design.normalizeFieldModes(), defaultModes);
+  const original = Design.buildRequest(input), explicit = Design.buildRequest(input, { fieldModes: defaultModes });
+  assert.equal(original.inputFingerprint, explicit.inputFingerprint);
+  assert.equal(original.inputFingerprint, JSON.stringify({ fields: input, sources: [], count: 3, creativity: "balanced" }));
+  const modes = { target: "manual", appearance: "manual", scene: "manual" };
+  const manual = Design.buildRequest(input, { fieldModes: modes });
+  assert.notEqual(manual.requestId, original.requestId);
+  assert.equal(manual.contextText, original.contextText, "per-request choices must not invalidate a reusable reference file");
+  assert.deepEqual(manual.manualFields, { target: input.target, appearance: input.appearance, scene: "" });
+  const begin = "--- 참고 자료와 원하는 특성 JSON ---\n\n", end = "\n\n--- 응답 JSON 형식 ---";
+  for (const text of [manual.text, manual.fileRequestText]) {
+    const data = JSON.parse(text.slice(text.indexOf(begin) + begin.length, text.indexOf(end)));
+    assert.deepEqual(data.fieldModes, { ...defaultModes, ...modes });
+    assert.deepEqual(data.desired, { target: input.target, appearance: input.appearance, scene: "", constraints: input.constraints });
+    assert.match(text, /manual인 항목은 모든 후보에서 desired의 해당 문자열을 그대로 반환/);
+    const schema = JSON.parse(text.split("--- 응답 JSON 형식 ---\n\n")[1].split("\n\n--- 출력 전 점검 ---")[0]);
+    for (const candidate of schema.candidates) assert.equal(candidate.target, input.target);
+  }
+  modes.target = "recommend";
+  assert.equal(manual.fieldModes.target, "manual", "request snapshots mode state");
+});
+
+test("invalid field modes and empty manual required fields are rejected without erasing input", () => {
+  for (const fieldModes of [null, [], { target: "automatic" }, { unknown: "manual" }, { target: undefined }]) {
+    assert.throws(() => Design.buildRequest(fields(), { fieldModes }), /작성 방식/);
+  }
+  for (const key of ["target", "appearance"]) {
+    const input = fields();
+    assert.throws(() => Design.buildRequest(input, { fieldModes: { [key]: "manual" } }), /직접 입력하거나 AI 추천/);
+    assert.equal(input[key], "");
+    assert.doesNotThrow(() => Design.fingerprint(input, { fieldModes: { [key]: "manual" } }), "incomplete manual drafts still have fingerprints");
+  }
+  assert.doesNotThrow(() => Design.buildRequest(fields(), { fieldModes: { scene: "manual", constraints: "manual" } }));
+});
+
+test("strict replies preserve manual strings and reject AI replacement including empty optional fields", () => {
+  const input = { ...fields(), target: "이름: 수현\n역할: 기록관", appearance: "(창작 제안) 배지가 달린 코트", scene: "", constraints: "" };
+  const fieldModes = Object.fromEntries(Design.FIELD_MODE_KEYS.map(key => [key, "manual"]));
+  const request = Design.buildRequest(input, { fieldModes });
+  assert.match(request.text, /모든 항목이 직접 입력입니다/);
+  assert.doesNotMatch(request.text, /역할·직업·소속·기존 인물과의 관계가 서로 다른 캐릭터 유형/);
+  const response = responseFor(request);
+  for (const candidate of response.candidates) Object.assign(candidate, request.manualFields);
+  const parsed = Design.parseResponse(JSON.stringify(response), request);
+  assert.equal(parsed.candidates[0].appearance, input.appearance, "user-authored manual text is not proposal-label cleanup input");
+  for (const key of Design.FIELD_MODE_KEYS) {
+    const changed = structuredClone(response); changed.candidates[0][key] += "변경";
+    assert.throws(() => Design.parseResponse(JSON.stringify(changed), request), /직접 입력 내용을 AI가 변경/);
+  }
+});
+
+test("manual selection locks survive imported candidate edits without synchronizing target prose", () => {
+  const request = Design.buildRequest(fields()), response = responseFor(request), before = structuredClone(response);
+  const input = { target: "이름: 수현\n직업: 기록관", appearance: "사용자가 고른 코트", scene: "", constraints: "금지 조건" };
+  const fieldModes = Object.fromEntries(Design.FIELD_MODE_KEYS.map(key => [key, "manual"]));
+  const selected = Design.selectCandidate(response, response.candidates[0].id,
+    { target: "AI가 바꾼 역할", appearance: "AI가 바꾼 외형", personality: "새로운 성격" }, { fields: input, fieldModes });
+  assert.deepEqual(selected.fields, input);
+  assert.equal(selected.recommendation.appearance, input.appearance);
+  assert.equal(selected.recommendation.personality, "");
+  assert.equal(selected.recommendation.ability, "");
+  assert.equal(selected.fields.target.includes("성격·말투:"), false);
+  const image = Prompt.buildCharacterPrompt({ ...fields(), ...selected.fields }, { recommendation: selected.recommendation });
+  assert.match(image, /직업: 기록관/);
+  assert.doesNotMatch(image, /새로운 성격/);
+  assert.equal(image.includes(response.candidates[0].ability), false, "manual target must not receive AI ability in a separate image section");
+  const reapplied = Design.selectCandidate(response, response.candidates[0].id,
+    { ...selected.fields, personality: selected.recommendation.personality, ability: selected.recommendation.ability }, { fields: input, fieldModes });
+  assert.deepEqual(reapplied.fields, input, "reapplying disabled empty trait editors must preserve manual fields");
+  assert.equal(reapplied.recommendation.personality, "");
+  assert.equal(reapplied.recommendation.ability, "");
+  assert.equal(Design.candidateForEditing(response, response.candidates[0].id, { personality: "", ability: "" }, { fields: input, fieldModes }).personality,
+    response.candidates[0].personality, "disabled manual-target trait inputs must not be validated as generated edits");
+  assert.deepEqual(response, before);
+});
+
+test("revision keeps manual fields locked even when personality and ability are rewritten", () => {
+  const input = { ...fields(), target: "이름: 수현\n역할: 항구 기록관", appearance: "검은 코트", scene: "", constraints: "" };
+  const fieldModes = Object.fromEntries(Design.FIELD_MODE_KEYS.map(key => [key, "manual"]));
+  const response = responseFor(Design.buildRequest(input)), id = response.candidates[0].id;
+  const request = Design.buildRevisionRequest(input, { fieldModes }, response, id, { personality: "신중함", ability: "문서 대조" });
+  const value = { ...response, requestId: request.requestId, candidates: [{ ...response.candidates[0], ...request.revision.locked }] };
+  assert.deepEqual(request.manualFields, { target: input.target, appearance: input.appearance, scene: "", constraints: "" });
+  const revised = Design.parseRevisionResponse(JSON.stringify(value), request);
+  assert.equal(revised.candidates[0].target, input.target);
+  assert.equal(revised.candidates[0].scene, "");
+  value.candidates[0].target += "\n새로운 성격 설명";
+  assert.throws(() => Design.parseRevisionResponse(JSON.stringify(value), request), /직접 입력 내용을 AI가 변경/);
+});
 function responseFor(request) {
   return { schemaVersion: 1, requestId: request.requestId,
     worldSummary: "마법이 금지된 증기 기관 시대의 항구 도시.", castSummary: "서윤은 시민을 보호하는 경비대장이다.",
@@ -290,6 +383,8 @@ test("revision requests bind one chosen character and fixed edits while asking f
   assert.deepEqual(request.revision.locked, edits);
   assert.match(request.text, /옛 능력을 괄호나 과거 이력으로 남기거나 두 능력을 합치지/);
   assert.match(request.text, /역할·직업·소속·관계·목표·과거 사건·장면/);
+  assert.match(request.text, /프로필에 들어갈 target\(이름 제외\)·appearance와 항목 제목/);
+  assert.match(request.text, /scene·constraints는 이미지 전용 항목이며 제타 프로필에 넣지 않습니다/);
   assert.ok(request.text.includes(edits.ability));
   assert.equal(request.contextText, Design.buildRequest(input).contextText);
   assert.notEqual(request.requestId, Design.buildRevisionRequest(input, {}, response, "kind-2", edits).requestId);

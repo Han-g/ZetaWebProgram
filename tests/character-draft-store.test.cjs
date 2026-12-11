@@ -24,7 +24,7 @@ function sharedLocks() {
   } };
 }
 
-test("legacy v1 drafts gain only episode and creativity defaults while AI text and candidate edits remain exact", async () => {
+test("legacy v1 drafts gain episode, creativity and recommendation mode defaults while AI text and candidate edits remain exact", async () => {
   const legacy = snapshot(); delete legacy.fields.episode;
   legacy.design.requestSeed = { fields: structuredClone(legacy.fields), sources: [], count: 3 };
   legacy.design.validatedText = '{"schemaVersion":1,"candidates":[]}';
@@ -38,6 +38,9 @@ test("legacy v1 drafts gain only episode and creativity defaults while AI text a
   assert.equal(migrated.design.creativity, "balanced");
   assert.equal(migrated.design.requestSeed.fields.episode, "");
   assert.equal(migrated.design.requestSeed.creativity, "balanced");
+  const defaultModes = { target: "recommend", appearance: "recommend", scene: "recommend", constraints: "recommend" };
+  assert.deepEqual(migrated.design.fieldModes, defaultModes);
+  assert.deepEqual(migrated.design.requestSeed.fieldModes, defaultModes);
   assert.equal(migrated.design.responseText, legacy.design.responseText);
   assert.equal(migrated.design.responseOriginalText, "");
   assert.equal(migrated.design.validatedText, legacy.design.validatedText);
@@ -47,6 +50,49 @@ test("legacy v1 drafts gain only episode and creativity defaults while AI text a
   assert.deepEqual(migrated.profileDraft, legacy.profileDraft);
   assert.deepEqual(area.data[Store.STORAGE_KEY], record);
   assert.ok(!area.calls.some(call => call.kind === "set"));
+});
+
+test("field modes and original request modes survive reopening independently without changing character or AI text", async () => {
+  const value = snapshot();
+  value.design.fieldModes = { target: "manual", appearance: "recommend", scene: "manual", constraints: "manual" };
+  value.design.requestSeed = { fields: structuredClone(value.fields), sources: [], count: 3,
+    fieldModes: { appearance: "manual", constraints: "manual" } };
+  const original = structuredClone(value);
+  const area = storage(), first = Store.createStore({ storage: area, now: () => 1234 });
+  await first.save(value, { expectedRevision: 0 });
+  const loaded = await Store.createStore({ storage: area }).load();
+  assert.deepEqual(loaded.snapshot.design.fieldModes, original.design.fieldModes);
+  assert.deepEqual(loaded.snapshot.design.requestSeed.fieldModes,
+    { target: "recommend", appearance: "manual", scene: "recommend", constraints: "manual" });
+  assert.deepEqual(loaded.snapshot.fields, original.fields);
+  assert.deepEqual(loaded.snapshot.design.requestSeed.fields, original.design.requestSeed.fields);
+  assert.equal(loaded.snapshot.design.responseText, original.design.responseText);
+  assert.deepEqual(loaded.snapshot.recommendation, original.recommendation);
+  assert.deepEqual(loaded.snapshot.profileDraft, original.profileDraft);
+  assert.deepEqual(value, original);
+  loaded.snapshot.design.fieldModes.target = "recommend";
+  assert.equal((await first.load()).snapshot.design.fieldModes.target, "manual");
+});
+
+test("invalid field mode maps cannot overwrite either current choices or original request bindings", async () => {
+  const original = snapshot();
+  original.design.fieldModes = { target: "manual" };
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  await store.save(original, { expectedRevision: 0 });
+  const record = structuredClone(area.data[Store.STORAGE_KEY]);
+  const callsBefore = area.calls.length;
+  for (const invalid of [undefined, null, [], "manual", true, { target: "auto" }, { target: undefined },
+    { scene: null }, { constraints: 1 }, { appearance: "MANUAL" }, { unknown: "manual" }]) {
+    for (const boundary of ["design", "requestSeed"]) {
+      const value = snapshot();
+      if (boundary === "requestSeed") {
+        value.design.requestSeed = { fields: value.fields, sources: [], count: 3, fieldModes: invalid };
+      } else value.design.fieldModes = invalid;
+      assert.throws(() => store.save(value, { expectedRevision: 1 }), { code: "INVALID" });
+    }
+  }
+  assert.equal(area.calls.length, callsBefore);
+  assert.deepEqual(area.data[Store.STORAGE_KEY], record);
 });
 
 test("episode and creativity survive round trips and invalid creativity cannot replace a saved draft", async () => {

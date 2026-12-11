@@ -1,5 +1,5 @@
-/* One-use, in-memory routing from the extension page to an already open profile editor.
-   This service never saves a Zeta profile, opens a page, reads keys or persists draft text. */
+/* One-use, in-memory routing to a profile editor, optionally opening it through
+   observed page controls. Never saves/selects a profile, reads keys or persists text. */
 (function (root, factory) {
   const api = factory(typeof module === "object" && module.exports
     ? require("./character-profile-core.js") : root.ZetaCharacterProfileCore);
@@ -7,21 +7,23 @@
   else root.ZetaCharacterProfileService = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
   "use strict";
-  const TYPES = Object.freeze(["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_APPLY"]);
+  const TYPES = Object.freeze(["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_APPLY", "ZETA_PROFILE_EDITOR_OPEN"]);
+  const NAVIGATION_KINDS = Object.freeze(["enter-room", "open-menu", "open-profiles", "edit-profile", "add-profile"]);
   const TTL_MS = 120000;
   const MAX_PREVIEWS = 20;
   const messages = Object.freeze({
     SENDER: "확장의 프롬프트·이미지 생성 화면에서 다시 실행해 주세요.",
-    TARGET: "같은 크롬 창의 제타 대화 메뉴에서 ‘대화 프로필’을 누르고 추가 또는 편집 창을 열어 주세요. 확장을 갱신했다면 제타 탭도 새로고침해 주세요.",
-    MULTIPLE: "대화 프로필 편집창이 여러 탭에 열려 있습니다. 적용할 편집창 하나만 남긴 뒤 다시 준비해 주세요.",
-    DISCOVERY: "열린 프로필 입력창을 확인하지 못했습니다. 제타 편집창을 확인한 뒤 다시 준비해 주세요.",
-    WINDOW: "프로필을 준비한 크롬 창이 바뀌었습니다. 같은 창에서 다시 준비해 주세요.",
+    TARGET: "같은 크롬 창에서 적용할 제타 플롯 또는 채팅방을 열어 주세요. ‘제타에 적용’을 누르면 프로필 편집창을 찾아 엽니다. 확장을 갱신했다면 제타 탭도 새로고침해 주세요.",
+    MULTIPLE: "적용 가능한 제타 화면이나 프로필 편집창이 여러 개입니다. 적용할 화면 하나만 남기거나 원하는 프로필 편집창을 먼저 연 뒤 ‘제타에 적용’을 다시 눌러 주세요.",
+    DISCOVERY: "열린 프로필 입력창을 확인하지 못했습니다. 제타 편집창을 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.",
+    WINDOW: "프로필을 확인한 크롬 창이 바뀌었습니다. 같은 창에서 ‘적용 대상 확인’을 다시 눌러 주세요.",
     DATA: "프로필에 넣을 이름과 설명을 확인해 주세요. 빈 항목은 기존 입력을 유지하며, 두 항목이 모두 비어 있으면 적용하지 않습니다.",
     LIMIT: "열린 프로필 입력칸의 글자 수 한도를 초과했습니다. 미리보기에서 내용을 조정해 주세요. 내용을 자동으로 자르지 않습니다.",
-    EXPIRED: "프로필 적용 준비가 만료되었거나 이미 사용되었습니다. 다시 준비해 주세요.",
-    CHANGED: "준비한 뒤 프로필 입력 내용이나 편집창이 바뀌었습니다. 현재 입력을 확인하고 다시 준비해 주세요.",
-    APPLY: "적용 결과를 확인하지 못했습니다. 열린 제타 프로필을 직접 확인한 뒤 다시 준비해 주세요.",
-    BUSY: "프로필 적용 작업을 처리 중입니다. 완료된 뒤 다시 눌러 주세요."
+    EXPIRED: "확인한 적용 대상이 만료되었거나 이미 사용되었습니다. ‘적용 대상 확인’을 다시 눌러 주세요.",
+    CHANGED: "확인한 뒤 프로필 입력 내용이나 편집창이 바뀌었습니다. 현재 입력을 확인하고 ‘적용 대상 확인’을 다시 눌러 주세요.",
+    APPLY: "적용 결과를 확인하지 못했습니다. 열린 제타 프로필을 직접 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.",
+    BUSY: "프로필 적용 작업을 처리 중입니다. 완료된 뒤 다시 눌러 주세요.",
+    NAVIGATION: "프로필 편집창을 자동으로 열지 못했습니다. 현재 제타 화면에서 에피소드나 적용할 프로필을 선택한 뒤 ‘제타에 적용’을 다시 눌러 주세요. 메시지 전송과 프로필 저장은 하지 않았습니다."
   });
   class CharacterProfileError extends Error {
     constructor(code) { super(messages[code]); this.name = "CharacterProfileError"; this.code = code; }
@@ -54,9 +56,17 @@
       || !Number.isSafeInteger(value.descriptionMaxLength) || value.descriptionMaxLength < 1 || value.descriptionMaxLength > 1000) fail("DISCOVERY");
     return { ...value, nameMaxLength: Math.min(value.nameMaxLength, 100) };
   }
+  function navigationMetadata(value) {
+    const keys = ["documentToken", "actionToken", "kind", "label"];
+    if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))
+      || !tokenValue(value.documentToken) || !tokenValue(value.actionToken) || !NAVIGATION_KINDS.includes(value.kind)
+      || typeof value.label !== "string" || !value.label.trim() || value.label.length > 200 || /[\u0000-\u001f\u007f]/.test(value.label)) fail("DISCOVERY");
+    return { ...value };
+  }
   function createService({ chromeApi = globalThis.chrome, now = Date.now,
-    randomUUID = () => globalThis.crypto.randomUUID(), probeTimeoutMs = 3000, fillTimeoutMs = 3000 } = {}) {
-    if (![probeTimeoutMs, fillTimeoutMs].every(value => Number.isFinite(value) && value > 0)) throw new TypeError("프로필 대기 시간은 양수여야 합니다.");
+    randomUUID = () => globalThis.crypto.randomUUID(), probeTimeoutMs = 3000, fillTimeoutMs = 3000,
+    navigationTimeoutMs = 15000, navigationPollMs = 150 } = {}) {
+    if (![probeTimeoutMs, fillTimeoutMs, navigationTimeoutMs, navigationPollMs].every(value => Number.isFinite(value) && value > 0)) throw new TypeError("프로필 대기 시간은 양수여야 합니다.");
     const previews = new Map(), busy = new Set();
     async function bounded(operation, timeoutMs, code) {
       let timer;
@@ -70,33 +80,44 @@
       const time = now();
       for (const [token, entry] of previews) if (time < entry.createdAt || time - entry.createdAt >= TTL_MS) previews.delete(token);
     }
-    async function inspect(source) {
+    function clearOwnerPreviews(source) {
       prune();
       for (const [token, entry] of previews) if (entry.ownerTabId === source.tabId) previews.delete(token);
+    }
+    async function tabsFor(source, timeout = probeTimeoutMs) {
       let tabs;
-      try { tabs = await bounded(() => chromeApi.tabs.query({ currentWindow: true }), probeTimeoutMs, "DISCOVERY"); }
+      try { tabs = await bounded(() => chromeApi.tabs.query({ currentWindow: true }), timeout, "DISCOVERY"); }
       catch { fail("DISCOVERY"); }
       if (!Array.isArray(tabs) || tabs.length > 300 || tabs.some(tab => !id(tab?.id) || !id(tab.windowId))) fail("DISCOVERY");
       if (!tabs.length || tabs.some(tab => tab.windowId !== source.windowId)) fail("WINDOW");
-      const candidates = await Promise.all(tabs.filter(tab => tab.id !== source.tabId).map(async tab => {
-        let reply;
-        try {
-          reply = await bounded(() => chromeApi.tabs.sendMessage(tab.id, { type: "ZETA_PROFILE_EDITOR_PROBE" }), probeTimeoutMs, "DISCOVERY");
-        } catch (error) {
-          if (error instanceof CharacterProfileError) throw error;
-          return null; // Unrelated tabs normally have no matching content script.
-        }
-        if (reply == null) return null;
-        if (reply.ok !== true) {
-          if (reply.code === "MULTIPLE") fail("MULTIPLE");
-          fail("DISCOVERY");
-        }
-        return { tabId: tab.id, editor: editorMetadata(reply.editor) };
-      }));
+      return tabs.filter(tab => tab.id !== source.tabId);
+    }
+    async function probe(tabId, navigation = false, timeout = probeTimeoutMs) {
+      let reply;
+      try {
+        reply = await bounded(() => chromeApi.tabs.sendMessage(tabId, {
+          type: navigation ? "ZETA_PROFILE_NAV_PROBE" : "ZETA_PROFILE_EDITOR_PROBE"
+        }), timeout, "DISCOVERY");
+      } catch (error) {
+        if (error instanceof CharacterProfileError) throw error;
+        return null; // Unrelated tabs and a navigating document may have no receiver.
+      }
+      if (reply == null) return null;
+      if (reply.ok !== true) {
+        if (reply.code === "MULTIPLE") fail("MULTIPLE");
+        if (navigation && reply.code === "CHANGED") fail("CHANGED");
+        fail(navigation ? "NAVIGATION" : "DISCOVERY");
+      }
+      return navigation ? { tabId, navigation: navigationMetadata(reply.navigation) }
+        : { tabId, editor: editorMetadata(reply.editor) };
+    }
+    function unique(candidates, required = false) {
       const found = candidates.filter(Boolean);
-      if (!found.length) fail("TARGET");
+      if (!found.length) { if (required) fail("TARGET"); return null; }
       if (found.length !== 1) fail("MULTIPLE");
-      const target = found[0];
+      return found[0];
+    }
+    function preview(target, source) {
       let token;
       try { token = randomUUID(); } catch { fail("DISCOVERY"); }
       if (!tokenValue(token) || previews.has(token)) fail("DISCOVERY");
@@ -105,6 +126,65 @@
       const { name, descriptionChars, nameMaxLength, descriptionMaxLength } = target.editor;
       return { target: { token, tabId: target.tabId, label: `열린 대화 프로필 · ${name || "이름 없음"}`,
         name, descriptionChars, nameMaxLength, descriptionMaxLength } };
+    }
+    async function inspect(source) {
+      clearOwnerPreviews(source);
+      const tabs = await tabsFor(source);
+      return preview(unique(await Promise.all(tabs.map(tab => probe(tab.id))), true), source);
+    }
+    async function checkTab(tabId, source, timeout = probeTimeoutMs) {
+      let tab;
+      try { tab = await bounded(() => chromeApi.tabs.get(tabId), timeout, "WINDOW"); }
+      catch { fail("WINDOW"); }
+      if (tab?.id !== tabId || tab.windowId !== source.windowId) fail("WINDOW");
+    }
+    async function open(source) {
+      clearOwnerPreviews(source);
+      // Use a wall-clock deadline independent of preview expiry's injectable clock.
+      const deadline = Date.now() + navigationTimeoutMs;
+      const remaining = () => { const ms = deadline - Date.now(); if (ms <= 0) fail("NAVIGATION"); return ms; };
+      const budget = () => Math.min(probeTimeoutMs, remaining());
+      const tabs = await tabsFor(source, budget());
+      const existing = unique(await Promise.all(tabs.map(tab => probe(tab.id, false, budget()))));
+      if (existing) {
+        await checkTab(existing.tabId, source, budget());
+        return preview(existing, source);
+      }
+      let next = unique(await Promise.all(tabs.map(tab => probe(tab.id, true, budget()))), true);
+      const tabId = next.tabId, visited = new Set();
+      for (;;) {
+        await checkTab(tabId, source, budget());
+        const editor = await probe(tabId, false, budget());
+        if (editor) {
+          await checkTab(tabId, source, budget());
+          return preview(editor, source);
+        }
+        if (!next) next = await probe(tabId, true, budget());
+        if (next) {
+          const { documentToken, actionToken } = next.navigation;
+          const actionKey = `${documentToken}:${actionToken}`;
+          if (!visited.has(actionKey)) {
+            if (visited.size >= 8) fail("NAVIGATION");
+            // Consume before sending: page unloads can lose the acknowledgement.
+            // A missing reply is followed only by probes, never by another click.
+            visited.add(actionKey);
+            await checkTab(tabId, source, budget());
+            let reply;
+            try {
+              reply = await bounded(() => chromeApi.tabs.sendMessage(tabId, {
+                type: "ZETA_PROFILE_NAV_STEP", documentToken, actionToken
+              }), budget(), "NAVIGATION");
+            } catch { /* The document may have navigated; verify the next visible state. */ }
+            if (reply != null && (reply.ok !== true || reply.navigated !== true)) {
+              if (reply.code === "MULTIPLE") fail("MULTIPLE");
+              if (reply.code === "CHANGED") fail("CHANGED");
+              fail("NAVIGATION");
+            }
+          }
+        }
+        next = null;
+        await new Promise(resolve => setTimeout(resolve, Math.min(navigationPollMs, remaining())));
+      }
     }
     async function apply(message, source) {
       prune();
@@ -139,7 +219,11 @@
       if (!TYPES.includes(message?.type)) fail("SENDER");
       if (busy.has(source.tabId)) fail("BUSY");
       busy.add(source.tabId);
-      try { return message.type === TYPES[0] ? await inspect(source) : await apply(message, source); }
+      try {
+        if (message.type === "ZETA_PROFILE_EDITOR_INSPECT") return await inspect(source);
+        if (message.type === "ZETA_PROFILE_EDITOR_OPEN") return await open(source);
+        return await apply(message, source);
+      }
       finally { busy.delete(source.tabId); }
     }
     return Object.freeze({ handle });

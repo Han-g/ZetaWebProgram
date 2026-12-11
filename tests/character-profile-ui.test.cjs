@@ -34,7 +34,7 @@ function setup(overrides = {}) {
     document: { getElementById: id => el[id] }, chrome: { runtime: { async sendMessage(message) {
       state.messages.push(structuredClone(message));
       if (overrides.sendMessage) return overrides.sendMessage(message, state);
-      return message.type === "ZETA_PROFILE_EDITOR_INSPECT" ? { ok: true, target: destination() }
+      return ["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_OPEN"].includes(message.type) ? { ok: true, target: destination() }
         : { ok: true, applied: true, saved: false };
     } } }, fetch() { throw new Error("Profile UI cannot call an external API"); } };
   vm.runInNewContext(script, context, { filename: "character-profile-ui.js" });
@@ -62,7 +62,7 @@ test("prepare is read-only and applying sends only the editable draft without sa
   assert.deepEqual(state.messages[1], { type: "ZETA_PROFILE_EDITOR_APPLY", token: "prepared-editor-1",
     draft: { name: "서린", description: "직접 고친 설명\n<html>문자 그대로</html>" } });
   assert.match(el["profile-apply-status"].textContent, /저장·선택 버튼은 누르지 않았습니다/);
-  assert.equal(el["profile-apply"].disabled, true);
+  assert.equal(el["profile-apply"].disabled, false, "an explicit repeat apply opens a fresh target rather than reusing the consumed token");
   assert.equal(state.messages.length, 2);
 });
 
@@ -70,9 +70,11 @@ test("restored profile edits survive target inspection but never restore a stale
   const h = setup();
   h.fire("prompt-target", "input", "이름: 원본 이름\n성격: 원본 성격");
   assert.equal(h.profileUI.restoreDraft({ name: "편집한 이름", description: "편집한 설명\n둘째 줄", visible: true }), true);
-  assert.equal(h.el["profile-apply"].disabled, true);
+  assert.equal(h.el["profile-apply"].disabled, false);
+  assert.equal(h.state.messages.length, 0, "restoration itself never opens or fills a Zeta page");
   h.fire("profile-apply", "click"); await settle();
-  assert.equal(h.state.messages.length, 0);
+  assert.deepEqual(h.state.messages.map(message => message.type), ["ZETA_PROFILE_EDITOR_OPEN", "ZETA_PROFILE_EDITOR_APPLY"]);
+  assert.deepEqual(h.state.messages[1].draft, { name: "편집한 이름", description: "편집한 설명\n둘째 줄" });
   h.fire("profile-prepare", "click"); await settle();
   assert.equal(h.el["profile-draft-description"].value, "편집한 설명\n둘째 줄");
   assert.equal(h.el["profile-draft-name"].value, "편집한 이름");
@@ -109,7 +111,7 @@ test("failed inspection and expired application retries retain the current edite
     return { ok: true, applied: true, saved: false };
   } });
   await h.prepare();
-  assert.equal(h.el["profile-apply"].disabled, true);
+  assert.equal(h.el["profile-apply"].disabled, false, "failed read-only inspection does not prevent automatic opening");
   h.fire("profile-draft-name", "input", "실패 뒤 편집한 이름");
   h.fire("profile-draft-description", "input", "실패 뒤 다듬은 설명");
   h.fire("profile-prepare", "click"); await settle();
@@ -139,7 +141,7 @@ test("only a changed character source regenerates an edited preview, including s
 
 test("a draft restored before profile-controller initialization retains its edits on prepare", async () => {
   const h = setup({ initialPreview: { name: "먼저 복원한 이름", description: "먼저 복원한 설명" } });
-  assert.equal(h.el["profile-apply"].disabled, true);
+  assert.equal(h.el["profile-apply"].disabled, false);
   h.fire("profile-prepare", "click"); await settle();
   assert.equal(h.el["profile-draft-name"].value, "먼저 복원한 이름");
   assert.equal(h.el["profile-draft-description"].value, "먼저 복원한 설명");
@@ -194,21 +196,23 @@ test("missing or malformed editor cannot become an apply target", async () => {
   for (const reply of [{ ok: false, error: "대화 프로필 편집창을 열어 주세요." }, { ok: true, target: { ...destination(), token: "bad token" } }]) {
     const { el, state, fire, prepare } = setup({ sendMessage: async () => reply });
     await prepare();
-    assert.equal(el["profile-apply"].disabled, true);
+    assert.equal(el["profile-apply"].disabled, false);
     assert.match(el["profile-apply-status"].textContent, /편집창/);
     fire("profile-apply", "click"); await settle();
-    assert.equal(state.messages.length, 1);
+    assert.equal(state.messages.length, 2);
+    assert.equal(state.messages[1].type, "ZETA_PROFILE_EDITOR_OPEN");
+    assert.equal(state.messages.some(message => message.type === "ZETA_PROFILE_EDITOR_APPLY"), false);
   }
 });
 
-test("source changes invalidate a prepared target including programmatic edits", async () => {
+test("source changes reacquire a fresh target including programmatic edits", async () => {
   for (const dispatch of [true, false]) {
     const { el, state, fire, prepare } = setup(); await prepare();
     if (dispatch) fire("prompt-appearance", "input", "새 외형");
     else el["prompt-appearance"].value = "새 외형";
     fire("profile-apply", "click"); await settle();
-    assert.equal(state.messages.length, 1);
-    assert.match(el["profile-apply-status"].textContent, /다시 눌러/);
+    assert.deepEqual(state.messages.map(message => message.type), ["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_OPEN", "ZETA_PROFILE_EDITOR_APPLY"]);
+    assert.match(state.messages[2].draft.description, /새 외형/);
   }
 });
 
@@ -252,13 +256,14 @@ test("pending fill is single-shot and reports the applied snapshot if source cha
   assert.match(el["profile-apply-status"].textContent, /바꾼 작성 내용은 적용하지 않았습니다/);
 });
 
-test("unconfirmed apply results do not claim success and a fresh preparation is required", async () => {
+test("unconfirmed apply results do not claim success and an explicit retry reacquires a target", async () => {
   const { el, state, fire, prepare } = setup({ sendMessage: message => Promise.resolve(message.type === "ZETA_PROFILE_EDITOR_INSPECT"
     ? { ok: true, target: destination() } : { ok: true }) });
   await prepare(); fire("profile-apply", "click"); await settle();
   assert.match(el["profile-apply-status"].textContent, /결과를 확인하지 못했습니다/);
   fire("profile-apply", "click"); await settle();
-  assert.equal(state.messages.length, 2);
+  assert.equal(state.messages.length, 3);
+  assert.equal(state.messages[2].type, "ZETA_PROFILE_EDITOR_OPEN");
 });
 
 test("missing modules disable transfer without accessing Chrome or network", async () => {
@@ -267,4 +272,96 @@ test("missing modules disable transfer without accessing Chrome or network", asy
   assert.equal(el["profile-prepare"].disabled, true);
   assert.equal(el["profile-apply"].disabled, true);
   assert.equal(state.messages.length, 0);
+});
+
+test("one apply click opens the editor and fills only character and appearance after local validation", async () => {
+  const h = setup();
+  h.fire("prompt-target", "input", "이름: 은하\n역할: 기록관\n성격: 신중함");
+  h.fire("prompt-appearance", "input", "검은 단발과 회색 외투");
+  h.fire("prompt-scene", "input", "절대로 전송하지 않을 촬영 장면".repeat(4000));
+  h.fire("prompt-constraints", "input", "절대로 전송하지 않을 이미지 조건".repeat(4000));
+  assert.equal(h.el["profile-apply"].disabled, false);
+  assert.equal(h.state.messages.length, 0);
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.map(message => message.type), ["ZETA_PROFILE_EDITOR_OPEN", "ZETA_PROFILE_EDITOR_APPLY"]);
+  assert.deepEqual(h.state.messages[1].draft, { name: "은하", description: "[역할·성격·관계]\n역할: 기록관\n성격: 신중함\n\n[외형·특성]\n검은 단발과 회색 외투" });
+  assert.ok(h.el["prompt-scene"].value.length > 40000);
+  assert.equal(h.el["profile-preview"].hidden, false);
+  assert.match(h.el["profile-apply-status"].textContent, /입력칸에 채웠습니다/);
+});
+
+test("image-only field changes preserve the prepared target and manual profile preview", async () => {
+  const h = setup(); await h.prepare();
+  h.fire("profile-draft-description", "input", "사용자가 따로 편집한 프로필 설명");
+  h.fire("prompt-scene", "input", "야외 촬영 장면");
+  h.fire("prompt-constraints", "input", "텍스트 로고 제외");
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.map(message => message.type), ["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_APPLY"]);
+  assert.equal(h.state.messages[1].draft.description, "사용자가 따로 편집한 프로필 설명");
+});
+
+test("over-limit one-click preview is editable and never opens a Zeta page until corrected", async () => {
+  const h = setup();
+  h.fire("prompt-target", "input", "역할: " + "보존할 설정".repeat(300));
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.state.messages.length, 0);
+  assert.equal(h.el["profile-preview"].hidden, false);
+  assert.ok(h.el["profile-draft-description"].value.length > 1000);
+  assert.match(h.el["profile-apply-status"].textContent, /1,000자/);
+  h.fire("profile-draft-description", "input", "사용자가 정리한 짧은 설명");
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.state.messages[1].draft.description, "사용자가 정리한 짧은 설명");
+});
+
+test("an editor with narrower limits is opened but never filled with over-limit data", async () => {
+  const h = setup({ sendMessage: () => ({ ok: true, target: { ...destination(), descriptionMaxLength: 5 } }) });
+  h.fire("prompt-target", "input", "차분하고 신중한 기록관");
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.map(message => message.type), ["ZETA_PROFILE_EDITOR_OPEN"]);
+  assert.match(h.el["profile-apply-status"].textContent, /설명 한도는 5자/);
+  assert.match(h.el["profile-draft-description"].value, /기록관/);
+});
+
+test("opening is single-shot and input changes before it completes prevent a stale fill", async () => {
+  for (const change of ["source", "preview", "silent-source", "silent-preview"]) {
+    const opening = deferred(), h = setup({ sendMessage: () => opening.promise });
+    h.fire("prompt-target", "input", "이름: 시작\n역할: 기록관");
+    h.fire("profile-apply", "click"); h.fire("profile-apply", "click");
+    assert.equal(h.state.messages.length, 1);
+    assert.equal(h.profileUI.isApplying(), true);
+    assert.equal(h.el["profile-draft-name"].disabled, true);
+    if (change === "source") h.fire("prompt-target", "input", "이름: 바뀐 인물\n역할: 항해사");
+    if (change === "preview") h.fire("profile-draft-description", "input", "열리는 동안 수정한 설명");
+    if (change === "silent-source") h.el["prompt-target"].value = "이름: 다른 인물\n역할: 교사";
+    if (change === "silent-preview") h.el["profile-draft-name"].value = "바뀐 미리보기 이름";
+    opening.resolve({ ok: true, target: destination() }); await settle();
+    assert.equal(h.state.messages.length, 1, change);
+    assert.equal(h.profileUI.isApplying(), false);
+    assert.match(h.el["profile-apply-status"].textContent, /바뀌어 입력하지 않았습니다/);
+  }
+});
+
+test("legacy generated image sections are removed from restored previews without losing manual edits", async () => {
+  const original = "[역할·성격·관계]\n사용자가 편집한 성격\n\n[장면·구도]\n야경의 전신 구도\n\n[유지 조건]\n로고 제외\n\n[추가 메모]\n반드시 보존할 직접 메모";
+  for (const early of [true, false]) {
+    const h = setup(early ? { initialPreview: { name: "직접 고친 이름", description: original } } : {});
+    if (!early) assert.equal(h.profileUI.restoreDraft({ name: "직접 고친 이름", description: original, visible: true }), true);
+    assert.equal(h.state.messages.length, 0, "restore never opens a page or submits anything");
+    assert.equal(h.el["profile-draft-name"].value, "직접 고친 이름");
+    assert.match(h.el["profile-draft-description"].value, /사용자가 편집한 성격/);
+    assert.match(h.el["profile-draft-description"].value, /반드시 보존할 직접 메모/);
+    assert.ok(!h.el["profile-draft-description"].value.includes("야경"));
+    assert.ok(!h.el["profile-draft-description"].value.includes("로고 제외"));
+    h.fire("profile-apply", "click"); await settle();
+    assert.equal(h.state.messages[1].draft.name, "직접 고친 이름");
+    assert.equal(h.state.messages[1].draft.description, h.el["profile-draft-description"].value.trim());
+  }
+});
+
+test("scene and constraints alone do not create a profile or trigger navigation", async () => {
+  const h = setup();
+  h.fire("prompt-scene", "input", "촬영 장면"); h.fire("prompt-constraints", "input", "금지할 이미지 요소");
+  assert.equal(h.el["profile-apply"].disabled, true);
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.state.messages.length, 0);
 });

@@ -23,6 +23,31 @@ function fixture() {
   return { state, chromeApi, client, input, service: Service.createService({ chromeApi, client }) };
 }
 
+test("service snapshots field modes and rejects changed manual values without applying the AI reply", async () => {
+  const f = fixture();
+  f.input.fields.target = "이름: 지호\n역할: 기록관";
+  f.input.fields.scene = "";
+  f.input.fieldModes = { target: "manual", scene: "manual" };
+  f.client.recommend = async value => {
+    f.state.calls.push(value);
+    const result = resultFor(value.request);
+    for (const candidate of result.response.candidates) Object.assign(candidate, value.request.manualFields);
+    result.text = JSON.stringify(result.response);
+    return result;
+  };
+  const pending = f.service.recommend(f.input);
+  f.input.fieldModes.target = "recommend";
+  const result = await pending;
+  assert.equal(f.state.calls[0].request.fieldModes.target, "manual");
+  assert.equal(result.response.candidates[0].target, f.input.fields.target);
+  assert.equal(result.response.candidates[0].scene, "");
+  f.input.fieldModes.target = "manual";
+  f.client.recommend = async value => resultFor(value.request);
+  await assert.rejects(f.service.recommend(f.input), { code: "INVALID_RESULT" });
+  f.input.fields.target = "";
+  await assert.rejects(f.service.recommend(f.input), { code: "INVALID_REQUEST" });
+});
+
 test("revision uses the existing key and one-candidate transport and rejects altered fixed traits", async () => {
   const f = fixture(), initial = Design.buildRequest(f.input.fields), original = resultFor(initial).response;
   const input = { ...f.input, response: original, id: "kind-1", edits: { personality: "다정함", ability: "화염 마법" } };
