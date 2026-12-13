@@ -59,9 +59,76 @@ test("episode-only and episode plus five lorebooks reach the transport and expos
     const body = JSON.parse(f.calls[0].options.body);
     assert.ok(body.contents[0].parts[0].text.includes(fields.episode));
     assert.match(body.systemInstruction.parts[0].text, /episode의 시작 상황·역할·관계를 기본 기준/);
+    assert.ok(body.systemInstruction.parts[0].text.includes(Design.JSON_STRING_RULE));
+    if (full) assert.match(body.systemInstruction.parts[0].text, /본문 미열람 사실만/);
     const ids = body.generationConfig.responseJsonSchema.properties.candidates.items.properties.sourceIds.items.enum;
     assert.ok(ids.includes("episode")); assert.ok(ids.every(id => id !== "profile" && !id.startsWith("lorebook-")));
     assert.equal(request.sourceIds.length, full ? 9 : 1);
+  }
+});
+
+test("Gemini can cite collected book text but cannot cite unread neighbors, both inline and attached", async () => {
+  const links = [...sources, { url: "https://zeta-ai.io/ko/lorebooks/two" }];
+  const book = { url: links[1].url, title: "관계 설정", text: "서로를 지킨다." };
+  const request = Design.buildRequest(fields, { sources: links, lorebooks: [book] });
+  const output = outputFor(request);
+  output.unknowns = ["lorebook-1 본문 미열람"];
+  output.candidates[0].sourceIds = ["episode", "lorebook-2"];
+  for (const reuse of [false, true]) {
+    const f = fixture();
+    f.state.payload = envelope(output);
+    const reference = reuse ? { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/ref", mimeType: "text/plain" } : undefined;
+    const result = await f.client.recommend({ request, apiKey: key, reference });
+    assert.deepEqual(result.response.candidates[0].sourceIds, ["episode", "lorebook-2"]);
+    const body = JSON.parse(f.calls[0].options.body);
+    const ids = body.generationConfig.responseJsonSchema.properties.candidates.items.properties.sourceIds.items.enum;
+    assert.ok(ids.includes("lorebook-2")); assert.ok(!ids.includes("lorebook-1"));
+    assert.match(body.systemInstruction.parts[0].text, /본문을 제공한 설정집 ID는 lorebook-2/);
+    assert.equal(body.contents[0].parts.at(-1).text.includes(book.text), !reuse);
+  }
+  for (const unknowns of [[], ["lorebook-10 미열람"]]) {
+    assert.throws(() => Api.validateOutput(JSON.stringify({ ...output, unknowns }), request), { code: "INVALID_RESULT" });
+  }
+  output.candidates[0].sourceIds.push("lorebook-1");
+  assert.throws(() => Api.validateOutput(JSON.stringify(output), request), { code: "INVALID_RESULT" });
+});
+
+test("a large request never sends the attachment instructions without a file", async () => {
+  const f = fixture(), links = [...sources, { url: "https://zeta-ai.io/ko/lorebooks/big" }];
+  const request = Design.buildRequest(fields, { sources: links, lorebooks: links.map(({ url }) =>
+    ({ url, title: "관계", text: "가".repeat(50000) })) });
+  await assert.rejects(f.client.recommend({ request, apiKey: key }), { code: "CONTEXT_REQUIRED" });
+  assert.equal(f.calls.length, 0);
+});
+
+test("a link-only request cannot assert a book was read by adding a source ID", async () => {
+  const f = fixture();
+  const request = { ...f.request, readLorebookIds: ["lorebook-1"] };
+  await assert.rejects(f.client.recommend({ request, apiKey: key }), { code: "INVALID_REQUEST" });
+  assert.equal(f.calls.length, 0);
+});
+
+test("Gemini accepts all ten sources and asks for named abilities with inline and file references", async () => {
+  const recommendedProfile = "[추천 대화 프로필 1]\n별호: 공명자\n■ 사용 무공\n무극멸신공(無極滅神功)";
+  const links = [{ url: "https://zeta-ai.io/ko/plots/episode-profile/profile" },
+    ...Array.from({ length: 5 }, (_, index) => ({ url: `https://zeta-ai.io/ko/lorebooks/book-${index + 1}` }))];
+  const request = Design.buildRequest({ ...fields, recommendedProfile }, { sources: links, count: 5 });
+  assert.equal(request.sourceIds.length, 10);
+  for (const reuse of [false, true]) {
+    const f = fixture(), result = outputFor(request);
+    for (const candidate of result.candidates) candidate.sourceIds = ["episode", "recommended-player-profiles"];
+    f.state.payload = envelope(result);
+    const reference = reuse ? { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/test-1", mimeType: "text/plain" } : undefined;
+    await f.client.recommend({ request, apiKey: key, reference });
+    const body = JSON.parse(f.calls[0].options.body);
+    const properties = body.generationConfig.responseJsonSchema.properties.candidates.items.properties;
+    assert.ok(properties.sourceIds.items.enum.includes("recommended-player-profiles"));
+    assert.match(properties.ability.description, /고유 무공명/);
+    assert.match(properties.target.description, /별호/);
+    assert.match(body.systemInstruction.parts[0].text, /recommended-player-profiles/);
+    const text = body.contents[0].parts.at(-1).text;
+    assert.match(text, /고유 무공명/);
+    assert.equal(text.includes("공명자"), !reuse);
   }
 });
 

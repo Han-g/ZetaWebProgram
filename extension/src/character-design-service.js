@@ -34,7 +34,8 @@
       try {
         let request;
         try {
-          const options = { sources: value?.sources ?? [], count: value?.count ?? 3, creativity: value?.creativity ?? "balanced", fieldModes: value?.fieldModes };
+          const options = { sources: value?.sources ?? [], count: value?.count ?? 3, creativity: value?.creativity ?? "balanced", fieldModes: value?.fieldModes,
+            profileMode: value?.profileMode, lorebooks: value?.lorebooks };
           request = revision ? Design.buildRevisionRequest(value?.fields, options, value?.response, value?.id, value?.edits)
             : Design.buildRequest(value?.fields, options);
         }
@@ -42,6 +43,8 @@
         // Build the detached request synchronously before permission/storage waits.
         const signal = value?.signal, reuseContext = value?.reuseContext === true;
         checkAbort(signal);
+        if (request.requiresContextFile && !reuseContext) throw new Api.CharacterDesignApiError("CONTEXT_REQUIRED");
+        if (reuseContext && request.fileRequestText.length > Design.MAX_INLINE_CHARS) throw new Api.CharacterDesignApiError("INVALID_REQUEST");
         let allowed;
         try { allowed = await chromeApi.permissions.contains({ origins: [Settings.getProvider("google").origin] }); }
         catch { fail("PERMISSION_REQUIRED"); }
@@ -61,6 +64,7 @@
           files ??= Files.createStore({ storage: chromeApi.storage.local });
           reference = await files.ensure({ text: request.contextText, apiKey, signal });
           checkAbort(signal);
+          if (!reference) fail("CONTEXT_UNAVAILABLE");
         }
         const result = await client.recommend({ request, apiKey, signal, ...(reference ? { reference } : {}) });
         checkAbort(signal);

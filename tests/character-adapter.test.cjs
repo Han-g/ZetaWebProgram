@@ -5,7 +5,7 @@ const Adapter = require("../extension/src/character-adapter.js");
 const Prompts = require("../extension/src/character-screen-prompt.js");
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const lorebook = "https://zeta-ai.io/ko/lorebooks/example";
-function fixture({ frame = false, send, prepare, bridgeFactory } = {}) {
+function fixture({ frame = false, send, prepare, bridgeFactory, lorebooks } = {}) {
   const state = { reads: [], sends: [], listeners: new Set(), events: new Map(), mounts: 0, open: false, destroyed: false,
     source: { kind: "profile", sourceUrl: profile, fields: { concept: "왕국", worldbook: "", character: "기록관" }, warnings: [], lorebookUrls: [] } };
   const win = { location: { href: profile }, addEventListener(name, fn) { state.events.set(name, fn); }, removeEventListener(name) { state.events.delete(name); } };
@@ -14,7 +14,7 @@ function fixture({ frame = false, send, prepare, bridgeFactory } = {}) {
     addListener(fn) { state.listeners.add(fn); }, removeListener(fn) { state.listeners.delete(fn); }
   }, async sendMessage(message) { state.sends.push(structuredClone(message)); return send ? send(message) : { ok: true, opened: true }; } } };
   Object.defineProperty(chromeApi, "storage", { get() { throw new Error("Page must not access storage"); } });
-  const instance = Adapter.install({ doc: {}, win, chromeApi, prompts: Prompts,
+  const instance = Adapter.install({ doc: {}, win, chromeApi, prompts: Prompts, lorebooks,
     bridge: bridgeFactory?.(state, win),
     reader: { prepareDocument: prepare ? (_doc, url) => prepare(state, url) : undefined,
       readDocument(_doc, url) { state.reads.push(url); return structuredClone(state.source); } },
@@ -95,6 +95,37 @@ test("navigation before collected links are handed off prevents a stale handoff"
   f.win.location.href = profile.replace("example", "another");
   await assert.rejects(pending, /페이지|설정/);
   assert.equal(f.state.sends.some(item => item.type === "ZETA_CHARACTER_CONTEXT_OPEN"), false);
+});
+
+test("an explicit import keeps successful bodies separate from the 40,000-character profile and identifies failed cards", async () => {
+  const books = [{ url: lorebook, title: "달의 규칙", text: "규".repeat(50000) }];
+  let count = 0;
+  const f = fixture({ lorebooks: { async collect({ sources }) {
+    assert.deepEqual(sources.map(item => item.url), [profile, lorebook, lorebook + "B"]);
+    count++;
+    return { books, failures: ["2번 본문 미확인"] };
+  } } });
+  f.state.source.lorebookUrls = [lorebook, lorebook + "B"];
+  assert.equal(count, 0);
+  const result = await f.state.callbacks.onImport();
+  assert.equal(count, 1);
+  assert.match(result, /설정집 본문 1\/2개/);
+  const context = f.state.sends.at(-1).context;
+  assert.deepEqual(context.lorebooks, books);
+  assert.equal(context.fields.worldbook, `설정집 1: ${lorebook}\n설정집 2: ${lorebook}B`);
+  assert.match(context.warnings.join("\n"), /2번 본문 미확인/);
+  assert.doesNotMatch(context.warnings.join("\n"), /설정집 링크만 수집했습니다|확인하지 않았습니다/);
+});
+
+test("standalone lorebook information imports carry an explicit URL and preserve the body", async () => {
+  const books = [{ url: lorebook, title: "단독 설정집", text: "첫 장면의 약속을 유지한다." }];
+  const f = fixture({ lorebooks: { collect: async () => ({ books, failures: [] }) } });
+  f.win.location.href = lorebook;
+  f.state.source = { kind: "lorebook", sourceUrl: lorebook, fields: {}, warnings: [], lorebookUrls: [] };
+  const result = await f.dispatch({ type: "ZETA_CHARACTER_COLLECT" });
+  assert.equal(result.fields.worldbook, `설정집 1: ${lorebook}`);
+  assert.deepEqual(result.lorebooks, books);
+  assert.deepEqual(result.warnings, []);
 });
 
 test("retired body-read messages never scan the page and standalone lorebooks use the normal collection route", async () => {

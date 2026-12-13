@@ -19,7 +19,7 @@
   let referenceImage = null, referenceName = "", referenceUrl = null, resultUrl = null;
   let referenceKind = null, referenceProfileUrl = null, profileImages = [], selectedProfile = null;
   let profileLoaded = null, profilePreviewUrl = null, profileJob = null, profileEpoch = 0, profileAutoUse = false;
-  let profileModeRestore = null, profileOperationBusy = false, profileSaveFailed = false, manualFileEpoch = 0;
+  let profileModeRestore = null, profileOperationBusy = false, profileSaveFailed = false, manualFileJob = null;
   let profileClipboardPng = null, profileCopyJob = null;
   let contactSelection = new Set(), contactInputs = [], contactEpoch = 0, contactJob = null;
   let contactResult = null, contactPreviewUrl = null, contactCopyJob = null;
@@ -673,6 +673,7 @@
       return;
     }
     // Only the operation changes. Existing provider/model drafts are never auto-saved.
+    const saveEpoch = profileEpoch;
     profileOperationBusy = true; setBusy(true);
     try {
       const response = await request("ZETA_IMAGE_SETTINGS_SAVE", { settings: copy(draft), expectedRevision: saved.revision });
@@ -680,9 +681,11 @@
       saved = Core.normalizeSettings(response.settings); draft = copy(saved);
       profileSaveFailed = false;
       adoptCredentials(response.credentials); renderSelection();
+      if (saveEpoch !== profileEpoch) return;
       profileStatus(restoring ? "프로필 이미지 참조를 해제하고 이전 작업 종류로 돌아갔습니다."
         : `‘${referenceName}’을 참조로 연결하고 작업 종류를 참조 이미지 생성으로 저장했습니다. 생성 버튼을 누를 때 사진이 함께 전달됩니다.`);
     } catch {
+      if (saveEpoch !== profileEpoch) return;
       profileSaveFailed = true;
       if (!closed) profileStatus("프로필 사진은 준비됐지만 작업 종류를 저장하지 못했습니다. 현재 선택을 확인하고 ‘선택 설정 저장’을 눌러 주세요.", true);
     } finally {
@@ -722,9 +725,35 @@
       if (!closed && epoch === profileEpoch) { updateControls(); flushProfileWork(); }
     }
   }
-  function importProfileImages(images, defaultUrl, { load = true } = {}) {
+  function resetPlotImages() {
+    // Only jobs tied to the previous plot lose ownership. Verification and
+    // settings operations may still own the busy state and must finish normally.
+    if (activeJob?.kind === "generate") {
+      activeJob.controller.abort();
+      activeJob = null;
+      setBusy(false);
+      status("이전 작품의 이미지 응답 대기를 중단했습니다. 이미 처리된 요청의 요금은 취소되지 않을 수 있습니다.");
+    } else if (manualFileJob) {
+      manualFileJob = null;
+      setBusy(false);
+    } else if (!busy && (resultUrl || referenceImage)) {
+      status("이전 작품의 이미지와 요청문을 비웠습니다.");
+    }
+    ui["image-prompt"].value = "";
+    clearReference();
+    profileStatus("");
+    if (resultUrl) URL.revokeObjectURL(resultUrl);
+    resultUrl = null;
+    ui["result-image"].removeAttribute("src");
+    ui["download-image"].removeAttribute("href");
+    ui["download-image"].removeAttribute("download");
+    ui["result-metadata"].textContent = "";
+    ui["image-result"].hidden = true;
+  }
+  function importProfileImages(images, defaultUrl, { load = true, newPlot = false } = {}) {
     abortProfileRead(); releaseProfilePreview();
-    if (referenceKind === "profile") clearReference();
+    if (newPlot) resetPlotImages();
+    else if (referenceKind === "profile") clearReference();
     profileImages = (Array.isArray(images) ? images.slice(0, 40) : []).filter(meta => meta && typeof meta.url === "string"
       && typeof meta.sourceUrl === "string" && typeof meta.label === "string" && meta.url.length <= 2048 && meta.label.length <= 100)
       .map(meta => ({ url: meta.url, sourceUrl: meta.sourceUrl, label: meta.label }))
@@ -783,7 +812,6 @@
   ui["reference-file"].addEventListener("change", async () => {
     if (busy || !draft) return;
     abortProfileRead(); profileAutoUse = false; profileModeRestore = null;
-    const fileEpoch = ++manualFileEpoch;
     const file = ui["reference-file"].files?.[0];
     clearReference();
     if (!file) return;
@@ -791,10 +819,12 @@
       status("PNG·JPEG·WebP 이미지 1장, 최대 5 MiB까지 선택할 수 있습니다.", true);
       return;
     }
+    const job = {};
+    manualFileJob = job;
     setBusy(true);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      if (closed || fileEpoch !== manualFileEpoch) return;
+      if (closed || manualFileJob !== job) return;
       let binary = "";
       for (let index = 0; index < bytes.length; index += 32768) binary += String.fromCharCode(...bytes.subarray(index, index + 32768));
       const normalized = Api.normalizeImage({ mimeType: file.type, dataBase64: btoa(binary) });
@@ -811,8 +841,13 @@
       status("이미지를 선택했습니다. 생성 버튼을 누르기 전에는 외부로 전송하지 않습니다.");
       if (selectedProfile) profileStatus("직접 첨부한 파일을 사용합니다. 프로필 사진으로 교체하려면 위의 사용 버튼을 누르세요.");
     } catch (error) {
-      if (!closed) status(safeMessage(error, Api), true);
-    } finally { if (!closed) setBusy(false); }
+      if (!closed && manualFileJob === job) status(safeMessage(error, Api), true);
+    } finally {
+      if (manualFileJob === job) {
+        manualFileJob = null;
+        if (!closed) setBusy(false);
+      }
+    }
   });
 
   ui["generation-form"].addEventListener("submit", event => {
@@ -864,7 +899,7 @@
     closed = true;
     invalidateContact();
     contactGallery?.dispose(); contactGallery = null;
-    manualFileEpoch++;
+    manualFileJob = null;
     abortProfileRead(); releaseProfilePreview();
     activeJob?.controller.abort();
     if (referenceUrl) URL.revokeObjectURL(referenceUrl);

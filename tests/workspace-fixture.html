@@ -56,7 +56,7 @@
       <details class="key-guide">
         <summary>키 발급·요청 범위·사용 한도 안내</summary>
         <p><a href="https://aistudio.google.com/api-keys" target="_blank" rel="noopener noreferrer">Google AI Studio</a>에서 API 키를 발급해 등록하고 Google 접속을 허용하세요. 무료 등급 지원 여부와 이용 한도는 본인의 모델·프로젝트에서 확인하세요. 확장은 계정의 결제 등급이나 남은 한도를 확인하지 않습니다.</p>
-        <p>‘Gemini로 추천’을 누를 때 에피소드·추천 대화 프로필·소개·기존 등장인물·원하는 특성과 설정집 링크 최대 5개를 보냅니다. 연결 설정집 본문과 프로필 이미지는 추천 요청에 넣지 않으며, API가 링크 본문을 여는 기능도 없습니다. 브라우저 재시작·확장 재로드 후에는 키를 다시 등록하세요.</p>
+        <p>추천·재작성 시 에피소드·추천 대화 프로필·소개·등장인물·특성과 읽은 설정집 본문 및 출처를 Google에 전송합니다. 프로필 이미지는 보내지 않습니다. 링크만 남은 자료는 미열람으로 표시합니다. 브라우저 재시작·확장 재로드 후에는 키를 다시 등록하세요.</p>
         <p>한도에 도달하면 자동 재시도나 다른 모델로 전환하지 않습니다. ‘추천 요청문 복사’로 외부 AI에 전달하고 JSON 결과를 붙여 넣어 이어갈 수 있습니다. 텍스트 추천과 이미지 생성은 별도 요청입니다.</p>
         <p><a href="https://aistudio.google.com/rate-limit" target="_blank" rel="noopener noreferrer">사용 한도 확인</a> · <a href="https://aistudio.google.com/docs/pricing" target="_blank" rel="noopener noreferrer">요금표 확인</a> · <a href="https://aistudio.google.com/docs/terms" target="_blank" rel="noopener noreferrer">데이터 사용 조건</a></p>
       </details>
@@ -64,7 +64,7 @@
 
     <p id="character-import-status" class="hint" role="status" aria-live="polite"></p>
     <div id="character-import-pending" class="discard-box" hidden>
-      <p>새 설정을 적용하면 참고 자료를 교체합니다. 작성한 캐릭터는 유지합니다.</p>
+      <p id="character-import-note">새 설정을 적용하면 참고 자료를 교체합니다.</p>
       <div class="actions">
         <button id="apply-imported-context" class="secondary" type="button">불러온 설정 적용</button>
         <button id="keep-current-context" class="text-button" type="button">현재 입력 유지</button>
@@ -245,7 +245,8 @@
         <p class="hint">제타 공개 프로필에서 ‘설정 불러오기’를 누르거나 아래 원문에 직접 입력하세요.</p>
         <p id="character-import-time" class="hint"></p>
         <p id="workspace-source-summary" class="source-summary" role="status" aria-live="polite">참고 자료를 확인하고 있습니다.</p>
-        <p class="hint">설정집은 최대 5개 링크만 가져옵니다. API는 링크 본문을 읽지 않습니다.</p>
+        <p class="hint" id="lorebook-status" role="status">연결된 설정집은 최대 5개까지 읽습니다. 본문은 프로필 글자 수와 별도로 저장됩니다.</p>
+        <div id="lorebook-previews" hidden></div>
         <details class="compact-help"><summary>출처 링크</summary>
         <div id="character-import-sources" class="context-sources"></div>
         </details>
@@ -262,7 +263,7 @@
             <label for="prompt-recommendedProfile">추천 대화 프로필 · 내 캐릭터의 기본 역할 · 선택</label>
             <textarea id="prompt-recommendedProfile" rows="5" aria-describedby="prompt-recommendedProfile-count prompt-recommendedProfile-help" placeholder="추천 프로필을 이름·설명별로 모두 불러옵니다. 직접 수정하거나 추가할 수 있습니다."></textarea>
             <p id="prompt-recommendedProfile-count" class="hint">0자 · 최종 프롬프트 권장 15,000자</p>
-            <p id="prompt-recommendedProfile-help" class="hint">모든 프로필로 역할·관계의 방향을 잡습니다. 서로 다른 선택지는 한 인물로 합치지 않으며, 이 칸을 비우면 참고에서 제외합니다.</p>
+            <p id="prompt-recommendedProfile-help" class="hint">각 프로필을 [추천 대화 프로필 1]처럼 번호로 구분하세요. 같은 이름도 따로 읽어 공통 양식을 찾습니다.</p>
           </div>
           <div>
             <label for="prompt-concept">메인 페이지 소개 · 선택</label>
@@ -272,9 +273,9 @@
           </div>
           <div>
             <label for="prompt-worldbook">설정집·세계관 · 선택</label>
-            <textarea id="prompt-worldbook" rows="4" aria-describedby="prompt-worldbook-count prompt-worldbook-help" placeholder="최대 5개 설정집의 출처 링크 · 본문은 자동으로 수집하지 않습니다"></textarea>
+            <textarea id="prompt-worldbook" rows="4" aria-describedby="prompt-worldbook-count prompt-worldbook-help" placeholder="연결된 설정집 주소 또는 직접 작성한 세계관"></textarea>
             <p id="prompt-worldbook-count" class="hint">0자 · 연결 설정집은 최종 프롬프트에 링크로 첨부</p>
-            <p id="prompt-worldbook-help" class="hint">필수 규칙은 캐릭터의 ‘유지·제외할 요소’에 적어 주세요. 설정집 출처가 있으면 최종 요청문에는 링크만 첨부합니다. 링크 없이 직접 입력한 세계관은 본문을 포함합니다.</p>
+            <p id="prompt-worldbook-help" class="hint">연결된 설정집이 있으면 추천에는 읽은 본문을, 이미지에는 링크와 적용한 추천 요약을 사용합니다. 추가 조건은 ‘유지·제외할 조건’에 적어 주세요. 연결이 없으면 이 칸의 세계관을 사용합니다.</p>
           </div>
           <div class="full-width">
             <label for="prompt-character">대화 상대·기존 등장인물 설정 · 참고</label>
@@ -287,7 +288,11 @@
         </div>
         <section id="workspace-design" class="design-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
           <h3 id="design-heading">캐릭터 추천</h3>
-          <p class="hint">에피소드의 역할·관계·등장 이유부터 추천합니다. 기존 AI 결과도 그대로 불러올 수 있습니다.</p>
+          <div class="actions">
+            <button id="start-current-work" class="secondary" type="button" aria-describedby="work-scope-help">현재 자료로 새로 시작</button>
+            <button id="restore-previous-work" class="text-button" type="button" hidden>직전 초안 복원</button>
+          </div>
+          <p class="hint" id="work-scope-help">새로 시작하면 참고 자료만 남기고 캐릭터·조건·결과를 비웁니다. 직전 글 초안 1개만 복원할 수 있습니다.</p>
           <label for="design-count">추천받을 캐릭터 유형 수</label>
           <select id="design-count"><option value="3" selected>3개 · 비교하기 쉽게</option><option value="5">5개 · 다양한 방향 탐색</option></select>
           <label for="design-creativity">창작 범위</label>
@@ -297,9 +302,19 @@
             <option value="expansive">새로운 요소 허용</option>
           </select>
           <p id="design-creativity-help" class="hint">모든 범위에서 명시된 설정과 직접 지정한 조건은 유지합니다. 새로 보완한 내용은 근거와 구분해 표시합니다.</p>
+          <div id="design-profile-controls" hidden>
+            <label for="design-profile-mode">추천 프로필 반영 방식</label>
+            <select id="design-profile-mode" aria-describedby="design-profile-summary">
+              <option value="template" selected>설정 양식 반영</option>
+              <option value="creative">적극적인 창작</option>
+              <option value="tone">분위기 참고</option>
+              <option value="off">참고하지 않음</option>
+            </select>
+            <p id="design-profile-summary" class="hint" role="status"></p>
+          </div>
           <section class="design-field-modes" aria-labelledby="design-field-modes-heading">
             <h4 id="design-field-modes-heading">추천받을 항목</h4>
-            <p class="hint">AI 추천은 작성한 조건을 바탕으로 보완합니다. 직접 입력은 추천을 적용해도 유지합니다.</p>
+            <p class="hint">이번 작품에 입력한 조건만 사용합니다. 직접 입력한 칸은 추천을 적용해도 유지합니다.</p>
             <div class="design-field-grid">
               <div class="design-field-card">
                 <h5 id="design-field-target-label">이름·역할·배경</h5>
@@ -358,7 +373,7 @@
           </section>
           <details class="compact-help"><summary>참고 자료 재사용·캐시 설정</summary>
           <label class="context-reuse-choice"><input id="design-reuse-context" type="checkbox" checked aria-describedby="design-context-help"> 읽은 설정을 Gemini 참조 파일로 재사용</label>
-          <p id="design-context-help" class="hint">켜 두고 추천을 요청하면 에피소드·소개·등장인물 설정·설정집 링크를 Google에 한 번 업로드합니다. 이후 같은 설정은 파일 참조로 전달하며, 설정 변경·파일 만료 시 다음 추천 요청에서 다시 올립니다. Google 파일은 48시간 보관되며 파일 내용도 입력 토큰·한도에 포함됩니다. 링크만 있는 설정집의 본문을 읽지는 않습니다. 끄면 매번 설정 본문을 요청문에 포함합니다.</p>
+          <p id="design-context-help" class="hint">켜 두면 추천·재작성 때 읽은 설정집을 포함한 참고 자료를 Google에 업로드합니다. 변경되거나 만료된 자료만 다시 올립니다. 파일은 48시간 보관되며 입력 토큰·한도에 포함됩니다. 끄면 요청문에 직접 넣습니다. 긴 요청은 파일이 필요합니다.</p>
           <p class="hint">다시 열면 작업 초안, 마지막 참고 설정 순서로 복원합니다. 사진은 주소만 보관하며 쿠키·로그인 정보는 사용하지 않습니다. Gemini 파일은 다른 AI와 공유되지 않습니다.</p>
           <div class="actions"><button id="forget-design-context" class="secondary" type="button">참고 설정 캐시만 지우기</button></div>
           <p class="hint">별도로 보관한 참고 설정만 지웁니다. 작업 초안에 들어 있는 AI 결과·캐릭터·참고 자료는 유지됩니다.</p>
@@ -369,7 +384,7 @@
             <button id="cancel-design-api" class="secondary" type="button" disabled>추천 요청 취소</button>
             <button id="build-design-request" class="secondary" type="button">추천 요청문 만들기</button>
           </div>
-          <p class="hint">Gemini 추천은 참고 자료·특성을 Google에 전송합니다. <a href="#character-api-setup">API 연결·한도 안내</a></p>
+          <p class="hint">Gemini 추천·재작성은 읽은 설정집 본문과 참고 자료·특성을 Google에 전송합니다. <a href="#character-api-setup">API 연결·한도 안내</a></p>
           <p id="design-api-status" class="hint" role="status" aria-live="polite"></p>
           <p id="design-api-fallback" class="discard-box" hidden>API를 사용할 수 없어도 계속 만들 수 있습니다. 아래 ‘추천 요청문 복사’를 눌러 원하는 AI에 전달한 뒤 JSON 결과를 ‘AI의 추천 결과 붙여넣기’에 넣고 불러오세요. 자동 재시도나 유료 모델 전환은 하지 않습니다.</p>
           <p id="design-status" class="hint" role="status" aria-live="polite">새 추천은 에피소드를 불러온 뒤 요청하세요. 이미 받은 JSON은 요청문 없이 불러올 수 있습니다.</p>
@@ -377,8 +392,10 @@
           <div id="design-request-result" hidden>
             <label for="design-request-output">추천 요청문</label>
             <textarea id="design-request-output" rows="9" readonly aria-describedby="design-source-summary design-status"></textarea>
-            <div class="actions"><button id="copy-design-request" class="secondary" type="button" disabled>추천 요청문 복사</button></div>
-            <p class="hint">복사한 요청문을 외부 AI에 붙여넣으세요.</p>
+            <div class="actions"><button id="copy-design-request" class="secondary" type="button" disabled>추천 요청문 복사</button>
+              <button id="download-design-context" class="secondary" type="button" disabled>참고 자료 JSON 저장</button>
+            </div>
+            <p id="design-file-help" class="hint">이전 작품이 섞이지 않도록 외부 AI의 새 대화에 붙여 넣으세요.</p>
           </div>
           <details class="compact-help"><summary>외부 AI 결과 불러오기</summary>
           <label for="design-response-input">AI 결과 JSON</label>
@@ -387,12 +404,12 @@
           <div class="actions"><button id="parse-design-response" class="secondary" type="button" disabled>추천 결과 불러오기</button></div>
           <p id="design-response-status" class="hint" role="status" aria-live="polite" hidden></p>
           <div id="design-quote-repair" hidden>
-            <p id="design-quote-repair-note" class="hint"></p>
-            <button id="repair-design-response" class="secondary" type="button" disabled>따옴표 복구 후 불러오기</button>
+            <p id="design-quote-repair-note" class="hint" role="status"></p>
+            <button id="repair-design-response" class="secondary" type="button" disabled>JSON 복구 후 불러오기</button>
           </div>
           <details id="design-response-original" class="compact-help" hidden>
-            <summary>최근 따옴표 복구 전 원문</summary>
-            <textarea id="design-response-original-text" rows="5" readonly aria-label="따옴표 복구 전 AI 결과 원문"></textarea>
+            <summary>최근 JSON 복구 전 원문</summary>
+            <textarea id="design-response-original-text" rows="5" readonly aria-label="JSON 복구 전 AI 결과 원문"></textarea>
           </details>
           <details class="compact-help"><summary>공통 JSON 형식·오류 해결</summary>
             <p>schemaVersion은 1, candidates는 후보 배열입니다. 후보마다 title·target·appearance·personality·ability·rationale를 문자열로 작성하세요. id·장면·제외 조건·요약·미확인 사항은 생략할 수 있습니다.</p>
@@ -408,11 +425,15 @@
   }]
 }</pre>
             <button id="copy-design-format" class="secondary" type="button">공통 형식 예시 복사</button>
-            <p>문자열 안의 큰따옴표는 <code>\"대사\"</code>, 줄바꿈은 <code>\n</code>으로 쓰세요. 복구 가능한 인용 따옴표는 확인 후 고칠 수 있으며 원문도 보관합니다. 다른 형식 오류는 새 요청문으로 AI에 다시 요청하세요. 전체 40,000자 이내이며 각 항목의 한도도 적용합니다.</p>
+            <p>새 인용은 「대사」로 쓰세요. 원문 속 따옴표는 <code>\"대사\"</code>, 줄바꿈은 <code>\n</code>으로 씁니다. 복구 가능한 경우 붙여 넣으면 복구 버튼이 표시됩니다. 원문은 별도로 보관합니다. 전체 40,000자 이내이며 각 항목의 한도도 적용됩니다.</p>
           </details>
           </details>
           <div id="design-results" hidden>
             <p id="design-import-status" class="hint" role="status" hidden></p>
+            <p id="design-profile-review" class="design-summary" role="status" hidden></p>
+            <button id="design-profile-repair" class="secondary" type="button" hidden>누락 항목 보완 요청문 복사</button>
+            <button id="download-repair-context" class="secondary" type="button" hidden>보완 참고 자료 JSON 저장</button>
+            <textarea id="design-profile-repair-text" aria-label="보완 요청문 직접 복사" rows="4" readonly hidden></textarea>
             <details class="compact-help"><summary>AI가 정리한 설정·미확인 정보</summary>
             <p class="hint">아래 요약은 AI의 해석입니다. 선택한 추천을 적용하면 원문을 보존하면서 이 요약을 최종 이미지 요청문에 사용합니다.</p>
             <h4>세계관 요약</h4><p id="design-world-summary" class="design-summary"></p>
@@ -477,6 +498,7 @@
                 <label for="design-revision-request">역할·배경까지 재작성할 요청문</label>
                 <textarea id="design-revision-request" rows="8" readonly></textarea>
                 <button id="copy-design-revision" class="secondary" type="button">재작성 요청문 복사</button>
+                <button id="download-revision-context" class="secondary" type="button" hidden>재작성 참고 자료 JSON 저장</button>
                 <label for="design-revision-response">이 요청에 대한 JSON 수정본</label>
                 <textarea id="design-revision-response" rows="6"></textarea>
                 <button id="apply-design-revision" class="secondary" type="button" disabled>재작성 결과를 캐릭터·프로필에 반영</button>
@@ -609,6 +631,8 @@
   <script src="../extension/src/character-prompt-export-core.js"></script>
   <script src="../extension/src/character-recommendation-core.js"></script>
   <script src="../extension/src/character-text-cleanup.js"></script>
+  <script src="../extension/src/character-profile-template.js"></script>
+  <script src="../extension/src/character-lorebooks.js"></script>
   <script src="../extension/src/character-design-core.js"></script>
   <script src="../extension/src/character-design-api.js"></script>
   <script src="../extension/src/character-context-files.js"></script>

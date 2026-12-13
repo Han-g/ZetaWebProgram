@@ -664,6 +664,80 @@ test("changing the applied profile clears the old automatic reference before the
   assert.equal(h.state.networkRequests[0].payload.referenceImage.dataBase64, anotherPng);
 });
 
+test("an accepted plot change clears previous inputs, attachments and generated URLs while keeping credentials and settings", async () => {
+  const h = setup(), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("operation", "change", "reference"); fire("settings-form", "submit"); await settle();
+  fire("verify-key", "click"); await settle();
+  const settings = clone(state.settings), verification = el["verification-state"].textContent;
+  referenceFile(h, { name: "previous-plot.png" }); await settle();
+  fire("generation-form", "submit"); await settle();
+  const previous = [el["reference-preview"].src, el["result-image"].src];
+  assert.ok(previous.every(Boolean));
+  const oldPrompt = el["image-prompt"].value;
+  h.importProfileImages([profileMeta()], undefined, { load: false }); await settle();
+  assert.equal(el["image-prompt"].value, oldPrompt);
+  assert.equal(el["image-result"].hidden, false);
+  assert.equal(el["reference-preview"].src, previous[0]);
+  h.importProfileImages([], undefined, { load: false, newPlot: true }); await settle();
+  assert.equal(el["image-prompt"].value, "");
+  assert.equal(el["image-result"].hidden, true);
+  assert.equal(el["result-image"].src, undefined);
+  assert.equal(el["download-image"].href, undefined);
+  assert.equal(el["download-image"].download, undefined);
+  assert.equal(el["result-metadata"].textContent, "");
+  assert.equal(el["reference-preview-wrap"].hidden, true);
+  assert.equal(el["reference-preview"].src, undefined);
+  assert.doesNotMatch(el["send-target"].textContent + el["reference-state"].textContent, /previous-plot/);
+  for (const url of previous) assert.equal(state.revokedUrls.filter(item => item === url).length, 1);
+  assert.deepEqual(state.settings, settings);
+  assert.equal(state.credentials.google.hasKey, true);
+  assert.equal(el["verification-state"].textContent, verification);
+  fire("image-prompt", "input", "새 작품"); fire("generation-form", "submit"); await settle();
+  assert.equal(el["generate-image"].disabled, true, "old manual reference must not enable submission");
+  assert.deepEqual(state.networkRequests.map(item => item.kind), ["verify", "generate"]);
+});
+
+test("a plot change invalidates a slow file read before loading a new reference and never unlocks a newer request", async () => {
+  const file = deferred(), generation = deferred();
+  const h = setup({ loadProfile: async () => ({ mimeType: "image/png", dataBase64: anotherPng }),
+    generate: () => generation.promise }), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  el["reference-file"].files = [{ type: "image/png", name: "previous.png", size: 64, arrayBuffer: () => file.promise }];
+  fire("reference-file", "change");
+  assert.equal(el["image-prompt"].disabled, true);
+  h.importProfileImages([profileMeta("new", "current")], undefined, { load: true, newPlot: true }); await settle();
+  assert.equal(el["image-prompt"].disabled, false);
+  fire("image-prompt", "input", "현재 작품"); fire("generation-form", "submit");
+  assert.equal(state.networkRequests.length, 1);
+  assert.equal(state.networkRequests[0].payload.referenceImage.dataBase64, anotherPng);
+  file.resolve(Buffer.from(pngBase64, "base64")); await settle();
+  assert.equal(el["image-prompt"].disabled, true);
+  assert.doesNotMatch(el["reference-state"].textContent, /previous/);
+  generation.resolve({ ...state.networkRequests[0].payload, mimeType: "image/png", dataBase64: anotherPng }); await settle();
+  assert.equal(el["image-result"].hidden, false);
+});
+
+test("a plot change aborts old generation and discards the previous result even when it arrives after a new one", async () => {
+  const pending = deferred();
+  const h = setup({ generate: (payload, state) => state.networkRequests.length === 1 ? pending.promise :
+    { ...payload, mimeType: "image/png", dataBase64: anotherPng } }), { elements: el, state, fire } = h;
+  await settle(); await readyForRequests(h);
+  fire("generation-form", "submit");
+  const old = state.networkRequests[0].payload;
+  h.importProfileImages([], undefined, { newPlot: true });
+  assert.ok(old.signal.aborted);
+  assert.equal(el["image-prompt"].disabled, false);
+  assert.equal(el["image-prompt"].value, "");
+  fire("image-prompt", "input", "새 장면"); fire("generation-form", "submit"); await settle();
+  const result = el["result-image"].src;
+  assert.ok(result);
+  pending.resolve({ ...old, mimeType: "image/png", dataBase64: pngBase64 }); await settle();
+  assert.equal(el["result-image"].src, result);
+  assert.equal(state.objectUrls.length, 1);
+  assert.equal(state.networkRequests.length, 2);
+});
+
 test("manual attachments are preserved until the explicit profile replacement action", async () => {
   const h = setup({ loadProfile: async () => ({ mimeType: "image/png", dataBase64: anotherPng }) });
   await settle(); await readyForRequests(h);

@@ -7,13 +7,13 @@
     if (root.document && root.chrome?.runtime?.id && !root.__zetaCharacterSetupInstalled) {
       root.__zetaCharacterSetupInstalled = true;
       api.install({ doc: root.document, win: root.window, chromeApi: root.chrome,
-        reader: root.ZetaCharacterScreenReader, prompts: root.ZetaCharacterScreenPrompt,
+        reader: root.ZetaCharacterScreenReader, prompts: root.ZetaCharacterScreenPrompt, lorebooks: root.ZetaCharacterLorebookReader,
         panels: root.ZetaCharacterPanel, bridge: root.ZetaRecommendedProfileBridge });
     }
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
-  function install({ doc, win, chromeApi, reader, prompts, panels, bridge }) {
+  function install({ doc, win, chromeApi, reader, prompts, panels, bridge, lorebooks }) {
     // Profile-editor messages are handled by character-profile-editor in frames.
     if (win !== win.top) return null;
     let disposed = false, collecting = false;
@@ -57,6 +57,20 @@
         if (Object.values(context.fields).reduce((sum, text) => sum + text.length, 0) > 40000) {
           throw new RangeError("추천 대화 프로필을 포함한 참고 자료가 합계 40,000자를 초과했습니다. 일부 내용을 제외하거나 자르지 않았습니다.");
         }
+        if (lorebooks && context.sources.some(source => /\/lorebooks\//.test(source.url))) {
+          const { books, failures } = await lorebooks.collect({ doc, win, sources: context.sources, active });
+          if (!active()) throw new Error("이 페이지의 연결이 종료되었습니다. 현재 화면에서 다시 불러와 주세요.");
+          context.warnings = context.warnings.filter(line => !line.startsWith("설정집 링크만 수집했습니다.")
+            && !line.startsWith("링크 본문과 접근 가능 여부는 확인하지 않았습니다."));
+          if (books.length) {
+            context.lorebooks = books;
+            context.fields.worldbook = context.fields.worldbook.replace(/^설정집 링크만 수집했습니다\. 본문은 읽지 않았습니다\.\n/, "");
+          }
+          if (failures.length) {
+            context.warnings.unshift(`설정집 ${failures.join(" · ")}. 해당 설정집은 링크만 전달합니다. 본문은 제타에서 ‘설정집 정보’를 연 뒤 따로 불러올 수 있습니다.`);
+          }
+          context.warnings = context.warnings.slice(0, 10);
+        }
         return context;
       } finally { collecting = false; }
     }
@@ -67,7 +81,9 @@
         if (response?.ok !== true || response.opened !== true) throw new Error(response?.error || "캐릭터 설정을 생성 화면에 전달하지 못했습니다.");
         const counts = [["episode", "에피소드"], ["concept", "소개"], ["character", "캐릭터"], ["recommendedProfile", "추천 프로필"]]
           .map(([key, label]) => `${label} ${(context.fields[key] || "").length.toLocaleString("ko-KR")}자`).join(" · ");
-        return `${counts}를 전달했습니다. 기존 초안은 작업 화면에서 확인하세요.`;
+        const links = context.sources.filter(source => /\/lorebooks\//.test(source.url)).length;
+        const bookStatus = links ? ` · 설정집 본문 ${context.lorebooks?.length || 0}/${links}개` : "";
+        return `${counts}${bookStatus}를 전달했습니다. 기존 초안은 작업 화면에서 확인하세요.`;
       },
       async onOpenOptions() {
         const response = await chromeApi.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
@@ -89,7 +105,7 @@
         return true;
       }
       if (message?.type === "ZETA_CHARACTER_SCREEN_READ" && message.kind === "lorebook") {
-        respond({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 설정 불러오기를 다시 실행해 주세요." });
+        respond({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집 본문은 제타 프로필이나 설정집 정보 화면에서 ‘설정 불러오기’를 눌러 읽을 수 있습니다." });
       }
     }
     chromeApi.runtime.onMessage.addListener(receive);

@@ -8,7 +8,8 @@
   const STORAGE_KEY = "zetaCharacter.contextFiles.v1";
   const ORIGIN = "https://generativelanguage.googleapis.com";
   const UPLOAD_ENDPOINT = `${ORIGIN}/upload/v1beta/files`;
-  const MAX_TEXT_CHARS = 65000, MAX_HTTP_BYTES = 65536, MAX_ENTRIES = 20, EXPIRY_MARGIN_MS = 60000;
+  // Five 50k books and 40k of profile text, including JSON escape expansion.
+  const MAX_TEXT_CHARS = 2000000, MAX_HTTP_BYTES = 65536, MAX_ENTRIES = 20, EXPIRY_MARGIN_MS = 60000;
   const NAME = /^files\/[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
   const MESSAGES = Object.freeze({
     INVALID_CONTEXT: "AI에 등록할 참고 설정을 확인해 주세요. 내용을 자동으로 자르지 않았습니다.",

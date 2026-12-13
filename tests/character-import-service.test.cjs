@@ -77,6 +77,38 @@ test("profile and all five lorebooks survive the one-time handoff; a seventh sou
   assert.equal(state.created.length, 1);
 });
 
+test("panel and popup deliver five ordered full books separately from 40,000 source characters", async () => {
+  const books = Array.from({ length: 5 }, (_, i) => ({ url: lorebook + "-" + i, title: "설정 " + i, text: "본문".repeat(24999) + "끝" + i }));
+  const input = { ...context(), lorebooks: [...books].reverse() };
+  input.sources = [input.sources[0], ...books.map(({ url }) => ({ label: "설정집", url }))];
+  input.fields = { episode: "에".repeat(40000), character: "", concept: "", worldbook: "" };
+  for (const popup of [false, true]) {
+    const f = fixture({ sendMessage: async (_id, message) => message.type === "ZETA_CHARACTER_COLLECT"
+      ? { ok: true, ...input } : { ok: true, sourceUrl: profile } });
+    if (popup) await f.service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender);
+    else await f.open(input);
+    assert.ok(!decodeURIComponent(f.state.created[0].url).includes("본문"));
+    const token = f.token();
+    const delivered = await f.create().handle({ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }, optionsSender(token));
+    assert.deepEqual(delivered.context.lorebooks, books);
+    assert.equal(delivered.context.fields.episode, input.fields.episode);
+    await assert.rejects(f.take(token), { code: "EXPIRED" });
+  }
+});
+
+test("handoff rejects unrelated, repeated or malformed books and revalidates staged sources", async () => {
+  const f = fixture();
+  const book = { url: lorebook, title: "관계", text: "인물의 대화 조건" };
+  for (const lorebooks of [undefined, null, {}, [book, book], [{ ...book, text: "가".repeat(50001) }],
+    [{ ...book, url: profile }], [{ ...book, url: lorebook + "-other" }], [{ ...book, token: "private" }]]) {
+    await assert.rejects(f.open({ ...context(), lorebooks }), { code: "DATA" });
+  }
+  assert.equal(f.state.readKeys.length, 0);
+  await f.open({ ...context(), lorebooks: [book] });
+  f.state.values[Core.STORAGE_KEY].entries[f.token()].context.lorebooks[0].url = lorebook + "-other";
+  await assert.rejects(f.take(), { code: "STORAGE" });
+});
+
 test("public source settings move to a fresh options tab without putting source text in the URL or touching keys", async () => {
   const { state, open, take } = fixture();
   const input = context();

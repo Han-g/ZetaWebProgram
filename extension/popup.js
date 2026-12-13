@@ -12,7 +12,7 @@
     finally { busy = false; for (const button of buttons) button.disabled = false; }
   }
   document.getElementById("import-character").addEventListener("click", () => run(async () => {
-    status.textContent = "프로필 설정과 설정집 링크를 읽는 중…";
+    status.textContent = "프로필과 설정집을 읽는 중입니다. 완료될 때까지 화면을 이동하지 마세요.";
     const response = await chrome.runtime.sendMessage({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" });
     if (response?.ok !== true || response.opened !== true) {
       status.textContent = typeof response?.error === "string" && response.error.length <= 500

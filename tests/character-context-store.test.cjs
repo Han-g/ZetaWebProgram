@@ -23,6 +23,23 @@ test("source-only storage preserves text and links, excludes arbitrary draft/key
   assert.deepEqual(area.data.unrelated, { pinned: true });
   await second.clear(); assert.equal(await first.load(), null); assert.deepEqual(area.data.unrelated, { pinned: true });
 });
+test("source-only cache keeps full books bound to links, then drops them for a different profile", async () => {
+  const area = storage(), store = Store.createStore({ storage: area, now: () => 1000 });
+  const input = source(), url = "https://zeta-ai.io/ko/lorebooks/current";
+  const book = { url, title: "설정집", text: "임".repeat(49999) + "끝" };
+  input.sources.push({ url }); input.lorebooks = [book];
+  await store.save(input);
+  const loaded = await Store.createStore({ storage: area }).load();
+  assert.deepEqual(loaded.context.lorebooks, [book]);
+  loaded.context.lorebooks[0].text = "외부 수정";
+  for (const lorebooks of [null, {}, [book, book], [{ ...book, url: url + "-other" }], [{ ...book, text: book.text + "!" }]]) {
+    assert.throws(() => store.save({ ...input, lorebooks }));
+  }
+  assert.deepEqual((await store.load()).context.lorebooks, [book]);
+  await store.save({ ...source(), sources: [{ url: "https://zeta-ai.io/ko/plots/new/profile" }] });
+  assert.equal((await store.load()).context.lorebooks, undefined);
+  assert.ok(!JSON.stringify(area.data).includes(url));
+});
 test("oversized or malformed source snapshots reject instead of cutting content or restoring arbitrary URLs", async () => {
   const area = storage(), store = Store.createStore({ storage: area });
   assert.throws(() => store.save({ ...source(), fields: { concept: "가".repeat(40001), worldbook: "", character: "" } }));

@@ -2,11 +2,13 @@
 (function (root, factory) {
   const common = typeof module === "object" && module.exports;
   const api = factory(common ? require("./character-prompt-core.js") : root.ZetaCharacterPromptCore,
-    common ? require("./character-traits-core.js") : root.ZetaCharacterTraitsCore);
+    common ? require("./character-traits-core.js") : root.ZetaCharacterTraitsCore,
+    common ? require("./character-lorebooks.js") : root.ZetaCharacterLorebooks);
   if (common) module.exports = api; else root.ZetaCharacterDraftStore = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Traits) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Traits, Lorebooks) {
   "use strict";
   const STORAGE_KEY = "zetaCharacter.workingDraft.v1", LOCK_NAME = "zeta-character-working-draft-v1";
+  const PREVIOUS_KEY = "zetaCharacter.previousDraft.v1";
   const MAX_SNAPSHOT_CHARS = 1024 * 1024;
   const FIELD_KEYS = ["episode", "concept", "worldbook", "character", "recommendedProfile", "target", "appearance", "scene", "constraints"];
   const EDIT_KEYS = ["title", "target", "appearance", "personality", "ability", "scene", "constraints"];
@@ -62,8 +64,15 @@
     });
     try { return Core.normalizeSources(value); } catch { fail("INVALID"); }
   }
+  function books(value, links) {
+    if (!Object.hasOwn(value, "lorebooks")) return {};
+    if (!Array.isArray(value.lorebooks)) fail("INVALID");
+    try { return { lorebooks: Lorebooks.normalize(value.lorebooks, links) }; }
+    catch { fail("INVALID"); }
+  }
   function context(value) {
-    shape(value, ["sources", "profileImages", "warnings", "createdAt"]);
+    shape(value, ["sources", "profileImages", "warnings", "createdAt",
+      ...(plain(value) && Object.hasOwn(value, "lorebooks") ? ["lorebooks"] : [])]);
     const links = sources(value.sources), seen = new Set();
     const profileImages = list(value.profileImages, 40, meta => {
       shape(meta, ["url", "sourceUrl", "label"]);
@@ -78,7 +87,8 @@
       return { url: url.href, sourceUrl: meta.sourceUrl, label: meta.label };
     });
     if (value.createdAt !== null && (!Number.isFinite(value.createdAt) || value.createdAt <= 0)) fail("INVALID");
-    return { sources: links, profileImages, warnings: list(value.warnings, 10, text => string(text, 400)), createdAt: value.createdAt };
+    return { sources: links, ...books(value, links), profileImages,
+      warnings: list(value.warnings, 10, text => string(text, 400)), createdAt: value.createdAt };
   }
   function traits(value) {
     let normalized;
@@ -92,11 +102,22 @@
     return { present: bool(value.present), values: strings(value.values, RECOMMENDATION_KEYS), variant: value.variant,
       inputs: nullableText(value.inputs, 200000), edited: bool(value.edited), rationale: string(value.rationale, 40000), warnings: string(value.warnings, 40000) };
   }
+  function profileMode(value) {
+    if (!Object.hasOwn(value, "profileMode")) return {};
+    if (!["template", "creative", "tone", "off"].includes(value.profileMode)) fail("INVALID");
+    return { profileMode: value.profileMode };
+  }
   function requestSeed(value) {
     if (value === null) return null;
     shape(value, ["fields", "sources", "count", ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : []),
+      ...(plain(value) && Object.hasOwn(value, "lorebooks") ? ["lorebooks"] : []),
+      ...(plain(value) && Object.hasOwn(value, "profileMode") ? ["profileMode"] : []),
+      ...(plain(value) && Object.hasOwn(value, "priorSuggestions") ? ["priorSuggestions"] : []),
       ...(plain(value) && Object.hasOwn(value, "fieldModes") ? ["fieldModes"] : [])]);
-    return { fields: fields(value.fields), sources: sources(value.sources), count: count(value.count),
+    const links = sources(value.sources);
+    return { fields: fields(value.fields), sources: links, ...books(value, links), count: count(value.count),
+      ...profileMode(value),
+      // Discard the legacy hint even when rebuilding an old request.
       creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced",
       fieldModes: fieldModes(Object.hasOwn(value, "fieldModes") ? value.fieldModes : {}) };
   }
@@ -108,8 +129,15 @@
       uncertainties: list(value.uncertainties, 20, item => string(item, 300)), referenceSummary: strings(value.referenceSummary, ["concept", "character"], 800),
       sourceFingerprint: string(value.sourceFingerprint, 200000), requestId: value.requestId, designInputs: string(value.designInputs, 200000) };
   }
+  function aiOrigins(value) {
+    if (!plain(value) || Object.keys(value).some(key => !FIELD_MODE_KEYS.includes(key))) fail("INVALID");
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, strings(item, ["original", "applied"])]));
+  }
   function design(value) {
     shape(value, ["count", "requestSeed", "responseText", "validatedText", "selectedId", "drafts", "applied",
+      ...(plain(value) && Object.hasOwn(value, "workScoped") ? ["workScoped"] : []),
+      ...(plain(value) && Object.hasOwn(value, "profileMode") ? ["profileMode"] : []),
+      ...(plain(value) && Object.hasOwn(value, "aiOrigins") ? ["aiOrigins"] : []),
       ...(plain(value) && Object.hasOwn(value, "creativity") ? ["creativity"] : []),
       ...(plain(value) && Object.hasOwn(value, "fieldModes") ? ["fieldModes"] : []),
       ...(plain(value) && Object.hasOwn(value, "responseMode") ? ["responseMode"] : []),
@@ -127,7 +155,10 @@
     });
     const revisionIds = new Set();
     return { count: count(value.count), creativity: Object.hasOwn(value, "creativity") ? creativity(value.creativity) : "balanced",
+      ...(Object.hasOwn(value, "workScoped") ? { workScoped: bool(value.workScoped) } : {}),
+      ...profileMode(value),
       fieldModes: fieldModes(Object.hasOwn(value, "fieldModes") ? value.fieldModes : {}),
+      ...(Object.hasOwn(value, "aiOrigins") ? { aiOrigins: aiOrigins(value.aiOrigins) } : {}),
       requestSeed: requestSeed(value.requestSeed), responseText: string(value.responseText, 200000),
       responseOriginalText: Object.hasOwn(value, "responseOriginalText") ? string(value.responseOriginalText, 40000) : "",
       responseMode,
@@ -150,8 +181,30 @@
       generated: { text: string(snapshot.generated.text, 60000), inputs: nullableText(snapshot.generated.inputs, 300000) },
       imagePrompt: string(snapshot.imagePrompt, 60000), workflow: snapshot.workflow,
       profileDraft: { name: string(snapshot.profileDraft.name, 1000), description: string(snapshot.profileDraft.description, 40000), visible: bool(snapshot.profileDraft.visible) } };
-    if (JSON.stringify(normalized).length > MAX_SNAPSHOT_CHARS) fail("SIZE");
+    const seed = normalized.design.requestSeed;
+    if (seed?.lorebooks?.length) {
+      const profile = links => links.find(link => /\/plots\/[^/]+\/profile$/.test(link.url))?.url;
+      if (profile(seed.sources) !== profile(normalized.context.sources)) fail("INVALID");
+    }
+    // Each of the two validated book lists has its own five-book limit.
+    // They must not reduce the existing budget for user edits and AI results.
+    if (JSON.stringify(normalized, (key, item) => key === "lorebooks" ? undefined : item).length > MAX_SNAPSHOT_CHARS) fail("SIZE");
     return normalized;
+  }
+  // Store the common case just once. A changed body at the same URL must keep
+  // its earlier request text, so stale AI results are never rebound on reload.
+  function pack(snapshot) {
+    const seed = snapshot.design.requestSeed;
+    if (!seed?.lorebooks?.length || JSON.stringify(seed.lorebooks) !== JSON.stringify(snapshot.context.lorebooks)) return snapshot;
+    const { lorebooks, ...rest } = seed;
+    return { ...snapshot, design: { ...snapshot.design, requestSeed: { ...rest, useContextLorebooks: true } } };
+  }
+  function unpack(snapshot) {
+    const seed = snapshot?.design?.requestSeed;
+    if (seed?.useContextLorebooks !== true) return snapshot;
+    if (Object.hasOwn(seed, "lorebooks") || !snapshot.context?.lorebooks?.length) fail("INVALID");
+    const { useContextLorebooks, ...rest } = seed;
+    return { ...snapshot, design: { ...snapshot.design, requestSeed: { ...rest, lorebooks: snapshot.context.lorebooks } } };
   }
   function safeError(error) {
     const code = error instanceof DraftStoreError ? error.code : "STORAGE";
@@ -162,7 +215,7 @@
     shape(value, ["schemaVersion", "revision", "savedAt", "snapshot"]);
     if (value.schemaVersion !== 1 || !Number.isSafeInteger(value.revision) || value.revision < 1
       || !Number.isFinite(value.savedAt) || value.savedAt <= 0) fail("INVALID");
-    return { revision: value.revision, savedAt: value.savedAt, snapshot: normalize(value.snapshot) };
+    return { revision: value.revision, savedAt: value.savedAt, snapshot: normalize(unpack(value.snapshot)) };
   }
   // Also serialize stores sharing the same storage wrapper when Web Locks are absent (tests/older hosts).
   const fallbackQueues = new WeakMap();
@@ -177,19 +230,25 @@
     const read = async () => record((await storage.get(STORAGE_KEY))?.[STORAGE_KEY]);
     return Object.freeze({
       load: () => run(read),
-      save(value, { expectedRevision } = {}) {
+      loadPrevious: () => run(async () => record((await storage.get(PREVIOUS_KEY))?.[PREVIOUS_KEY])),
+      save(value, { expectedRevision, previous } = {}) {
         const snapshot = normalize(value);
+        const backup = previous ? normalize(previous) : null;
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0 || expectedRevision >= Number.MAX_SAFE_INTEGER) fail("INVALID");
         return run(async () => {
           const current = await read();
           if ((current?.revision || 0) !== expectedRevision) fail("CONFLICT");
           const savedAt = now(); if (!Number.isFinite(savedAt) || savedAt <= 0) fail("INVALID");
           const saved = { revision: expectedRevision + 1, savedAt, snapshot };
-          await storage.set({ [STORAGE_KEY]: { schemaVersion: 1, ...saved } });
+          // One storage write under the same revision guard. Failed saves must
+          // not overwrite the rollback copy or detach it from the active draft.
+          const records = { [STORAGE_KEY]: { schemaVersion: 1, ...saved, snapshot: pack(snapshot) } };
+          if (backup) records[PREVIOUS_KEY] = { schemaVersion: 1, ...saved, snapshot: pack(backup) };
+          await storage.set(records);
           return { ...saved, snapshot: normalize(snapshot) };
         });
       }
     });
   }
-  return Object.freeze({ STORAGE_KEY, MAX_SNAPSHOT_CHARS, DraftStoreError, normalize, safeError, createStore });
+  return Object.freeze({ STORAGE_KEY, PREVIOUS_KEY, MAX_SNAPSHOT_CHARS, DraftStoreError, normalize, safeError, createStore });
 });

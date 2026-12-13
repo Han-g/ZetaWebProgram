@@ -32,7 +32,7 @@
     card.setAttribute("aria-label", "캐릭터 초기 설정");
     const header = el("header"), close = el("button", "접기"); close.type = "button";
     header.append(el("h2", "캐릭터 초기 설정"), close);
-    const hint = el("p", "에피소드와 추천 프로필 전체를 읽습니다. 추천 프로필은 대화 시작 화면에서 읽고 돌아오며, 프로필 선택이나 메시지 전송은 하지 않습니다."); hint.className = "hint";
+    const hint = el("p", "에피소드와 추천 프로필을 읽고 연결된 설정집을 최대 5개까지 열어 본문을 확인한 뒤 돌아옵니다. 프로필 선택이나 메시지 전송은 하지 않습니다."); hint.className = "hint";
     const actions = el("div"); actions.className = "actions";
     const importButton = el("button", "설정 불러오기"), optionsButton = el("button", "캐릭터 작업 열기");
     importButton.type = optionsButton.type = "button"; importButton.className = "primary";
@@ -62,7 +62,7 @@
       } finally { busy = false; if (!destroyed) controls(); }
     }
     launcher.addEventListener("click", () => setOpen(!open)); close.addEventListener("click", () => setOpen(false));
-    importButton.addEventListener("click", () => run("onImport", "에피소드와 선택 참고 자료를 읽는 중…"));
+    importButton.addEventListener("click", () => run("onImport", "참고 자료를 읽고 있습니다. 완료될 때까지 화면을 이동하지 마세요."));
     optionsButton.addEventListener("click", () => run("onOpenOptions", "캐릭터 작업 화면을 여는 중…"));
     setOpen(false); controls(); (doc.body || doc.documentElement).append(host);
     return Object.freeze({ setOpen, isOpen: () => open,

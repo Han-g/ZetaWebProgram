@@ -1,9 +1,10 @@
 /* Source-only continuity for Gemini file references. Never stores a character draft or credentials. */
 (function (root, factory) {
   const common = typeof module === "object" && module.exports;
-  const api = factory(common ? require("./character-prompt-core.js") : root.ZetaCharacterPromptCore);
+  const api = factory(common ? require("./character-prompt-core.js") : root.ZetaCharacterPromptCore,
+    common ? require("./character-lorebooks.js") : root.ZetaCharacterLorebooks);
   if (common) module.exports = api; else root.ZetaCharacterContextStore = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Lorebooks) {
   "use strict";
   const STORAGE_KEY = "zetaCharacter.referenceSource.v1";
   const SOURCE_FIELDS = ["episode", "concept", "worldbook", "character", "recommendedProfile"];
@@ -16,6 +17,9 @@
     }
     const fields = Object.fromEntries(SOURCE_FIELDS.map(key => [key, inputFields[key]]));
     const sources = Core.normalizeSources(value.sources || []);
+    const hasBooks = Object.hasOwn(value, "lorebooks");
+    if (hasBooks && !Array.isArray(value.lorebooks)) throw new Error("설정집 본문의 형식을 확인하지 못했습니다.");
+    const lorebooks = hasBooks ? Lorebooks.normalize(value.lorebooks, sources) : [];
     const profileImages = [];
     if (value.profileImages !== undefined && (!Array.isArray(value.profileImages) || value.profileImages.length > 40)) {
       throw new Error("프로필 이미지 주소의 형식을 확인하지 못했습니다.");
@@ -36,7 +40,7 @@
       throw new Error("참고 설정 안내의 형식을 확인하지 못했습니다.");
     }
     const profileImage = profileImages.find(meta => meta.url === value.profileImage?.url) || profileImages[0] || null;
-    return { fields, sources, profileImages, profileImage, warnings: [...warnings],
+    return { fields, sources, ...(hasBooks ? { lorebooks } : {}), profileImages, profileImage, warnings: [...warnings],
       createdAt: Number.isFinite(value.createdAt) && value.createdAt > 0 ? value.createdAt : null };
   }
   function createStore({ storage = globalThis.chrome?.storage?.local, now = Date.now } = {}) {

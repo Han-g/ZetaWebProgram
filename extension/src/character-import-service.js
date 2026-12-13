@@ -1,9 +1,10 @@
 /* One-time handoff of public character settings to a new extension page. */
 (function (root, factory) {
-  const api = factory();
-  if (typeof module === "object" && module.exports) module.exports = api;
+  const common = typeof module === "object" && module.exports;
+  const api = factory(common ? require("./character-lorebooks.js") : root.ZetaCharacterLorebooks);
+  if (common) module.exports = api;
   else root.ZetaCharacterImportService = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function () {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Lorebooks) {
   "use strict";
   const STORAGE_KEY = "zetaProbe.characterImport.v1";
   const TTL_MS = 10 * 60 * 1000;
@@ -69,7 +70,9 @@
   function normalizeContext(value, expectedSource) {
     const hasImage = plain(value) && Object.hasOwn(value, "profileImage");
     const hasImages = plain(value) && Object.hasOwn(value, "profileImages");
-    if (!exact(value, ["fields", "sources", "warnings", ...(hasImage ? ["profileImage"] : []), ...(hasImages ? ["profileImages"] : [])])
+    const hasBooks = plain(value) && Object.hasOwn(value, "lorebooks");
+    if (!exact(value, ["fields", "sources", "warnings", ...(hasBooks ? ["lorebooks"] : []),
+      ...(hasImage ? ["profileImage"] : []), ...(hasImages ? ["profileImages"] : [])])
       || !exact(value.fields, ["concept", "worldbook", "character", ...(plain(value.fields) && Object.hasOwn(value.fields, "episode") ? ["episode"] : []),
         ...(plain(value.fields) && Object.hasOwn(value.fields, "recommendedProfile") ? ["recommendedProfile"] : [])])) fail("DATA");
     const fields = {};
@@ -90,6 +93,13 @@
       else if (origin !== identity.origin) fail("DATA");
       return { label: source.label, url: identity.sourceUrl };
     });
+    // Bodies have their own per-book limits and must match this handoff's links.
+    // Validate on both sides of the session store, including after a worker restart.
+    let lorebooks;
+    if (hasBooks) {
+      if (!Array.isArray(value.lorebooks)) fail("DATA");
+      try { lorebooks = Lorebooks.normalize(value.lorebooks, sources); } catch { fail("DATA"); }
+    }
     if (!Array.isArray(value.warnings) || value.warnings.length > 10
       || value.warnings.some(text => typeof text !== "string" || text.length > 400)) fail("DATA");
     function normalizeImage(supplied) {
@@ -116,10 +126,11 @@
       if (profileImage && !profileImages.some(image => image.url === profileImage.url
         && image.sourceUrl === profileImage.sourceUrl && image.label === profileImage.label)) fail("DATA");
     }
-    return { fields, sources, warnings: [...value.warnings], ...(hasImage ? { profileImage } : {}), ...(hasImages ? { profileImages } : {}) };
+    return { fields, sources, warnings: [...value.warnings], ...(hasBooks ? { lorebooks } : {}),
+      ...(hasImage ? { profileImage } : {}), ...(hasImages ? { profileImages } : {}) };
   }
   function createService({ chromeApi = globalThis.chrome, now = Date.now,
-    randomUUID = () => globalThis.crypto.randomUUID(), collectTimeoutMs = 60000, contextTimeoutMs = 3000 } = {}) {
+    randomUUID = () => globalThis.crypto.randomUUID(), collectTimeoutMs = 80000, contextTimeoutMs = 3000 } = {}) {
     const extensionId = chromeApi?.runtime?.id;
     let tail = Promise.resolve();
     const busySources = new Set();
@@ -225,6 +236,7 @@
           if (after.origin !== before.origin || (!before.room && after.sourceUrl !== before.sourceUrl)
             || (before.room && !/\/plots\/[^/]+\/profile$/.test(after.sourceUrl))) fail("CHANGED");
           const context = normalizeContext({ fields: reply.fields, sources: reply.sources, warnings: reply.warnings,
+            ...(Object.hasOwn(reply, "lorebooks") ? { lorebooks: reply.lorebooks } : {}),
             ...(Object.hasOwn(reply, "profileImage") ? { profileImage: reply.profileImage } : {}),
             ...(Object.hasOwn(reply, "profileImages") ? { profileImages: reply.profileImages } : {}) }, after.sourceUrl);
           return openContext(context);

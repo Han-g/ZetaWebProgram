@@ -109,8 +109,11 @@ a { color: #c7d2fe; text-underline-offset: 3px; }
 .design-editor .actions { margin-top: 14px; }
 .design-editor textarea { resize: vertical; }
 #design-editor-status.error { color: #fecdd3; }
-#design-status.error, #design-response-status.error { color: #fecdd3; }
+#design-status.error, #design-response-status.error, #design-profile-review.error { color: #fecdd3; }
+#design-profile-review { font-size: 14px; line-height: 1.6; }
 .context-sources { display: flex; flex-wrap: wrap; gap: 8px 18px; font-size: 13px; }
+#lorebook-previews pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: 1.6; }
+#lorebook-previews summary { overflow-wrap: anywhere; }
 #character-import-warnings { white-space: pre-wrap; color: #fde4b4; }
 #character-import-status.error { color: #fecdd3; }
 .local-prompt-result { border-top: 1px solid #2d3850; margin-top: 24px; padding-top: 8px; }

@@ -23,6 +23,36 @@ function fixture() {
   return { state, chromeApi, client, input, service: Service.createService({ chromeApi, client }) };
 }
 
+test("service keeps the current profile mode and drops previous suggestions even for old callers", async () => {
+  const f = fixture();
+  f.input.fields.recommendedProfile = "[추천 대화 프로필 1]\n별호: 공명자\n사용 무공: 무극멸신공";
+  for (const profileMode of ["off", "creative", "template", "tone"]) {
+    const options = { profileMode, priorSuggestions: { target: "이전 추천" } };
+    const expected = Design.buildRequest(f.input.fields, { profileMode });
+    const result = await f.service.recommend({ ...f.input, ...options });
+    assert.equal(result.requestId, expected.requestId);
+    assert.equal(f.state.calls.at(-1).request.text, expected.text);
+    assert.doesNotMatch(JSON.stringify(f.state.calls.at(-1).request), /priorSuggestions|이전 추천/);
+    assert.equal(expected.contextText.includes("공명자"), profileMode !== "off");
+    assert.equal(expected.text.includes("고유 무공명"), ["template", "creative"].includes(profileMode));
+  }
+});
+
+test("Gemini transport starts a standalone turn scoped to the current work", async () => {
+  const f = fixture(), request = Design.buildRequest(f.input.fields);
+  let body;
+  const client = Api.createClient({ fetchImpl: async (_, options) => {
+    body = JSON.parse(options.body);
+    const content = { parts: [{ text: resultFor(request).text }] };
+    return new Response(JSON.stringify({ candidates: [{ finishReason: "STOP", content }] }));
+  } });
+  const service = Service.createService({ chromeApi: f.chromeApi, client });
+  await service.recommend({ ...f.input, priorSuggestions: { target: "한도겸" } });
+  assert.match(body.systemInstruction.parts[0].text, /이전 대화·다른 작품·저장된 기억/);
+  assert.deepEqual(body.contents, [{ role: "user", parts: [{ text: request.text }] }]);
+  assert.doesNotMatch(JSON.stringify(body), /한도겸|priorSuggestions/);
+});
+
 test("service snapshots field modes and rejects changed manual values without applying the AI reply", async () => {
   const f = fixture();
   f.input.fields.target = "이름: 지호\n역할: 기록관";
@@ -125,6 +155,34 @@ test("missing key, permission failure and invalid input prevent requests", async
     assert.equal(f.state.calls.length, 0);
   }
 });
+test("large lorebooks need explicit file reuse and snapshot full context before permission awaits", async () => {
+  const f = fixture(), uploaded = [];
+  const sources = [1, 2].map(i => ({ url: `https://zeta-ai.io/ko/lorebooks/big-${i}` }));
+  const lorebooks = sources.map(({ url }) => ({ url, title: "계약", text: "가".repeat(50000) }));
+  const input = { ...f.input, sources, lorebooks };
+  const service = Service.createService({ chromeApi: f.chromeApi, client: f.client, contextStore: {
+    async ensure({ text }) {
+      uploaded.push(text);
+      return { fileUri: "https://generativelanguage.googleapis.com/v1beta/files/books", mimeType: "text/plain" };
+    }
+  } });
+  await assert.rejects(service.recommend(input), error => {
+    assert.equal(error.code, "CONTEXT_REQUIRED");
+    assert.match(Service.safeError(error).message, /참고 자료 JSON/);
+    return true;
+  });
+  assert.deepEqual(f.state.reads, []); assert.deepEqual(uploaded, []); assert.deepEqual(f.state.calls, []);
+  const request = Design.buildRequest(input.fields, { sources, lorebooks });
+  const pending = service.recommend({ ...input, reuseContext: true });
+  lorebooks[0].text = "다른 작품";
+  const result = await pending;
+  assert.equal(result.requestId, request.requestId);
+  assert.deepEqual(uploaded, [request.contextText]);
+  assert.equal(f.state.calls.length, 1);
+  assert.equal(f.state.calls[0].request.text, request.fileRequestText);
+  assert.equal(f.state.calls[0].reference.mimeType, "text/plain");
+});
+
 test("service snapshots sources and desired traits before asynchronous reads", async () => {
   const f = fixture();
   f.input.sources = [{ url: "https://zeta-ai.io/ko/lorebooks/a", label: "설정집" }];

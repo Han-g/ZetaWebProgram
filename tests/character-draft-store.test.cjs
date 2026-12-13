@@ -117,6 +117,61 @@ test("multiple recommended profiles survive draft and request-seed storage witho
   assert.deepEqual(area.data, saved);
 });
 
+function withBooks() {
+  const draft = snapshot();
+  draft.context.lorebooks = Array.from({ length: 5 }, (_, index) => ({
+    url: "https://zeta-ai.io/ko/lorebooks/example-" + index,
+    title: "설정집 " + index, text: "글".repeat(49998) + "끝" + index
+  }));
+  draft.context.sources = [{ url: "https://zeta-ai.io/ko/plots/example/profile" },
+    ...draft.context.lorebooks.map(({ url }) => ({ url }))];
+  draft.design.requestSeed = { fields: structuredClone(draft.fields), sources: structuredClone(draft.context.sources),
+    lorebooks: structuredClone(draft.context.lorebooks), count: 3 };
+  return draft;
+}
+
+test("five large books round-trip once on disk and independently through edit, reload and previous-draft recovery", async () => {
+  const draft = withBooks(), area = storage(), first = Store.createStore({ storage: area, now: () => 1234 });
+  draft.design.responseText = "작".repeat(200000);
+  draft.generated.inputs = "문".repeat(300000);
+  draft.recommendation.inputs = "자".repeat(200000);
+  await first.save(draft, { expectedRevision: 0 });
+  const saved = area.data[Store.STORAGE_KEY].snapshot;
+  assert.equal(JSON.stringify(saved).split("글끝4").length, 2);
+  const restored = (await Store.createStore({ storage: area }).load()).snapshot;
+  assert.deepEqual(restored.context.lorebooks, draft.context.lorebooks);
+  assert.deepEqual(restored.design.requestSeed.lorebooks, draft.design.requestSeed.lorebooks);
+  assert.equal(restored.design.responseText, draft.design.responseText);
+  restored.context.lorebooks[0].text = "본문이 갱신되었다";
+  assert.equal(restored.design.requestSeed.lorebooks[0].text, draft.context.lorebooks[0].text);
+  await first.save(restored, { expectedRevision: 1 });
+  const updated = (await first.load()).snapshot;
+  assert.equal(updated.context.lorebooks[0].text, "본문이 갱신되었다");
+  assert.deepEqual(updated.design.requestSeed.lorebooks, draft.design.requestSeed.lorebooks);
+  await first.save(snapshot(), { expectedRevision: 2, previous: draft });
+  assert.equal((await first.load()).snapshot.context.lorebooks, undefined);
+  const previous = (await first.loadPrevious()).snapshot;
+  assert.deepEqual(previous.context.lorebooks, draft.context.lorebooks);
+  assert.deepEqual(previous.design.requestSeed.lorebooks, draft.design.requestSeed.lorebooks);
+});
+
+test("draft rejects detached or malformed book data without replacing the last saved state", async () => {
+  const draft = withBooks(), area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
+  await store.save(draft, { expectedRevision: 0 });
+  const before = structuredClone(area.data);
+  for (const change of [s => { s.context.lorebooks = null; }, s => { s.context.lorebooks[0].apiKey = "secret"; },
+    s => { s.context.lorebooks[0].url += "-other"; }, s => { s.design.requestSeed.lorebooks[0].text += "!"; },
+    s => { s.design.requestSeed.sources[0].url = "https://zeta-ai.io/ko/plots/other/profile"; },
+    s => { s.design.requestSeed.lorebooks[0].url += "-other"; }]) {
+    const bad = structuredClone(draft);
+    change(bad);
+    assert.throws(() => store.save(bad, { expectedRevision: 1 }), { code: "INVALID" });
+  }
+  assert.deepEqual(area.data, before);
+  area.data[Store.STORAGE_KEY].snapshot.context.lorebooks = [];
+  await assert.rejects(store.load(), { code: "INVALID" });
+});
+
 test("episode and creativity survive round trips and invalid creativity cannot replace a saved draft", async () => {
   const area = storage(), store = Store.createStore({ storage: area, now: () => 1234 });
   let revision = 0;

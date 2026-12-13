@@ -1,6 +1,6 @@
 "use strict";
 // Character setup only. Previous dialogue storage is neither loaded nor migrated.
-importScripts("image-settings-core.js", "image-settings-store.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
+importScripts("image-settings-core.js", "image-settings-store.js", "character-lorebooks.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
 
 const ImageSettingsCore = globalThis.ZetaImageSettingsCore;
 const imageSettingsTypes = new Set(["ZETA_IMAGE_SETTINGS_GET", "ZETA_IMAGE_SETTINGS_SAVE", "ZETA_IMAGE_KEY_SET", "ZETA_IMAGE_KEY_DELETE"]);

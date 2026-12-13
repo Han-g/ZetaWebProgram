@@ -23,6 +23,14 @@ test("context link consumes only its token and hands source fields to the form w
   assert.equal(state.imported[0].fields.concept, "세계관");
   assert.deepEqual(state.urls, [[null, "", "/options.html"]]);
 });
+test("the extension form receives lorebook text without adding source data to URLs or token requests", async () => {
+  const url = "https://zeta-ai.io/ko/lorebooks/current";
+  const context = { fields: { episode: "첫 만남" }, sources: [{ url }], lorebooks: [{ url, title: "매뉴얼", text: "조건\n구체적인 특징" }] };
+  const state = run({ response: { ok: true, context } }); await settle();
+  assert.deepEqual(state.imported, [context]);
+  assert.deepEqual(state.messages, [{ type: "ZETA_CHARACTER_CONTEXT_TAKE", token }]);
+  assert.deepEqual(state.urls, [[null, "", "/options.html"]]);
+});
 test("normal settings pages and malformed import URLs never request source data", async () => {
   const plain = run({ hash: "" }), invalid = run({ hash: "#character-context=not-a-token" }); await settle();
   assert.equal(plain.messages.length, 0); assert.equal(invalid.messages.length, 0);
