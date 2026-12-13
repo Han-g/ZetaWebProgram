@@ -1,14 +1,12 @@
 "use strict";
 (() => {
-  const selector = 'textarea, input[type="text"], input[type="password"], input:not([type])';
+  const selector = 'textarea, input[type="text"], input:not([type])';
   const outputIds = new Set(["design-request-output", "design-revision-request", "local-prompt-output"]);
   const controls = new Map();
   let scheduled = false;
 
   function canClear(field) {
     if (!field.value || field.matches(":disabled") || field.closest('[aria-busy="true"]')) return false;
-    if (["recommend-design-api", "apply-design-candidate", "generation-form"].some(id =>
-      document.getElementById(id)?.getAttribute("aria-busy") === "true")) return false;
     return !field.readOnly || globalThis.ZetaCharacterPromptUI?.canClearOutput?.(field.id) === true;
   }
 
@@ -29,7 +27,7 @@
     wrapper.append(field, button);
     controls.set(field, button);
     button.addEventListener("click", () => {
-      // Recheck synchronously: an API request may have started since the last refresh.
+      // A programmatic edit may have changed this field since the last refresh.
       if (!canClear(field)) return;
       if (field.readOnly) {
         if (!globalThis.ZetaCharacterPromptUI?.clearOutput?.(field.id)) return;

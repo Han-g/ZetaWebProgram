@@ -87,8 +87,8 @@
       },
       async onOpenOptions() {
         const response = await chromeApi.runtime.sendMessage({ type: "ZETA_IMAGE_SETTINGS_OPEN" });
-        if (response?.ok !== true) throw new Error(response?.error || "프롬프트·이미지 생성 화면을 열지 못했습니다.");
-        return "프롬프트·이미지 생성 화면을 열었습니다.";
+        if (response?.ok !== true) throw new Error(response?.error || "캐릭터 작업 화면을 열지 못했습니다.");
+        return "캐릭터 작업 화면을 열었습니다.";
       }
     });
     function receive(message, sender, respond) {

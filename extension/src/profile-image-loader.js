@@ -1,19 +1,19 @@
 /* Public CDN image download only. No cookies, keys, persistence or generation calls. */
 (function (root, factory) {
-  const api = factory(typeof module === "object" && module.exports ? require("./image-api-core.js") : root.ZetaImageApiCore);
+  const api = factory(typeof module === "object" && module.exports ? require("./profile-image-data.js") : root.ZetaProfileImageData);
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.ZetaProfileImageLoader = api;
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Images) {
   "use strict";
-  const MAX_BYTES = 5 * 1024 * 1024;
+  const MAX_BYTES = Images.MAX_BYTES;
   const MAX_PIXELS = 25000000;
   const MAX_SIDE = 8192;
   const messages = Object.freeze({
     SOURCE: "프로필 이미지의 출처를 확인하지 못했습니다. 제타 프로필에서 다시 불러와 주세요.",
-    NETWORK: "프로필 이미지를 가져오지 못했습니다. 설정 텍스트는 유지됩니다. ‘프로필 이미지를 참조로 사용’을 눌러 다시 시도해 주세요.",
+    NETWORK: "프로필 이미지를 가져오지 못했습니다. 설정 텍스트는 유지됩니다. ‘프로필 이미지 불러오기’를 눌러 다시 시도해 주세요.",
     FORMAT: "읽어온 파일을 PNG·JPEG·WebP 이미지로 확인하지 못했습니다.",
     SIZE: "프로필 이미지가 5 MiB 또는 허용 해상도를 초과했습니다. 다른 사진을 선택해 주세요.",
-    TIMEOUT: "프로필 이미지 읽기 시간이 초과되었습니다. ‘프로필 이미지를 참조로 사용’을 눌러 다시 시도해 주세요.",
+    TIMEOUT: "프로필 이미지 읽기 시간이 초과되었습니다. ‘프로필 이미지 불러오기’를 눌러 다시 시도해 주세요.",
     CANCELLED: "이전 프로필 이미지 읽기를 취소했습니다."
   });
   class ProfileImageError extends Error {
@@ -110,6 +110,11 @@
     }
     fail("FORMAT");
   }
+  function decodeProfileBytes(image) {
+    const bytes = Images.decode(image);
+    headerDimensions(bytes, image.mimeType);
+    return bytes;
+  }
   async function browserDecode(bytes, mimeType) {
     if (typeof globalThis.createImageBitmap !== "function") fail("FORMAT");
     let bitmap;
@@ -156,16 +161,15 @@
         if (!total) fail("FORMAT");
         const bytes = new Uint8Array(total); let offset = 0;
         for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
-        let image, dimensions;
+        let dimensions;
         try {
           headerDimensions(bytes, mimeType);
-          image = Images.normalizeImage({ mimeType, dataBase64: bytesToBase64(bytes) });
           dimensions = await decodeImage(bytes, mimeType);
         } catch (error) { if (error instanceof ProfileImageError) throw error; fail("FORMAT"); }
         if (controller.signal.aborted) fail("CANCELLED");
         const { width, height } = dimensions || {};
         checkedDimensions(width, height);
-        return { ...image, name: meta.label, sourceUrl: meta.sourceUrl, width, height, byteLength: total };
+        return { mimeType, dataBase64: bytesToBase64(bytes), name: meta.label, sourceUrl: meta.sourceUrl, width, height, byteLength: total };
       }
       try { return await Promise.race([abort, download()]); }
       catch (error) { if (error instanceof ProfileImageError) throw error; fail(signal?.aborted ? "CANCELLED" : "NETWORK"); }
@@ -178,5 +182,5 @@
     return Object.freeze({ load });
   }
   function load(value, options) { return createLoader().load(value, options); }
-  return Object.freeze({ MAX_BYTES, MAX_PIXELS, MAX_SIDE, ProfileImageError, normalizeMetadata, headerDimensions, createLoader, load, safeError });
+  return Object.freeze({ MAX_BYTES, MAX_PIXELS, MAX_SIDE, ProfileImageError, normalizeMetadata, headerDimensions, decodeProfileBytes, createLoader, load, safeError });
 });

@@ -5,15 +5,9 @@
   const panels = Array.from(document.querySelectorAll("[data-workspace-panel]"));
   if ([...tabs.values()].some(tab => !tab) || !panels.length) return;
   const workflow = document.getElementById("workflow-mode");
-  const workflowStatus = document.getElementById("workflow-status");
-  const settings = document.getElementById("character-api-setup");
-  const settingsButton = document.getElementById("workspace-settings");
   const summary = document.getElementById("workspace-source-summary");
   const sources = document.getElementById("character-import-sources");
   const images = document.getElementById("profile-image-choice");
-  const busyMessage = "추천을 처리 중입니다. 완료하거나 취소한 뒤 이동해 주세요.";
-  const designBusy = () => ["recommend-design-api", "apply-design-candidate"].some(id =>
-    document.getElementById(id)?.getAttribute("aria-busy") === "true");
   let active = "source";
 
   function refreshSummary() {
@@ -44,29 +38,10 @@
 
   function open(name, options = {}) {
     if (!tabs.has(name)) return false;
-    // The recommendation cancel control lives in the character tab. Keep it
-    // reachable while a recommendation or a revision request is running.
-    if (name !== "character" && designBusy()) {
-      if (workflowStatus) {
-        workflowStatus.textContent = busyMessage;
-        workflowStatus.classList.toggle("error", true);
-      }
-      render("character", options.focus === true);
-      return false;
-    }
-    if (workflowStatus?.textContent === busyMessage) {
-      workflowStatus.textContent = "";
-      workflowStatus.classList.toggle("error", false);
-    }
-    // The existing controller can reject a mode change while generating.
-    // Wait for that decision before changing panels; never recreate inputs.
+    // The editor hides the prompt form, including the other tabs. Restore it before navigating.
     if (name !== "image" && workflow?.value === "image") {
       workflow.value = "prompt";
       workflow.dispatchEvent(new Event("change", { bubbles: true }));
-      if (workflow.value === "image") {
-        render("image", options.focus === true);
-        return false;
-      }
     }
     render(name, options.focus === true);
     return true;
@@ -75,7 +50,7 @@
   function syncWorkflow(mode) {
     // Prompt mode is also used inside the image tab. Changing the execution
     // method must not send the user back to the source tab.
-    render(mode === "image" ? "image" : designBusy() ? "character" : active);
+    render(mode === "image" ? "image" : active);
   }
 
   for (const [name, tab] of tabs) {
@@ -92,26 +67,6 @@
   }
   for (const button of document.querySelectorAll("[data-workspace-open]")) {
     button.addEventListener("click", () => open(button.dataset.workspaceOpen, { focus: true }));
-  }
-
-  if (settings) {
-    const syncSettings = () => settingsButton?.setAttribute("aria-expanded", String(settings.open));
-    settingsButton?.addEventListener("click", () => {
-      settings.open = !settings.open;
-      syncSettings();
-      if (settings.open) settings.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-    for (const link of document.querySelectorAll('a[href="#character-api-setup"]')) {
-      link.addEventListener("click", event => {
-        event.preventDefault();
-        settings.open = true;
-        syncSettings();
-        settings.querySelector("summary")?.focus({ preventScroll: true });
-        settings.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    }
-    settings.addEventListener("toggle", syncSettings);
-    syncSettings();
   }
 
   // Native validation must not try to focus a field in an invisible panel.

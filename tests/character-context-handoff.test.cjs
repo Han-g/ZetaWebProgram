@@ -1,86 +1,50 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { webcrypto, createHash } = require("node:crypto");
-const Files = require("../extension/src/character-context-files.js");
-const Api = require("../extension/src/character-design-api.js");
-const Service = require("../extension/src/character-design-service.js");
-const Settings = require("../extension/src/image-settings-core.js");
+const Context = require("../extension/src/character-context-store.js");
+const Design = require("../extension/src/character-design-core.js");
+const fs = require("node:fs");
+const path = require("node:path");
 
-test("close/reopen reuses episode context while traits and creativity remain per-request; changed, expired and deleted files refresh", async () => {
-  let now = Date.parse("2026-12-08T00:00:00Z"), uploads = 0;
-  const fixed = { pinned: true, text: "기존 고정 기억" };
-  const local = { legacyMemory: fixed }, remote = new Map(), wires = [];
-  const storage = { async get(key) { return { [key]: structuredClone(local[key]) }; },
-    async set(value) { Object.assign(local, structuredClone(value)); } };
-  let apiKey = "test-google-reference-key-one";
-  const chromeApi = { permissions: { async contains() { return true; } }, storage: { local: storage,
-    session: { async get(key) { assert.equal(key, Settings.keyStorageKey("google")); return { [key]: apiKey }; } } } };
-  const fetchImpl = async (url, options) => {
-    wires.push({ url, options });
-    if (url.endsWith("/upload/v1beta/files")) return new Response("", { headers: {
-      "x-goog-upload-url": "https://generativelanguage.googleapis.com/upload/v1beta/files?upload_id=unit-test"
-    } });
-    if (url.includes("upload_id=")) {
-      uploads++;
-      const content = Buffer.from(options.body), name = `files/context-${uploads}`;
-      const file = { name, uri: `https://generativelanguage.googleapis.com/v1beta/${name}`, state: "ACTIVE", mimeType: "text/plain",
-        sha256Hash: Buffer.from(createHash("sha256").update(content).digest("hex")).toString("base64"),
-        sizeBytes: String(content.byteLength), expirationTime: new Date(now + 48 * 3600000).toISOString() };
-      remote.set(name, { file, content: content.toString("utf8"), key: options.headers["x-goog-api-key"] });
-      return Response.json({ file });
-    }
-    if (options.method === "GET") {
-      const entry = remote.get(new URL(url).pathname.replace("/v1beta/", ""));
-      if (!entry) return new Response("{}", { status: 404 });
-      assert.equal(entry.key, options.headers["x-goog-api-key"]);
-      return Response.json(entry.file);
-    }
-    assert.equal(url, Api.ENDPOINT);
-    const body = JSON.parse(options.body), parts = body.contents[0].parts;
-    const entry = remote.get(new URL(parts[0].fileData.fileUri).pathname.replace("/v1beta/", ""));
-    const context = JSON.parse(entry.content), concept = context.references.find(ref => ref.id === "concept").text;
-    const episode = context.references.find(ref => ref.id === "episode").text;
-    assert.equal(options.body.includes(concept), false);
-    assert.equal(options.body.includes(episode), false);
-    assert.equal(Object.hasOwn(context, "creativity"), false);
-    const count = body.generationConfig.responseJsonSchema.properties.candidates.minItems;
-    const requestId = body.generationConfig.responseJsonSchema.properties.requestId.enum[0];
-    const result = { schemaVersion: 1, requestId, worldSummary: concept, castSummary: "경비대장", unknowns: [],
-      candidates: Array.from({ length: count }, (_, i) => ({ id: `kind-${i}`, title: "기록관", target: "신중한 기록관",
-        appearance: "짧은 머리", personality: "신중함", ability: "문서 감별에는 시간이 필요함", scene: "기록실", constraints: "마법 제외",
-        rationale: "에피소드의 분실 장부를 조사하는 인물로 참여함", sourceIds: ["episode"], uncertainties: ["새 인물"] })) };
-    return Response.json({ candidates: [{ finishReason: "STOP", content: { parts: [{ text: JSON.stringify(result) }] } }] });
-  };
-  const openPage = () => Service.createService({ chromeApi,
-    client: Api.createClient({ fetchImpl }),
-    contextStore: Files.createStore({ storage, fetchImpl, cryptoImpl: webcrypto, now: () => now }) });
-  const input = { fields: { episode: "새벽 부두에서 분실 장부를 찾는 경비대장을 만난다.", concept: "오직 증기로 움직이는 새벽 항구", character: "도시 경비대장", target: "첫 번째 인물" }, creativity: "faithful", reuseContext: true };
-  const first = await openPage().recommend(input);
-  assert.equal(first.context.reused, false); assert.equal(uploads, 1);
-  input.fields.target = "두 번째 인물";
-  input.creativity = "expansive";
-  const reopened = await openPage().recommend(input);
-  assert.equal(reopened.context.reused, true); assert.equal(uploads, 1);
-  assert.equal(reopened.response.worldSummary, input.fields.concept);
-  assert.match(wires.at(-1).options.body, /두 번째 인물/);
-  assert.doesNotMatch(wires.at(-1).options.body, /첫 번째 인물/);
-  assert.match(wires.at(-1).options.body, /expansive/);
-  assert.notEqual(first.requestId, reopened.requestId);
-  input.fields.episode = "저녁 창고에서 분실 장부의 단서를 발견하고 경비대장에게 전달한다.";
-  assert.equal((await openPage().recommend(input)).context.reused, false); assert.equal(uploads, 2);
-  assert.ok([...remote.values()].at(-1).content.includes(input.fields.episode));
-  input.fields.concept = "오직 바람으로 움직이는 저녁 항구";
-  assert.equal((await openPage().recommend(input)).context.reused, false); assert.equal(uploads, 3);
-  now += 49 * 3600000;
-  assert.equal((await openPage().recommend(input)).context.reused, false); assert.equal(uploads, 4);
-  remote.clear();
-  assert.equal((await openPage().recommend(input)).context.reused, false); assert.equal(uploads, 5);
-  apiKey = "test-google-reference-key-two";
-  assert.equal((await openPage().recommend(input)).context.reused, false); assert.equal(uploads, 6);
-  assert.deepEqual(local.legacyMemory, fixed);
-  assert.equal(JSON.stringify(local).includes("test-google-reference-key"), false);
-  assert.equal(JSON.stringify(local).includes(input.fields.concept), false);
-  assert.equal(JSON.stringify(local).includes(input.fields.episode), false);
-  assert.ok(wires.every(wire => wire.options.credentials === "omit" && wire.options.redirect === "error"));
+test("manual handoff preserves all five long lorebooks in a detached JSON file after reopening the cache", async () => {
+  const fields = { episode: "축제 전날, 기록관과 처음 만난다.", character: "첫 방문자", target: "지도 제작자" };
+  const sources = Array.from({ length: 5 }, (_, i) => ({ label: "설정집 " + (i + 1), url: "https://zeta-ai.io/ko/lorebooks/source-" + i }));
+  const lorebooks = sources.map(({ url, label }, i) => ({ url, title: label, text: "지도".repeat(16000) + i }));
+  const data = {};
+  const storage = { async set(values) { Object.assign(data, structuredClone(values)); },
+    async get(key) { return { [key]: structuredClone(data[key]) }; } };
+  await Context.createStore({ storage }).save({ fields: { concept: "", worldbook: "", ...fields }, sources, lorebooks });
+  const { context } = await Context.createStore({ storage }).load();
+  assert.equal(context.fields.target, undefined);
+  const request = Design.buildRequest(context.fields, { sources: context.sources, lorebooks: context.lorebooks });
+  assert.deepEqual(Object.keys(data), [Context.STORAGE_KEY]);
+  assert.equal(request.requiresContextFile, true);
+  assert.equal(request.text, request.fileRequestText);
+  const { kind, references } = JSON.parse(request.contextText);
+  assert.equal(kind, "zeta-character-context");
+  for (const book of lorebooks) assert.equal(references.find(item => item.url === book.url).text, book.text);
+});
+
+test("distribution excludes AI origins, credentials, remote upload code and generation controls", () => {
+  const root = path.join(__dirname, "../extension");
+  const read = file => fs.readFileSync(path.join(root, file), "utf8");
+  const manifest = JSON.parse(read("manifest.json"));
+  assert.deepEqual(manifest.permissions, ["storage", "downloads"]);
+  assert.deepEqual(manifest.optional_host_permissions ?? [], []);
+  assert.deepEqual(manifest.host_permissions ?? [], []);
+  assert.deepEqual(manifest.optional_permissions ?? [], []);
+  assert.match(manifest.content_security_policy.extension_pages, /connect-src 'self' https:\/\/image\.zeta-ai\.io(?:;|$)/);
+  const assets = [...fs.readdirSync(root), ...fs.readdirSync(path.join(root, "src")).map(name => "src/" + name)];
+  for (const file of assets.filter(name => /\.(?:js|html|json)$/.test(name))) {
+    assert.doesNotMatch(read(file), /generativelanguage\.googleapis\.com|api\.openai\.com|x-goog-api-key|chrome\.permissions\.request|ZETA_IMAGE_KEY_|ZETA_IMAGE_SETTINGS_(?:GET|SAVE)|ZetaCharacterDesignService|ZetaImageRequestService|ZetaCharacterContextFiles|ZetaImageSettingsCore|type="password"/i, file);
+  }
+  const html = read("options.html");
+  for (const old of ["api-key", "generation-form", "recommend-design-api", "design-reuse-context", "workspace-settings"]) assert.ok(!html.includes('id="' + old + '"'), old);
+  const ids = new Set(Array.from(html.matchAll(/\sid="([^"]+)"/g), match => match[1]));
+  for (const match of html.matchAll(/(?:aria-controls|aria-labelledby|aria-describedby|for)="([^"]+)"/g)) {
+    for (const id of match[1].split(/\s+/)) assert.ok(ids.has(id), "Broken control reference " + id);
+  }
+  for (const id of ["build-design-request", "copy-design-request", "parse-design-response", "build-design-revision", "apply-design-revision", "copy-local-prompt", "copy-edited-prompt", "copy-profile-contact", "export-character-json", "export-character-txt"]) {
+    assert.ok(ids.has(id), id);
+  }
 });

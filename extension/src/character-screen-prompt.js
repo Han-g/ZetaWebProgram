@@ -53,7 +53,7 @@
             links.forEach((url, index) => sources.push({ label: `연결된 설정집 ${index + 1}`, url }));
           }
           warnings.push(LINK_ONLY_NOTICE);
-          warnings.push("링크 본문과 접근 가능 여부는 확인하지 않았습니다. 현재 API 연결은 링크 내용을 자동으로 열람하지 않습니다. 반드시 반영할 규칙은 직접 입력해 주세요.");
+          warnings.push("링크 본문과 접근 가능 여부는 확인하지 않았습니다. 외부 AI가 링크를 열지 못할 수 있습니다. 반드시 반영할 규칙은 직접 입력해 주세요.");
         }
         // Keep the asynchronous handoff guarded against re-entrant requests and SPA changes.
         await Promise.resolve();

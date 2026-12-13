@@ -2,8 +2,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const Loader = require("../extension/src/profile-image-loader.js");
-const Images = require("../extension/src/image-api-core.js");
-const Settings = require("../extension/src/image-settings-core.js");
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1cAAAAASUVORK5CYII=";
 const metadata = { url: "https://image.zeta-ai.io/profile-image/plot-a/character-a/image-a.png?w=828&q=75&f=webp",
   sourceUrl: "https://zeta-ai.io/ko/plots/plot-a/profile", label: "테스트 캐릭터 · 프로필 이미지 1" };
@@ -85,16 +83,15 @@ test("redirected or substituted resources are refused and errors do not reveal r
   assert.equal(Loader.safeError(new Error("secret remote URL")).message.includes("secret"), false);
 });
 
-test("automatically downloaded bytes are attached to actual provider request bodies without a selected file", async () => {
+test("preview and clipboard use the same bounded local decoder for the downloaded photo", async () => {
   const loaded = await Loader.createLoader({ fetchImpl: async () => response(), decodeImage: dimensions }).load(metadata);
-  for (const provider of Settings.PROVIDERS) {
-    const built = Images.buildGenerationRequest({ providerId: provider.id, modelId: provider.models[0].id,
-      operation: "reference", prompt: "새 캐릭터는 별도로 지정하고 이 이미지는 화풍 참고로 사용한다.",
-      referenceImage: { mimeType: loaded.mimeType, dataBase64: loaded.dataBase64 } }, "test-key-not-real-12345");
-    const body = JSON.parse(built.body);
-    if (provider.id === "openai") assert.equal(body.images[0].image_url, `data:image/png;base64,${png}`);
-    else assert.deepEqual(body.input[1], { type: "image", mime_type: "image/png", data: png });
-  }
+  assert.deepEqual(Buffer.from(Loader.decodeProfileBytes(loaded)), Buffer.from(png, "base64"));
+  for (const [image, code] of [
+    [{ ...loaded, dataBase64: png + "    " }, "FORMAT"],
+    [{ ...loaded, dataBase64: "A".repeat(4 * Math.ceil(Loader.MAX_BYTES / 3) + 4) }, "SIZE"],
+    [{ ...loaded, mimeType: "image/jpeg" }, "FORMAT"],
+    [{ ...loaded, mimeType: "image/svg+xml" }, "FORMAT"]
+  ]) assert.throws(() => Loader.decodeProfileBytes(image), { code });
 });
 
 test("the observed plot-cover-image URL is loadable with the same public-only boundary", async () => {

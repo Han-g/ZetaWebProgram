@@ -72,7 +72,7 @@ test("portable JSON and exact TXT use versioned schemas and a fixed safe downloa
   assert.match(document.imagePrompt, /첨부[\s\S]*요청/);
   assert.deepEqual(document.profileImages, []);
   assert.equal(document.selectedDesign, null);
-  assert.match(document.referenceNotice, /이미지 파일이나 API 첨부 상태를 포함하지 않/);
+  assert.match(document.referenceNotice, /이미지 파일은 포함하지 않/);
 });
 
 test("advisory-length overflow exports full source, required image instructions and final prompt unchanged", () => {
@@ -125,7 +125,7 @@ test("link-only lorebooks export every URL and a body-not-collected notice with 
   const document = Export.createFiles(input, metadata).document;
   assert.equal(document.fields.worldbook, worldbook);
   assert.deepEqual(document.sources.map(source => source.url), sources.map(source => source.url));
-  assert.match(document.lorebookNotice, /링크만 수집하며 본문을 자동으로 읽지 않/);
+  assert.match(document.lorebookNotice, /설정집 링크.*참고 자료 JSON/);
   assert.match(document.lorebookNotice, /사용자가 직접 제공한 텍스트/);
   for (const source of sources) assert.ok(document.imagePrompt.includes(source.url));
   assert.equal(document.imagePrompt.includes("직접 작성한 추가 규칙"), false);

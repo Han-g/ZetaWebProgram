@@ -102,8 +102,8 @@
       kind: "zeta-character-design", schemaVersion: SCHEMA_VERSION, exportedAt, extensionVersion,
       fields, recommendation, selectedDesign, sources, creativity,
       profileImages: normalizeImages(value.profileImages ?? [], sources),
-      referenceNotice: "프로필 이미지는 수집한 공개 URL 목록입니다. 이미지 파일이나 API 첨부 상태를 포함하지 않으며 링크 자동 열람을 보장하지 않습니다.",
-      lorebookNotice: "설정집은 링크만 수집하며 본문을 자동으로 읽지 않습니다. fields.worldbook에는 수집한 링크·안내와 사용자가 직접 제공한 텍스트가 들어갈 수 있습니다. 링크의 본문이나 그 열람 여부를 이 파일이 증명하지 않으며, 현재 API는 링크 본문을 자동으로 읽지 않습니다.",
+      referenceNotice: "프로필 이미지는 수집한 공개 URL 목록입니다. 이미지 파일은 포함하지 않으며 링크 자동 열람을 보장하지 않습니다.",
+      lorebookNotice: "fields.worldbook에는 설정집 링크와 안내 또는 사용자가 직접 제공한 텍스트가 들어갈 수 있습니다. 읽어온 설정집 본문이 필요하면 추천 요청문의 참고 자료 JSON을 따로 저장하세요. 외부 AI는 링크의 본문을 읽지 못할 수 있습니다.",
       imagePrompt: value.imagePrompt
     };
     const prefix = `ZetaWebProgram/characters/zeta-character-${exportedAt.replace(/[:.]/g, "-")}`;

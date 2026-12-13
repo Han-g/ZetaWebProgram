@@ -10,15 +10,11 @@
     "64": "icons/icon-64.png",
     "128": "icons/icon-128.png"
   },
-  "description": "제타 캐릭터와 설정집을 읽어 새 캐릭터를 설계하고, 프롬프트를 내보내거나 API로 이미지를 생성합니다.",
+  "description": "제타의 에피소드와 설정집으로 캐릭터를 설계하고, 외부 AI용 요청문과 참고 이미지를 복사하거나 프로필을 작성합니다.",
   "minimum_chrome_version": "102",
   "permissions": [
     "storage",
     "downloads"
-  ],
-  "optional_host_permissions": [
-    "https://api.openai.com/*",
-    "https://generativelanguage.googleapis.com/*"
   ],
   "background": {
     "service_worker": "src/background.js"
@@ -57,5 +53,8 @@
       "run_at": "document_idle",
       "all_frames": true
     }
-  ]
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'self' https://image.zeta-ai.io"
+  }
 }

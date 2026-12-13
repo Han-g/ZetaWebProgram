@@ -1,4 +1,4 @@
-/* Source-only continuity for Gemini file references. Never stores a character draft or credentials. */
+/* Local cache for the last imported reference material. Never stores a character draft or credentials. */
 (function (root, factory) {
   const common = typeof module === "object" && module.exports;
   const api = factory(common ? require("./character-prompt-core.js") : root.ZetaCharacterPromptCore,

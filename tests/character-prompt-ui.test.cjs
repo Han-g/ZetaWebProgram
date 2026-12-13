@@ -30,20 +30,17 @@ class Element {
   set innerHTML(_) { throw new Error("User input must never be interpreted as HTML"); }
 }
 
-function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, designService, profile = false,
+function setup({ clipboardFailure = false, core = Core, recommendation = Recommendation, design = Design, profile = false,
   download, exportCore = Export, contextStore, draftStore, hash = "", workspace = false } = {}) {
   const el = Object.fromEntries([...html.matchAll(/\bid="([^"]+)"/g)].map(([, id]) => [id, new Element(id)]));
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bhidden\b[^>]*>/g)) el[id].hidden = true;
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bdisabled\b[^>]*>/g)) el[id].disabled = true;
   for (const [, id] of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*\bchecked\b[^>]*>/g)) el[id].checked = true;
-  el["image-prompt"].disabled = false; // Normal tests model options.js after its settings load.
   el["workflow-mode"].value = "image";
   if (el["design-count"]) el["design-count"].value = "3";
   if (el["design-creativity"]) el["design-creativity"].value = "balanced";
-  if (designService) for (const id of ["recommend-design-api", "cancel-design-api", "design-api-status", "design-api-fallback"]) el[id] ??= new Element(id);
   const windowListeners = {};
-  const state = { copied: [], paidSubmissions: 0, inputEvents: 0, imageImports: [], downloads: [], blobs: [], revoked: [], workspaceModes: [], workspaceOpens: [] };
-  el["generation-form"].addEventListener("submit", () => { state.paidSubmissions++; });
+  const state = { copied: [], networkCalls: 0, inputEvents: 0, imageImports: [], downloads: [], blobs: [], revoked: [], workspaceModes: [], workspaceOpens: [] };
   el["image-prompt"].addEventListener("input", () => { state.inputEvents++; });
   const context = {
     ZetaCharacterPromptCore: core,
@@ -53,7 +50,6 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
     ZetaCharacterProfileCore: require("../extension/src/character-profile-core.js"),
     ZetaCharacterPromptExportCore: exportCore,
     ZetaCharacterTraitsCore: Traits,
-    ZetaCharacterDesignService: designService,
     ZetaCharacterContextStore: contextStore,
     ZetaCharacterDraftStore: draftStore,
     ZetaCharacterWorkspaceUI: workspace ? {
@@ -68,14 +64,13 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
       static revokeObjectURL(url) { state.revoked.push(url); }
     },
     Blob,
-    AbortController,
     addEventListener(type, listener) { (windowListeners[type] ??= []).push(listener); },
     navigator: { clipboard: { async writeText(text) {
       if (clipboardFailure) throw new Error("Clipboard not permitted");
       state.copied.push(text);
     } } },
     Event: class Event { constructor(type, options = {}) { this.type = type; Object.assign(this, options); } },
-    fetch() { throw new Error("Local mode must never call an API"); }
+    fetch() { state.networkCalls++; throw new Error("Local tools must not make network requests"); }
     // No keys or storage exist in this context. Optional Chrome only accepts a local download.
   };
   if (download) context.chrome = {
@@ -123,14 +118,13 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
 
 test("local prompt generation works without Chrome, credentials or provider permission", () => {
   const { el, state, build } = setup();
-  el["image-prompt"].disabled = true; // The independent API settings screen may still be loading.
   build();
   assert.equal(el["image-workflow"].hidden, true);
   assert.equal(el["prompt-workflow"].hidden, false);
   assert.equal(el["local-prompt-result"].hidden, false);
   assert.match(el["local-prompt-output"].value, /마법이 금지된 도시의 기록관/);
   assert.equal(el["copy-local-prompt"].disabled, false);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
 });
 
 test("pre-generation budget predicts the exact local recommendation without changing inputs or generating output", () => {
@@ -149,7 +143,7 @@ test("pre-generation budget predicts the exact local recommendation without chan
   for (const key of ["appearance", "personality", "ability"]) assert.equal(h.el[`recommendation-${key}`].value, "");
   assert.equal(h.el["local-prompt-output"].value, "");
   assert.deepEqual(currentDesignFields(h), before);
-  assert.equal(h.state.downloads.length, 0); assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.downloads.length, 0); assert.equal(h.state.networkCalls, 0);
   h.fire("local-prompt-form", "submit");
   assert.equal(h.el["local-prompt-output"].value, expected.prompt);
   assert.equal(h.el["local-prompt-output"].value.length, expected.totalChars);
@@ -184,7 +178,7 @@ test("15001 chars warns but still generates, copies and exports unchanged; 15000
   assert.equal(JSON.parse(await h.state.blobs[1].blob.text()).imagePrompt, output);
   h.fire("apply-local-prompt", "click");
   assert.equal(h.el["image-prompt"].value, output);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
   h.fire("prompt-concept", "input", concept.slice(1));
   assert.equal(h.el["prompt-budget-total"].textContent, "총 15,000 / 15,000자 · 0자 남음");
   h.fire("local-prompt-form", "submit");
@@ -210,7 +204,7 @@ test("invalid fields and stale edited recommendations show an uncomputed reason 
   assert.equal(h.el["recommendation-ability"].value.length, 601);
 });
 
-test("applying a prompt updates the image input and mode without submitting a paid request", () => {
+test("applying a prompt updates the image input and mode without a network request", () => {
   const { el, state, fire, build } = setup({ workspace: true });
   build();
   fire("apply-local-prompt", "click");
@@ -219,10 +213,10 @@ test("applying a prompt updates the image input and mode without submitting a pa
   assert.equal(el["image-workflow"].hidden, false);
   assert.equal(el["prompt-workflow"].hidden, true);
   assert.equal(state.inputEvents, 1);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
   assert.equal(state.workspaceModes.at(-1), "image");
   assert.equal(state.workspaceOpens.at(-1), "image");
-  assert.match(el["workflow-status"].textContent, /생성 버튼을 별도로/);
+  assert.match(el["workflow-status"].textContent, /직접 편집한 뒤 복사/);
 });
 
 test("existing image text is preserved until an explicitly labeled replacement action", () => {
@@ -230,7 +224,7 @@ test("existing image text is preserved until an explicitly labeled replacement a
   fire("image-prompt", "input", "이미 작성한 요청문");
   build();
   assert.equal(el["image-prompt"].value, "이미 작성한 요청문");
-  assert.equal(el["apply-local-prompt"].textContent, "기존 API 이미지 요청문 교체");
+  assert.equal(el["apply-local-prompt"].textContent, "기존 이미지 요청문 교체");
   fire("apply-local-prompt", "click");
   assert.notEqual(el["image-prompt"].value, "이미 작성한 요청문");
 });
@@ -280,7 +274,7 @@ test("character exports start only on explicit clicks and contain exact generate
   assert.equal(document.imagePrompt, h.el["local-prompt-output"].value);
   assert.equal(document.extensionVersion, "0.23.0");
   assert.equal(document.selectedDesign, null);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
   assert.deepEqual(h.state.revoked, ["blob:export-0", "blob:export-1"]);
 });
 
@@ -396,16 +390,20 @@ test("source storage boundary stays intact and is rejected without silently trun
   assert.match(el["local-prompt-status"].textContent, /하나 이상/);
 });
 
-test("active image requests keep their cancel control visible by blocking workflow switches", () => {
-  const { el, fire, state } = setup({ workspace: true });
-  el["generation-form"].attributes["aria-busy"] = "true";
-  el["cancel-request"].disabled = false;
-  fire("workflow-mode", "change", "prompt");
-  assert.equal(el["workflow-mode"].value, "image");
-  assert.equal(el["image-workflow"].hidden, false);
-  assert.equal(el["prompt-workflow"].hidden, true);
-  assert.match(el["workflow-status"].textContent, /완료하거나 취소/);
-  assert.equal(state.workspaceModes.at(-1), "image", "navigation follows the accepted mode, not the rejected selection");
+test("request copying and local edits remain available without generation controls or direct AI services", async () => {
+  const h = setup({ workspace: true });
+  for (const id of ["generation-form", "cancel-request", "api-key", "design-reuse-context", "recommend-design-api"]) {
+    assert.equal(h.el[id], undefined, id);
+  }
+  const { response, request } = prepareDesign(h);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.equal(h.state.copied[0], request.text);
+  parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-ability", "input", "지도 복원");
+  h.fire("apply-design-candidate", "click");
+  assert.match(h.el["prompt-target"].value, /지도 복원/);
+  assert.equal(h.el["design-revision-result"].hidden, true);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("applying waits for the image screen to be available and preserves existing content", () => {
@@ -416,11 +414,11 @@ test("applying waits for the image screen to be available and preserves existing
   fire("apply-local-prompt", "click");
   assert.equal(el["image-prompt"].value, "보존할 요청문");
   assert.equal(el["workflow-mode"].value, "prompt");
-  assert.match(el["local-prompt-status"].textContent, /작업이 끝난 뒤/);
-  assert.equal(state.paidSubmissions, 0);
+  assert.match(el["local-prompt-status"].textContent, /프롬프트를 복사/);
+  assert.equal(state.networkCalls, 0);
 });
 
-test("a missing local module reports a recoverable load error without affecting API controls", () => {
+test("a missing local module reports a recoverable load error without affecting manual editing", () => {
   const { el, fire } = setup({ core: null });
   assert.equal(el["build-local-prompt"].disabled, true);
   fire("workflow-mode", "change", "prompt");
@@ -435,7 +433,7 @@ function importedContext(overrides = {}) {
     warnings: ["읽은 시점의 공개 설정입니다."], createdAt: 1796490000000, ...overrides, fields: { episode: "항구에서 기록관을 만난다.", concept: "불러온 도시", worldbook: "기계 없는 세계", character: "기존 상대: 은빛 눈", ...overrides.fields } };
 }
 
-test("settings import fills reference fields and opens prompt mode without generating or charging", () => {
+test("settings import fills reference fields and opens prompt mode without automatic requests", () => {
   const { el, state, importContext } = setup();
   const data = importedContext();
   assert.equal(importContext(data), true);
@@ -448,7 +446,7 @@ test("settings import fills reference fields and opens prompt mode without gener
   assert.equal(el["character-import-sources"].children.length, 1);
   assert.match(el["character-import-time"].textContent, /읽은 시각/);
   assert.match(el["character-import-warnings"].textContent, /공개 설정/);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
   assert.deepEqual(state.copied, []);
 });
 
@@ -463,7 +461,7 @@ test("a standalone link-only lorebook can generate a prompt without treating its
   assert.match(el["recommendation-appearance"].value, /시대는 새로 확정하지 않는다/);
   assert.match(el["recommendation-warnings"].textContent, /세계관 본문이 없어/);
   assert.match(el["prompt-worldbook-count"].textContent, /본문 미수집/);
-  assert.match(el["local-prompt-status"].textContent, /API는 링크 본문을 읽지 않습니다/);
+  assert.match(el["local-prompt-status"].textContent, /링크 본문을 읽지 못할 수 있습니다/);
   assert.equal(el["prompt-worldbook"].value, worldbook);
   assert.equal(el["copy-local-prompt"].disabled, false);
 });
@@ -492,7 +490,7 @@ test("five lorebook texts stay local while all six source links survive final ge
   for (const source of sources) assert.equal(output.split(source.url).length - 1, 1);
   fire("apply-local-prompt", "click");
   assert.equal(el["image-prompt"].value, output);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
 });
 
 for (const length of [13048, 40000]) test(`linked ${length}-character lorebook body stays local while all five URLs can be generated, copied and applied`, async () => {
@@ -522,7 +520,7 @@ for (const length of [13048, 40000]) test(`linked ${length}-character lorebook b
   assert.deepEqual(state.copied, [output]);
   fire("apply-local-prompt", "click");
   assert.equal(el["image-prompt"].value, output);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
 });
 
 test("source overflow rejects the entire import instead of truncating links or overwriting drafts", () => {
@@ -576,7 +574,7 @@ test("partial template answers reach recommendations and image prompt without em
   assert.equal(el["prompt-appearance"].value, appearance);
   fire("apply-local-prompt", "click");
   assert.equal(el["image-prompt"].value, output);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
 });
 
 test("reference-only imports cannot generate a final prompt until the new character is specified", () => {
@@ -614,25 +612,8 @@ test("incoming context never overwrites reference drafts or desired traits witho
   assert.equal(el["prompt-concept"].value, "불러온 도시");
 });
 
-test("active image requests defer imports and retain the visible cancel route", () => {
-  const { el, fire, importContext } = setup();
-  el["generation-form"].attributes["aria-busy"] = "true";
-  el["cancel-request"].disabled = false;
-  assert.equal(importContext(importedContext()), false);
-  assert.equal(el["workflow-mode"].value, "image");
-  assert.equal(el["image-workflow"].hidden, false);
-  fire("apply-imported-context", "click");
-  assert.equal(el["prompt-concept"].value, "");
-  el["generation-form"].attributes["aria-busy"] = "false";
-  fire("apply-imported-context", "click");
-  assert.equal(el["prompt-concept"].value, "불러온 도시");
-});
-
-test("initial API settings loading does not delay a fresh local context import", () => {
+test("a fresh import can immediately generate an editable image prompt", () => {
   const { el, state, fire, importContext } = setup();
-  el["generation-form"].attributes["aria-busy"] = "true";
-  el["image-prompt"].disabled = true;
-  el["cancel-request"].disabled = true;
   assert.equal(importContext(importedContext()), true);
   assert.equal(el["character-import-pending"].hidden, true);
   assert.equal(el["workflow-mode"].value, "prompt");
@@ -640,10 +621,9 @@ test("initial API settings loading does not delay a fresh local context import",
   fire("prompt-target", "input", "새로 만들 기록관");
   fire("local-prompt-form", "submit");
   assert.match(el["local-prompt-output"].value, /새로 만들 기록관/);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
   fire("apply-local-prompt", "click");
-  assert.equal(el["image-prompt"].value, "");
-  assert.match(el["local-prompt-status"].textContent, /준비하거나 요청/);
+  assert.equal(el["image-prompt"].value, el["local-prompt-output"].value);
 });
 
 test("imported long source text stays intact and unsafe source links are not rendered", () => {
@@ -677,7 +657,7 @@ test("one final generation click creates and includes all recommendations withou
     assert.ok(el["local-prompt-output"].value.includes(recommended.trim()));
   }
   assert.match(el["local-prompt-output"].value, /https:\/\/zeta-ai\.io\/ko\/plots\/12345678-1234-4123-8123-123456789abc\/profile/);
-  assert.equal(state.paidSubmissions, 0);
+  assert.equal(state.networkCalls, 0);
   assert.deepEqual(state.copied, []);
 });
 
@@ -785,7 +765,7 @@ test("applying source context sends only valid bound profile photos to the image
   assert.equal(h.state.imageImports.length, 1);
   assert.equal(h.state.imageImports[0].images.length, 2);
   assert.equal(h.state.imageImports[0].selectedUrl, alternate.url);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("pending source imports never replace or fetch images until applied, and source removal clears them", () => {
@@ -889,7 +869,7 @@ test("common JSON with 1, 2 or 4 candidates imports, applies and reopens without
     h.fire("apply-design-candidate", "click");
     assert.equal(h.el["prompt-target"].value, appliedTarget(response.candidates[0]));
     assert.equal(h.el["prompt-appearance"].value, "사용자가 고친 붉은 코트");
-    assert.equal(h.state.paidSubmissions, 0);
+    assert.equal(h.state.networkCalls, 0);
     await settle(); await h.flushDraft();
     assert.ok(store.data[DraftStore.STORAGE_KEY], h.el["character-draft-status"].textContent);
     const snapshot = store.data[DraftStore.STORAGE_KEY].snapshot;
@@ -903,7 +883,7 @@ test("common JSON with 1, 2 or 4 candidates imports, applies and reopens without
     assert.equal(reopened.el["apply-design-candidate"].disabled, false);
     assert.equal(reopened.el["design-response-input"].value, raw);
     assert.equal(reopened.el["prompt-target"].value, h.el["prompt-target"].value);
-    assert.equal(reopened.state.paidSubmissions, 0);
+    assert.equal(reopened.state.networkCalls, 0);
   }
 });
 
@@ -989,7 +969,7 @@ test("quote repair is explicit, refreshes cards and summaries, and preserves the
   assert.equal(reopened.el["design-response-input"].value, valid);
   assert.equal(reopened.el["design-world-summary"].textContent, next.worldSummary);
   assert.deepEqual(currentDesignFields(reopened), before);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("paste offers opt-in syntax repair for summary, prose arrays and control characters before the first import", () => {
@@ -1095,7 +1075,7 @@ test("omitted imported summaries preserve the main introduction and cast in imag
 });
 
 test("new recommendation requests require and reveal the episode without discarding imported results", async () => {
-  const calls = [], h = setup({ workspace: true, designService: { createService: () => ({ recommend: input => { calls.push(input); } }) } });
+  const h = setup({ workspace: true });
   const response = commonDesign(), id = Design.parseImportedResponse(JSON.stringify(response)).candidates[0].id;
   parseDesign(h, response); chooseDesign(h, id);
   const card = h.el["design-candidates"].children[0];
@@ -1103,9 +1083,6 @@ test("new recommendation requests require and reveal the episode without discard
   assert.match(h.el["design-status"].textContent, /에피소드 내용/);
   assert.equal(h.el["prompt-episode"].focused, true);
   assert.ok(h.state.workspaceOpens.includes("source"));
-  assert.equal(h.el["design-candidates"].children[0], card);
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(calls.length, 0);
   assert.equal(h.el["design-candidates"].children[0], card);
 });
 
@@ -1133,7 +1110,7 @@ test("working draft reopens AI results, applied character, per-candidate edits, 
   assert.equal(restored.el["profile-draft-name"].value, "별도 이름");
   assert.equal(restored.el["profile-draft-description"].value, "직접 수정한 프로필 설명\n보존");
   assert.equal(restored.el["profile-preview"].hidden, false);
-  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(restored.state.networkCalls, 0);
   assert.equal(restored.state.workspaceModes.at(-1), restored.el["workflow-mode"].value);
   assert.deepEqual(restored.state.workspaceOpens, [], "restoration must not force an unrelated task tab");
   assert.match(restored.el["character-draft-status"].textContent, /^복원됨 · /);
@@ -1157,7 +1134,7 @@ test("long generated prompt restores with its warning and remains copyable witho
   restored.fire("copy-local-prompt", "click"); await settle();
   assert.deepEqual(restored.state.copied, [output]);
   assert.deepEqual(currentDesignFields(restored), currentDesignFields(h));
-  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(restored.state.networkCalls, 0);
   restored.clearOutput("local-prompt-output");
   assert.equal(restored.el["local-prompt-count"].classes.has("error"), false);
 });
@@ -1175,7 +1152,7 @@ test("working draft preserves incomplete AI JSON and invalid custom traits while
   assert.equal(restored.el["trait-height-custom"].value, "아직 정하지 않은 키".repeat(10));
   assert.equal(restored.el["copy-local-prompt"].disabled, true);
   assert.equal(restored.el["apply-design-candidate"].disabled, true);
-  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(restored.state.networkCalls, 0);
 });
 
 test("incoming settings wait for working draft restoration and offer replacement without losing character data", async () => {
@@ -1277,7 +1254,7 @@ test("export preserves the applied candidate, raw references and public image UR
   assert.deepEqual(document.profileImages, data.profileImages);
   assert.equal(document.imagePrompt.includes(data.fields.worldbook), false);
   assert.ok(document.imagePrompt.includes(response.worldSummary));
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("type recommendation request is local, permits blank target templates and retains every lorebook link", async () => {
@@ -1292,7 +1269,7 @@ test("type recommendation request is local, permits blank target templates and r
   assert.deepEqual(h.state.copied, []);
   h.fire("copy-design-request", "click"); await settle();
   assert.deepEqual(h.state.copied, [request.text]);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
   assert.equal(h.el["prompt-target"].value, Core.CHARACTER_TEMPLATES.target);
 });
 
@@ -1333,10 +1310,10 @@ test("review and selection preserve drafts until explicit apply; exact AI recomm
   assert.equal(output.includes(data.fields.character), false);
   assert.equal(output.includes(data.fields.worldbook), false);
   assert.ok(output.includes(data.sources[1].url));
-  assert.equal(h.state.paidSubmissions, 0); assert.deepEqual(h.state.copied, []);
+  assert.equal(h.state.networkCalls, 0); assert.deepEqual(h.state.copied, []);
   h.fire("apply-local-prompt", "click");
   assert.equal(h.el["image-prompt"].value, output);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("changed request inputs and edited response text cannot apply stale type recommendations", async () => {
@@ -1404,7 +1381,7 @@ test("one reviewed response can switch applied candidates without another AI req
   assert.equal(h.el["local-prompt-output"].value.includes(response.candidates[0].target), false);
   assert.equal(h.el["design-request-output"].value, request.text);
   assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
-  assert.equal(h.state.paidSubmissions, 0); assert.deepEqual(h.state.copied, []);
+  assert.equal(h.state.networkCalls, 0); assert.deepEqual(h.state.copied, []);
   h.fire("prompt-target", "input", "선택 이후 사용자가 직접 편집한 인물");
   chooseDesign(h, "candidate-1"); h.fire("apply-design-candidate", "click");
   assert.equal(h.el["apply-design-candidate"].disabled, true);
@@ -1431,13 +1408,8 @@ test("applied type recommendations survive target edits only by explicit keep an
   assert.equal(h.el["local-prompt-output"].value.includes(response.worldSummary), false);
 });
 
-test("candidate apply waits for active image requests and pending imports leave the current request intact", () => {
+test("pending imports leave the current request intact until applied", () => {
   const h = setup(), { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
-  const before = currentDesignFields(h);
-  h.el["generation-form"].attributes["aria-busy"] = "true"; h.el["cancel-request"].disabled = false;
-  h.fire("apply-design-candidate", "click"); assert.deepEqual(currentDesignFields(h), before);
-  assert.match(h.el["design-status"].textContent, /진행 중/);
-  h.el["generation-form"].attributes["aria-busy"] = "false";
   h.importContext(importedContext({ fields: { concept: "아직 적용하지 않은 새 세계관", worldbook: "", character: "" } }));
   assert.equal(h.el["copy-design-request"].disabled, false);
   assert.equal(h.el["apply-design-candidate"].disabled, false);
@@ -1471,7 +1443,7 @@ test("recommended profiles remain separate from cast and all reach copy prompts 
   assert.equal(restored.el["design-response-input"].value, raw);
   assert.equal(restored.el["design-edit-appearance"].value, "사용자가 선택한 붉은 코트");
   assert.equal(restored.el["copy-local-prompt"].disabled, false);
-  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(restored.state.networkCalls, 0);
 });
 
 const martialProfiles = ["공명자", "흑사마녀", "천향신검"].map((name, i) =>
@@ -1495,7 +1467,7 @@ test("all five incomplete replies are flagged, repair is non-destructive and fix
   assert.equal(h.state.copied[0].match(/고유 무공명 누락/g).length, 5);
   assert.deepEqual(currentDesignFields(h), previous);
   assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
   response.candidates.forEach((candidate, i) => {
     candidate.target += "\n경지: 화경\n별호: " + ["묵로객", "벽운자", "청운객", "백로선", "오월객"][i];
     candidate.ability = ["운무귀적결", "벽운심법", "청운보", "백로귀결", "오월귀심공"][i] + " — 원리와 한계";
@@ -1586,64 +1558,44 @@ test("type request clipboard fallback preserves the request and missing design m
   missing.build(); assert.ok(missing.el["local-prompt-output"].value);
 });
 
-function fakeDesignService(recommend, revise = revisionApiResult) {
-  const calls = [], revisionCalls = [];
-  return { calls, revisionCalls, createService: () => ({ recommend(value) { calls.push(value); return recommend(value); },
-    revise(value) { revisionCalls.push(value); return revise(value); } }),
-    safeError: error => ({ code: error?.code || "NETWORK", message: error?.code === "KEY_REQUIRED"
-      ? "Google API 키를 먼저 등록해 주세요." : "추천 요청을 처리하지 못했습니다." }) };
+// Simulate a user pasting the external model's response to the exact visible request.
+function externalRevision(h) {
+  assert.equal(h.el["build-design-revision"].hidden, false);
+  assert.equal(h.el["build-design-revision"].disabled, false);
+  h.fire("build-design-revision", "click");
+  assert.equal(h.el["design-revision-result"].hidden, false, h.el["design-status"].textContent);
+  const [instructions, schema] = h.el["design-revision-request"].value.split("--- 응답 JSON 형식 ---");
+  const { name, locked } = JSON.parse(instructions.trim().split("\n\n").at(-1));
+  const response = JSON.parse(schema.trim().split("\n\n")[0]);
+  const [candidate] = response.candidates;
+  candidate.target = `이름: ${name}\n역할·직업: 수정한 능력을 연구하는 실습생\n성격·말투: ${candidate.personality}\n대화 상대와의 관계: 실습을 도와주는 선배와 협력한다.\n능력·특기: ${candidate.ability}\n목표·배경: 새 능력을 안전하게 사용할 수 있도록 훈련한다.`;
+  candidate.scene = locked.scene ?? "안전한 훈련장에서 연습하는 모습";
+  candidate.rationale = "수정한 성격·능력에 맞춰 역할과 배경을 정리했다.";
+  return response;
 }
-function revisionApiResult(value) {
-  const request = Design.buildRevisionRequest(value.fields, { sources: value.sources, count: value.count, creativity: value.creativity,
-    fieldModes: value.fieldModes, profileMode: value.profileMode, priorSuggestions: value.priorSuggestions }, value.response, value.id, value.edits);
-  const candidate = Design.candidateForEditing(value.response, value.id, value.edits);
-  const response = { ...value.response, requestId: request.requestId, candidates: [{ ...candidate,
-    target: `이름: ${request.revision.name}\n역할·직업: 수정한 능력을 연구하는 실습생\n성격·말투: ${candidate.personality}\n대화 상대와의 관계: 실습을 도와주는 선배와 협력한다.\n능력·특기: ${candidate.ability}\n목표·배경: 새 능력을 안전하게 사용할 수 있도록 훈련한다.`,
-    scene: request.revision.locked.scene ?? "안전한 훈련장에서 연습하는 모습",
-    rationale: "수정한 성격·능력에 맞춰 역할과 배경을 정리했다."
-  }] };
-  for (const result of response.candidates) Object.assign(result, request.manualFields || {});
-  return { requestId: request.requestId, text: JSON.stringify(response), response };
+function importRevision(h, result = externalRevision(h)) {
+  h.fire("design-revision-response", "input", JSON.stringify(result));
+  assert.equal(h.el["apply-design-revision"].disabled, false);
+  h.fire("apply-design-revision", "click");
 }
-function apiResult(value) {
-  const request = Design.buildRequest(value.fields, { sources: value.sources, count: value.count, creativity: value.creativity,
-    fieldModes: value.fieldModes, profileMode: value.profileMode, priorSuggestions: value.priorSuggestions });
-  const response = recommendationResponse(request);
-  for (const candidate of response.candidates) Object.assign(candidate, request.manualFields || {});
-  return { requestId: request.requestId, text: JSON.stringify(response), response };
-}
+
 function deferred() {
   let resolve, reject;
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
 
-test("Gemini recommendation loads 3 or 5 candidates for explicit review and apply without auto-generating images", async () => {
+test("3 or 5 pasted candidates remain pending until an explicit selection and application", () => {
   for (const count of [3, 5]) {
-    const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service });
-    h.importContext(importedContext()); h.fire("prompt-target", "input", "기존에 작성한 새 인물");
-    h.fire("design-count", "change", String(count));
-    const before = currentDesignFields(h);
-    h.fire("recommend-design-api", "click");
-    assert.equal(h.el["design-request-result"].hidden, false);
-    assert.equal(h.el["copy-design-request"].disabled, false);
-    assert.equal(h.el["recommend-design-api"].disabled, true);
-    h.fire("recommend-design-api", "click");
-    await settle();
-    assert.equal(service.calls.length, 1);
-    assert.equal(service.calls[0].count, count);
-    assert.equal(h.el["recommend-design-api"].disabled, false);
-    assert.equal(h.el["cancel-design-api"].disabled, true);
-    assert.equal(h.el["design-results"].hidden, false);
+    const h = setup(), { response } = prepareDesign(h, importedContext(), count);
+    parseDesign(h, response);
     assert.equal(h.el["design-candidates"].children.length, count);
-    assert.deepEqual(currentDesignFields(h), before);
     assert.equal(h.el["apply-design-candidate"].disabled, true);
     chooseDesign(h); h.fire("apply-design-candidate", "click");
-    const response = JSON.parse(h.el["design-response-input"].value);
     assert.equal(h.el["prompt-target"].value, appliedTarget(response.candidates[0]));
     h.fire("local-prompt-form", "submit");
     assert.ok(h.el["local-prompt-output"].value.includes(response.candidates[0].personality));
-    assert.equal(h.state.paidSubmissions, 0);
+    assert.equal(h.state.networkCalls, 0);
     assert.deepEqual(h.state.copied, []);
   }
 });
@@ -1657,7 +1609,7 @@ function fakeContextStore(initial = null) {
   }) };
 }
 
-test("an applied import is cached without an API key and reopens as references with no character draft", async () => {
+test("an applied import is cached locally and reopens as references with no character draft", async () => {
   const store = fakeContextStore(), first = setup({ contextStore: store });
   await settle();
   assert.match(first.el["design-context-status"].textContent, /빈 화면/);
@@ -1679,7 +1631,7 @@ test("an applied import is cached without an API key and reopens as references w
   assert.equal(reopened.state.imageImports[0].images[0].url, photo.url);
   assert.equal(reopened.state.imageImports[0].selectedUrl, photo.url);
   assert.deepEqual(Object.keys(store.state.saved.context.profileImages[0]), ["url", "sourceUrl", "label"]);
-  assert.equal(reopened.state.paidSubmissions, 0);
+  assert.equal(reopened.state.networkCalls, 0);
   assert.equal(store.state.writes.length, 1);
 });
 
@@ -1725,7 +1677,7 @@ test("six button groups and other inputs merge into copied recommendations witho
   assert.equal(h.el["trait-gender-female"].getAttribute("aria-pressed"), "true");
   assert.equal(h.el["trait-gender-unset"].getAttribute("aria-pressed"), "false");
   assert.match(h.el["prompt-appearance-count"].textContent, /버튼으로 선택한 조건 포함/);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("switching and clearing basic conditions removes hidden custom text but preserves manual content", () => {
@@ -1745,8 +1697,8 @@ test("switching and clearing basic conditions removes hidden custom text but pre
   h.fire("build-design-request", "click"); assert.equal(h.el["design-request-output"].value.includes(Traits.BLOCK_LABEL), false);
 });
 
-test("empty and overlong other inputs cannot copy stale requests, call Gemini or generate a prompt", async () => {
-  const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service });
+test("empty and overlong other inputs cannot copy stale requests, or generate a prompt", async () => {
+  const h = setup();
   h.importContext(importedContext()); h.fire("prompt-target", "input", "성인 기록관");
   h.fire("build-design-request", "click"); h.fire("local-prompt-form", "submit");
   const original = h.el["local-prompt-output"].value;
@@ -1754,9 +1706,9 @@ test("empty and overlong other inputs cannot copy stale requests, call Gemini or
   for (const value of ["", "가".repeat(81)]) {
     h.fire("trait-age-custom", "input", value);
     assert.equal(h.el["character-traits-error"].hidden, false);
-    for (const id of ["copy-design-request", "build-design-request", "recommend-design-api", "copy-local-prompt", "apply-local-prompt"]) assert.equal(h.el[id].disabled, true, id);
-    h.fire("recommend-design-api", "click"); h.fire("local-prompt-form", "submit"); h.fire("copy-design-request", "click"); await settle();
-    assert.equal(service.calls.length, 0); assert.equal(h.state.copied.length, 0);
+    for (const id of ["copy-design-request", "build-design-request", "copy-local-prompt", "apply-local-prompt"]) assert.equal(h.el[id].disabled, true, id);
+    h.fire("local-prompt-form", "submit"); h.fire("copy-design-request", "click"); await settle();
+    assert.equal(h.state.networkCalls, 0); assert.equal(h.state.copied.length, 0);
     assert.equal(h.el["trait-age-custom"].value, value);
     assert.equal(h.el["local-prompt-output"].value, original);
     assert.throws(() => h.getFields());
@@ -1767,38 +1719,26 @@ test("empty and overlong other inputs cannot copy stale requests, call Gemini or
   h.fire("build-design-request", "click"); assert.match(h.el["design-request-output"].value, /나이대: 성인, 실제 나이는 240세/);
 });
 
-test("condition changes cancel pending recommendations and never accept a late result", async () => {
-  const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
-  h.importContext(importedContext()); h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 1);
+test("selected traits reach the next copied request while cached sources stay unchanged", async () => {
+  const store = fakeContextStore(), h = setup({ contextStore: store });
+  h.importContext(importedContext());
   h.fire("trait-gender-female", "click");
-  assert.equal(service.calls[0].signal.aborted, true);
-  h.fire("trait-gender-unset", "click");
-  pending.resolve(apiResult(service.calls[0])); await settle();
-  assert.equal(h.el["design-results"].hidden, true);
-  assert.equal(h.el["design-response-input"].value, "");
-});
-
-test("selected conditions reach Gemini desired inputs without changing reusable source files", async () => {
-  const store = fakeContextStore(), service = fakeDesignService(async value => apiResult(value));
-  const h = setup({ contextStore: store, designService: service }); h.importContext(importedContext());
-  h.fire("trait-gender-female", "click"); h.fire("recommend-design-api", "click"); await settle();
+  const initial = nextRecommendationPayload(h);
   h.fire("trait-gender-male", "click"); h.fire("trait-height-other", "click"); h.fire("trait-height-custom", "input", "172~178cm");
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 2);
-  const requests = service.calls.map(value => Design.buildRequest(value.fields, { sources: value.sources, count: value.count, creativity: value.creativity }));
-  assert.equal(requests[0].contextText, requests[1].contextText);
-  assert.notEqual(requests[0].requestId, requests[1].requestId);
-  assert.match(requests[1].fileRequestText, /성별: 남성/);
-  assert.match(requests[1].fileRequestText, /키: 172~178cm/);
+  assert.equal(h.el["copy-design-request"].disabled, true);
+  const next = nextRecommendationPayload(h);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(initial.references, next.references);
+  assert.match(h.state.copied[0], /성별: 남성/);
+  assert.match(h.state.copied[0], /키: 172~178cm/);
   assert.equal(JSON.stringify(store.state.saved).includes(Traits.BLOCK_LABEL), false);
-  assert.ok(service.calls.every(value => value.reuseContext));
 });
 
 test("reviewed candidates, final image prompts and JSON exports retain selected conditions", async () => {
-  const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service, download: async () => 77 });
+  const h = setup({ download: async () => 77 });
   h.importContext(importedContext()); h.fire("trait-age-thirties", "click"); h.fire("trait-hairColor-silver", "click");
-  h.fire("recommend-design-api", "click"); await settle(); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  h.fire("build-design-request", "click");
+  parseDesign(h, commonDesign()); chooseDesign(h); h.fire("apply-design-candidate", "click");
   h.fire("local-prompt-form", "submit");
   assert.match(h.el["local-prompt-output"].value, /나이대: 30대/); assert.match(h.el["local-prompt-output"].value, /머리색: 은발/);
   h.fire("apply-local-prompt", "click");
@@ -1808,7 +1748,7 @@ test("reviewed candidates, final image prompts and JSON exports retain selected 
   const exported = JSON.parse(await h.state.blobs[0].blob.text());
   assert.match(exported.fields.target, /나이대: 30대/); assert.match(exported.fields.appearance, /머리색: 은발/);
   assert.equal(exported.imagePrompt, h.el["local-prompt-output"].value);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("manual text plus chosen conditions still obey combined field limits without truncation", () => {
@@ -1820,49 +1760,6 @@ test("manual text plus chosen conditions still obey combined field limits withou
   assert.match(h.el["prompt-appearance-count"].textContent, /한도 초과/);
   assert.equal(h.el["prompt-appearance"].value, original);
   assert.equal(h.el["trait-hairColor-custom"].value, "은빛에 청록색 그라데이션");
-});
-
-test("Gemini reference mode saves only sources and reopens them without draft restore, image download or API calls", async () => {
-  const store = fakeContextStore(), service = fakeDesignService(async value => ({ ...apiResult(value),
-    context: { mode: "file", reused: false, expiresAt: 1796800000000 } }));
-  const first = setup({ contextStore: store, designService: service });
-  await settle(); first.importContext(importedContext());
-  first.fire("prompt-target", "input", "이 값은 영구 저장하지 않는 새 캐릭터 초안");
-  first.fire("recommend-design-api", "click");
-  assert.equal(first.el["design-reuse-context"].disabled, true);
-  assert.equal(first.el["forget-design-context"].disabled, true);
-  await settle();
-  assert.equal(service.calls[0].reuseContext, true);
-  assert.deepEqual(Object.keys(store.state.writes[0].fields), ["episode", "concept", "worldbook", "character", "recommendedProfile"]);
-  assert.equal(JSON.stringify(store.state.saved).includes("영구 저장하지 않는"), false);
-  assert.match(first.el["design-context-status"].textContent, /새 Gemini 참조 파일/);
-  assert.match(first.el["design-context-status"].textContent, /만료/);
-  first.pagehide();
-  const reopened = setup({ contextStore: store, designService: service });
-  await settle();
-  assert.equal(reopened.el["prompt-concept"].value, importedContext().fields.concept);
-  assert.equal(reopened.el["prompt-target"].value, "");
-  assert.equal(reopened.el["design-response-input"].value, "");
-  assert.equal(reopened.el["local-prompt-output"].value, "");
-  assert.equal(reopened.state.imageImports.length, 1);
-  assert.equal(reopened.state.imageImports[0].options.load, false);
-  assert.equal(service.calls.length, 1);
-  assert.match(reopened.el["design-context-status"].textContent, /다음 추천 버튼/);
-  reopened.fire("build-design-request", "click");
-  assert.match(reopened.el["design-request-output"].value, /불러온 도시/);
-});
-
-test("restored settings report remote reuse and edited settings reach the next request unchanged", async () => {
-  const store = fakeContextStore({ savedAt: 1796700000000, context: importedContext() });
-  const service = fakeDesignService(async value => ({ ...apiResult(value),
-    context: { mode: "file", reused: true, expiresAt: 1796800000000 } }));
-  const h = setup({ contextStore: store, designService: service }); await settle();
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.match(h.el["design-context-status"].textContent, /이전에 업로드한 설정 파일을 재사용/);
-  h.fire("prompt-character", "input", "사용자가 새로 고친 등장인물 설정 전체");
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls[1].fields.character, "사용자가 새로 고친 등장인물 설정 전체");
-  assert.equal(store.state.saved.context.fields.character, service.calls[1].fields.character);
 });
 
 test("source restore yields to edits, incoming context and closing the page while storage is pending", async () => {
@@ -1883,123 +1780,20 @@ test("source restore yields to edits, incoming context and closing the page whil
   assert.equal(store.state.loads, 0); assert.equal(h.el["prompt-concept"].value, "");
 });
 
-test("source storage failure stops remote reuse without silently falling back to inline settings", async () => {
-  const store = { createStore: () => ({ async load() { return null; }, async save() { throw new Error("private provider text"); } }) };
-  const service = fakeDesignService(async value => apiResult(value)), h = setup({ contextStore: store, designService: service });
-  h.importContext(importedContext()); h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 0);
-  assert.match(h.el["design-context-status"].textContent, /요청을 시작하지 않았습니다/);
-  assert.equal(h.el["design-context-status"].textContent.includes("private"), false);
-  assert.equal(h.el["copy-design-request"].disabled, false);
-  h.el["design-reuse-context"].checked = false; h.fire("design-reuse-context", "change");
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 1); assert.equal(service.calls[0].reuseContext, false);
-});
-
-test("forgetting the saved source keeps current inputs, disables reuse and blocks late restoration", async () => {
+test("forgetting the saved source keeps current inputs, blocks late restoration", async () => {
   const pending = deferred(), store = fakeContextStore();
   const original = store.createStore(); store.createStore = () => ({ ...original, load: () => pending.promise });
   const h = setup({ contextStore: store });
   h.fire("prompt-target", "input", "작성 중인 새 인물");
   h.fire("forget-design-context", "click"); await settle();
   pending.resolve({ savedAt: 1796700000000, context: importedContext() }); await settle();
-  assert.equal(store.state.clears, 1); assert.equal(h.el["design-reuse-context"].checked, false);
+  assert.equal(store.state.clears, 1);
   assert.equal(h.el["prompt-target"].value, "작성 중인 새 인물"); assert.equal(h.el["prompt-concept"].value, "");
-  assert.match(h.el["design-context-status"].textContent, /Google에 업로드한 파일은 원래 만료/);
-});
-
-test("quota failure keeps a copyable prompt and manual JSON route with no retry or automatic clipboard action", async () => {
-  const service = fakeDesignService(async () => { throw Object.assign(new Error("secret-key response"), { code: "RATE_LIMIT" }); });
-  const h = setup({ designService: service }); h.importContext(importedContext());
-  const manualDetails = { tagName: "DETAILS", open: false, parentElement: null };
-  h.el["design-response-input"].parentElement = manualDetails;
-  const before = currentDesignFields(h);
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 1);
-  assert.deepEqual(currentDesignFields(h), before);
-  assert.equal(h.el["design-api-fallback"].hidden, false);
-  assert.equal(manualDetails.open, true, "the manual JSON alternative must be visible after quota failure");
-  assert.match(h.el["design-api-status"].textContent, /요청 한도.*자동 재시도.*추천 요청문 복사/);
-  assert.equal(h.el["design-api-status"].textContent.includes("secret-key"), false);
-  assert.deepEqual(h.state.copied, []);
-  assert.equal(h.el["copy-design-request"].disabled, false);
-  h.fire("copy-design-request", "click"); await settle();
-  assert.deepEqual(h.state.copied, [h.el["design-request-output"].value]);
-  parseDesign(h, apiResult(service.calls[0]).response);
-  chooseDesign(h); h.fire("apply-design-candidate", "click");
-  assert.match(h.el["prompt-target"].value, /항구 기록관/);
-  assert.equal(service.calls.length, 1);
-});
-
-test("missing key and unsanitized exceptions never expose raw errors and still leave manual handoff usable", async () => {
-  for (const code of ["KEY_REQUIRED", undefined]) {
-    const service = fakeDesignService(async () => { throw Object.assign(new Error("private-api-key-and-request"), { code }); });
-    const h = setup({ designService: service }); h.importContext(importedContext());
-    h.fire("recommend-design-api", "click"); await settle();
-    assert.equal(h.el["design-api-fallback"].hidden, false);
-    assert.equal(h.el["copy-design-request"].disabled, false);
-    assert.equal(h.el["design-api-status"].textContent.includes("private-api-key"), false);
-    if (code) assert.match(h.el["design-api-status"].textContent, /키를 먼저 등록/);
-  }
-});
-
-test("edits and replaced imports cancel recommendation requests and discard late replies even after reverting inputs", async () => {
-  for (const edit of [
-    h => h.fire("prompt-target", "input", "새로 원하는 인물"),
-    h => h.fire("prompt-worldbook", "input", "변경된 세계관"),
-    h => { const old = h.el["prompt-concept"].value; h.fire("prompt-concept", "input", "변경"); h.fire("prompt-concept", "input", old); },
-    h => h.fire("design-count", "change", "5"),
-    h => h.fire("design-response-input", "input", "직접 편집 중인 JSON"),
-    h => { h.importContext(importedContext({ fields: { concept: "다른 설정", worldbook: "", character: "" } })); h.fire("apply-imported-context", "click"); }
-  ]) {
-    const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
-    h.importContext(importedContext()); h.fire("recommend-design-api", "click");
-    edit(h);
-    const before = currentDesignFields(h), pasted = h.el["design-response-input"].value;
-    assert.equal(service.calls[0].signal.aborted, true);
-    pending.resolve(apiResult(service.calls[0])); await settle();
-    assert.deepEqual(currentDesignFields(h), before);
-    assert.equal(h.el["design-response-input"].value, pasted);
-    assert.equal(h.el["design-results"].hidden, true);
-    assert.match(h.el["design-api-status"].textContent, /늦게 도착하는 결과는 적용하지 않습니다/);
-  }
-});
-
-test("cancel and pagehide abort pending recommendations, suppress late errors, and keep the request text", async () => {
-  for (const close of [false, true]) {
-    const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service, workspace: true });
-    h.importContext(importedContext()); h.fire("recommend-design-api", "click");
-    const request = h.el["design-request-output"].value;
-    h.fire("workflow-mode", "change", "image");
-    assert.equal(h.el["workflow-mode"].value, "prompt");
-    assert.equal(h.el["prompt-workflow"].hidden, false);
-    assert.equal(h.state.workspaceModes.at(-1), "prompt", "navigation must preserve the active recommendation's mode");
-    if (close) h.pagehide(); else h.fire("cancel-design-api", "click");
-    const status = h.el["design-api-status"].textContent;
-    assert.equal(service.calls[0].signal.aborted, true);
-    pending.reject(new Error("late secret response")); await settle();
-    assert.equal(h.el["design-api-status"].textContent, status);
-    assert.equal(h.el["design-request-output"].value, request);
-    assert.equal(h.el["design-results"].hidden, true);
-    assert.equal(h.el["recommend-design-api"].disabled, close);
-  }
-});
-
-test("invalid and wrong-request service replies preserve editable JSON and enable manual fallback", async () => {
-  for (const invalid of ["{", JSON.stringify({ requestId: "wrong" })]) {
-    const service = fakeDesignService(async value => ({ ...apiResult(value), text: invalid }));
-    const h = setup({ designService: service }); h.importContext(importedContext());
-    h.fire("design-response-input", "input", "사용자가 보존한 JSON");
-    h.fire("recommend-design-api", "click"); await settle();
-    assert.equal(h.el["design-response-input"].value, "사용자가 보존한 JSON");
-    assert.equal(h.el["design-results"].hidden, true);
-    assert.equal(h.el["design-api-fallback"].hidden, false);
-    assert.equal(h.el["copy-design-request"].disabled, false);
-  }
+  assert.match(h.el["design-context-status"].textContent, /참고 설정 보관본을 지웠습니다/);
 });
 
 test("editable candidate fields clean combined proposal markers and reach prompt and JSON only after apply", async () => {
-  const h = setup({ download: async () => 91, designService: fakeDesignService(apiResult) }), { response } = prepareDesign(h);
+  const h = setup({ download: async () => 91 }), { response } = prepareDesign(h);
   parseDesign(h, response); chooseDesign(h);
   const pasted = h.el["design-response-input"].value, before = currentDesignFields(h);
   const edits = {
@@ -2026,20 +1820,19 @@ test("editable candidate fields clean combined proposal markers and reach prompt
   assert.equal(h.el["design-response-input"].value, pasted);
   h.fire("local-prompt-form", "submit");
   assert.ok(h.el["local-prompt-output"].value.includes("은빛 머리와 초록 코트"));
-  assert.ok(h.el["local-prompt-output"].value.includes("수정한 능력을 연구하는 실습생"));
+  assert.ok(h.el["local-prompt-output"].value.includes("창작 활동을 하는 기록관"));
   h.fire("export-character-json", "click"); await settle();
   assert.equal(h.state.downloads.length, 1);
   const saved = JSON.parse(await h.state.blobs[0].blob.text());
   assert.equal(saved.selectedDesign.title, "별빛 지도 제작자");
   assert.equal(saved.fields.appearance, "은빛 머리와 초록 코트");
   assert.equal(saved.recommendation.personality, "제안을 신중히 검토하는 성격");
-  assert.equal(saved.selectedDesign.rationale, "수정한 성격·능력에 맞춰 역할과 배경을 정리했다.");
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(saved.selectedDesign.rationale, response.candidates[0].rationale);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("one candidate edit refreshes the profile preview and opens a fresh editor with only profile fields", async () => {
-  const service = fakeDesignService(apiResult);
-  const h = setup({ profile: true, designService: service }), { response } = prepareDesign(h);
+  const h = setup({ profile: true }), { response } = prepareDesign(h);
   response.candidates[0].target = "이름: 하린 1\n역할·직업: 물건의 낙하를 멈추는 실습생\n성격·말투: 이전의 소심한 성격\n능력·특기: 낙하를 잠깐 멈춘다.\n목표·배경: 고향에서 접시를 살려 낸 뒤 물건을 띄우는 연구를 시작했다.";
   response.candidates[0].scene = "떨어지는 접시를 공중에 멈추는 모습";
   parseDesign(h, response); chooseDesign(h);
@@ -2049,7 +1842,7 @@ test("one candidate edit refreshes the profile preview and opens a fresh editor 
   const personality = "솔직하고 다정한 존댓말", ability = "화염 마법. 넓은 범위에 강하지만 세밀한 조절은 어렵다.";
   h.fire("design-edit-personality", "input", personality);
   h.fire("design-edit-ability", "input", ability);
-  h.fire("apply-design-candidate", "click");
+  importRevision(h);
   await settle();
   assert.equal(h.el["profile-apply"].disabled, false, "apply reacquires a fresh target for the rewritten character");
   assert.equal(h.state.profileMessages.length, 1, "applying a candidate does not write to Zeta");
@@ -2057,7 +1850,6 @@ test("one candidate edit refreshes the profile preview and opens a fresh editor 
   assert.equal(h.el["design-edit-target"].value, h.el["prompt-target"].value);
   assert.equal(h.el["recommendation-personality"].value, personality);
   assert.equal(h.el["recommendation-ability"].value, ability);
-  assert.equal(service.revisionCalls.length, 1);
   assert.match(h.el["prompt-target"].value, /목표·배경: 새 능력을 안전하게/);
   assert.doesNotMatch(h.el["profile-draft-description"].value, /낙하|접시|물건을 띄우/);
   assert.match(h.el["profile-draft-description"].value, /화염 마법/);
@@ -2077,8 +1869,8 @@ test("one candidate edit refreshes the profile preview and opens a fresh editor 
   const applied = h.el["prompt-target"].value;
   h.fire("apply-design-candidate", "click");
   assert.equal(h.el["prompt-target"].value, applied, "repeated application does not append duplicate traits");
-  assert.equal(service.revisionCalls.length, 1, "unchanged application does not call Gemini twice");
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.el["build-design-revision"].hidden, true);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("combined trait overflow leaves all existing character fields and recommendation intact", () => {
@@ -2095,52 +1887,72 @@ test("combined trait overflow leaves all existing character fields and recommend
   assert.equal(h.el["design-edit-target"].value, longTarget);
 });
 
-test("revision failures preserve drafts and allow the same one-character request through manual JSON", async () => {
-  const service = fakeDesignService(apiResult, async () => { throw Object.assign(new Error("private error"), { code: "KEY_REQUIRED" }); });
-  const h = setup({ profile: true, designService: service }), { response } = prepareDesign(h);
+test("explicit revision requests preserve character drafts and profile previews until result import", async () => {
+  const h = setup({ profile: true }), { response } = prepareDesign(h);
   parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
   h.fire("profile-prepare", "click"); await settle();
   const before = currentDesignFields(h), profile = h.el["profile-draft-description"].value;
   h.fire("design-edit-ability", "input", "화염 마법");
-  h.fire("apply-design-candidate", "click"); await settle();
-  assert.equal(service.revisionCalls.length, 1);
+  const revision = externalRevision(h);
   assert.deepEqual(currentDesignFields(h), before);
   assert.equal(h.el["profile-draft-description"].value, profile);
   assert.equal(h.el["design-edit-ability"].value, "화염 마법");
-  assert.match(h.el["design-revision-status"].textContent, /Google API 키/);
-  assert.doesNotMatch(h.el["design-revision-status"].textContent, /private/);
+  assert.match(h.el["design-revision-status"].textContent, /외부 AI/);
   h.fire("copy-design-revision", "click"); await settle();
   assert.equal(h.state.copied[0], h.el["design-revision-request"].value);
-  const output = revisionApiResult(service.revisionCalls[0]);
-  h.fire("design-revision-response", "input", output.text);
-  h.fire("apply-design-revision", "click");
+  importRevision(h, revision);
   assert.match(h.el["prompt-target"].value, /새 능력을 안전하게/);
   assert.match(h.el["profile-draft-description"].value, /화염 마법/);
-  assert.equal(service.revisionCalls.length, 1);
+  assert.equal(h.el["design-revision-result"].hidden, true);
   assert.equal(h.state.profileMessages.length, 1, "no automatic write to the external profile");
 });
 
-test("revision blocks duplicates and ignores late results after cancellation, edits, selection and closing", async () => {
-  for (const action of ["cancel", "edit", "source", "profile", "prepare-profile", "candidate", "close"]) {
-    const pending = deferred(), service = fakeDesignService(apiResult, () => pending.promise);
-    const h = setup({ profile: true, designService: service }), { response } = prepareDesign(h);
+test("long revisions use a matching local reference JSON and support a pasted result", async () => {
+  const h = setup({ download: async () => 143 }), data = importedContext();
+  data.lorebooks = [1, 2].map(i => ({
+    url: `https://zeta-ai.io/ko/lorebooks/revision-${i}`, title: `참고 설정 ${i}`, text: "가".repeat(40000) + `끝문장${i}`
+  }));
+  for (const { url, title: label } of data.lorebooks) data.sources.push({ url, label });
+  h.importContext(data);
+  parseDesign(h, commonDesign()); chooseDesign(h);
+  h.fire("design-edit-ability", "input", "조류 기록을 해석한다.");
+  const revision = externalRevision(h);
+  assert.equal(h.el["download-revision-context"].hidden, false);
+  assert.equal(h.el["cancel-design-revision"].disabled, false);
+  h.fire("copy-design-revision", "click");
+  h.fire("download-revision-context", "click"); await settle();
+  assert.equal(h.state.copied[0], h.el["design-revision-request"].value);
+  assert.doesNotMatch(h.state.copied[0], /끝문장/);
+  const file = JSON.parse(await h.state.blobs[0].blob.text());
+  assert.deepEqual(file.references.filter(ref => ref.id.startsWith("lorebook-")).map(ref => ref.text),
+    data.lorebooks.map(book => book.text));
+  importRevision(h, revision);
+  assert.match(h.el["prompt-target"].value, /조류 기록을 해석/);
+  assert.equal(h.el["design-revision-result"].hidden, true);
+  assert.equal(h.state.networkCalls, 0);
+});
+
+test("manual revision cannot overwrite a changed candidate, profile, source or closed workspace", async () => {
+  for (const action of ["cancel", "edit", "source", "profile", "candidate", "close"]) {
+    const h = setup({ profile: true }), { response } = prepareDesign(h);
     parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
     h.fire("profile-prepare", "click"); await settle();
     const before = currentDesignFields(h);
     h.fire("design-edit-ability", "input", "화염 마법");
-    h.fire("apply-design-candidate", "click"); h.fire("apply-design-candidate", "click");
-    assert.equal(service.revisionCalls.length, 1);
+    const result = externalRevision(h);
     assert.deepEqual(currentDesignFields(h), before);
     if (action === "cancel") h.fire("cancel-design-revision", "click");
-    if (action === "edit") { h.fire("design-edit-ability", "input", "얼음 마법"); h.fire("design-edit-ability", "input", "화염 마법"); }
+    if (action === "edit") h.fire("design-edit-ability", "input", "얼음 마법");
     if (action === "source") h.fire("prompt-concept", "input", "새로운 세계관");
     if (action === "profile") h.fire("profile-draft-description", "input", "요청 중 직접 편집한 프로필");
-    if (action === "prepare-profile") { h.fire("profile-prepare", "click"); await settle(); }
     if (action === "candidate") chooseDesign(h, "candidate-2");
     if (action === "close") h.pagehide();
-    assert.equal(service.revisionCalls[0].signal.aborted, true);
     const preserved = currentDesignFields(h), preview = h.el["profile-draft-description"].value;
-    pending.resolve(revisionApiResult(service.revisionCalls[0])); await settle();
+    h.fire("copy-design-revision", "click"); await settle();
+    assert.deepEqual(h.state.copied, []);
+    h.fire("design-revision-response", "input", JSON.stringify(result));
+    assert.equal(h.el["apply-design-revision"].disabled, true);
+    h.fire("apply-design-revision", "click");
     assert.deepEqual(currentDesignFields(h), preserved);
     assert.equal(h.el["profile-draft-description"].value, preview);
   }
@@ -2148,20 +1960,19 @@ test("revision blocks duplicates and ignores late results after cancellation, ed
 
 test("invalid or oversized revisions never partially replace character fields or profile previews", async () => {
   for (const invalid of ["json", "locked", "profile-limit"]) {
-    const service = fakeDesignService(apiResult, value => {
-      const result = revisionApiResult(value), response = JSON.parse(result.text);
-      if (invalid === "json") return { ...result, text: "{" };
-      if (invalid === "locked") response.candidates[0].ability = "원하지 않은 능력";
-      if (invalid === "profile-limit") response.candidates[0].appearance = "가".repeat(600);
-      if (invalid === "profile-limit") response.candidates[0].target += "\n추가 배경: " + "나".repeat(500);
-      return { ...result, text: JSON.stringify(response) };
-    });
-    const h = setup({ profile: true, designService: service }), { response } = prepareDesign(h);
+    const h = setup({ profile: true }), { response } = prepareDesign(h);
     parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
     h.fire("profile-prepare", "click"); await settle();
     const before = currentDesignFields(h), preview = h.el["profile-draft-description"].value;
     h.fire("design-edit-ability", "input", "화염 마법");
-    h.fire("apply-design-candidate", "click"); await settle();
+    const result = externalRevision(h);
+    if (invalid === "locked") result.candidates[0].ability = "원하지 않은 능력";
+    if (invalid === "profile-limit") {
+      result.candidates[0].appearance = "가".repeat(600);
+      result.candidates[0].target += "\n추가 배경: " + "나".repeat(500);
+    }
+    h.fire("design-revision-response", "input", invalid === "json" ? "{" : JSON.stringify(result));
+    h.fire("apply-design-revision", "click");
     assert.deepEqual(currentDesignFields(h), before);
     assert.equal(h.el["profile-draft-description"].value, preview);
     assert.equal(h.el["design-edit-ability"].value, "화염 마법");
@@ -2171,14 +1982,12 @@ test("invalid or oversized revisions never partially replace character fields or
 
 test("long image-only revision fields stay in the character workspace but are excluded from profile opening and filling", async () => {
   const scene = "이미지 전용 장면: " + "나".repeat(480), constraints = "이미지 전용 제외: " + "다".repeat(480);
-  const service = fakeDesignService(apiResult, value => {
-    const result = revisionApiResult(value), response = JSON.parse(result.text);
-    response.candidates[0].scene = scene; response.candidates[0].constraints = constraints;
-    return { ...result, text: JSON.stringify(response) };
-  });
-  const h = setup({ profile: true, designService: service }), { response } = prepareDesign(h);
+  const h = setup({ profile: true }), { response } = prepareDesign(h);
   parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
-  h.fire("design-edit-ability", "input", "화염 마법"); h.fire("apply-design-candidate", "click"); await settle();
+  h.fire("design-edit-ability", "input", "화염 마법");
+  const result = externalRevision(h);
+  Object.assign(result.candidates[0], { scene, constraints });
+  importRevision(h, result);
   assert.equal(h.el["prompt-scene"].value, scene);
   assert.equal(h.el["prompt-constraints"].value, constraints);
   assert.match(h.el["profile-draft-description"].value, /화염 마법/);
@@ -2190,24 +1999,23 @@ test("long image-only revision fields stay in the character workspace but are ex
   assert.doesNotMatch(h.state.profileMessages[1].draft.description, /이미지 전용/);
   assert.deepEqual(currentDesignFields(h), before);
   assert.equal(h.el["design-response-input"].value, rawJSON);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("saved revised candidates reopen without repeated AI calls and further ability edits revise again", async () => {
-  const store = workingDraftStore(), service = fakeDesignService(apiResult);
-  const h = setup({ profile: true, designService: service, draftStore: store.module }); await settle();
+  const store = workingDraftStore();
+  const h = setup({ profile: true, draftStore: store.module }); await settle();
   const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
   h.fire("design-edit-ability", "input", "화염 마법");
-  h.fire("apply-design-candidate", "click"); await settle(); await h.flushDraft();
+  importRevision(h); await settle(); await h.flushDraft();
   assert.equal(store.data[DraftStore.STORAGE_KEY].snapshot.design.revisions.length, 1);
-  const reopened = setup({ profile: true, designService: service, draftStore: store.module }); await settle();
+  const reopened = setup({ profile: true, draftStore: store.module }); await settle();
   assert.match(reopened.el["profile-draft-description"].value, /화염 마법/);
   assert.match(reopened.el["design-selected-preview"].textContent, /수정한 성격·능력에 맞춰/);
   reopened.fire("apply-design-candidate", "click"); await settle();
-  assert.equal(service.revisionCalls.length, 1);
+  assert.equal(reopened.el["build-design-revision"].hidden, true);
   reopened.fire("design-edit-ability", "input", "얼음 마법");
-  reopened.fire("apply-design-candidate", "click"); await settle();
-  assert.equal(service.revisionCalls.length, 2);
+  importRevision(reopened); await settle();
   assert.match(reopened.el["profile-draft-description"].value, /얼음 마법/);
   assert.doesNotMatch(reopened.el["profile-draft-description"].value, /화염 마법/);
 });
@@ -2283,7 +2091,7 @@ test("manual recommendation and clipboard fallback reveal collapsed fields witho
   assert.equal(h.el["design-request-output"].focused, true);
   assert.equal(h.el["design-request-output"].selected, true);
   assert.equal(h.el["design-request-output"].value, request);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 
   h.build();
   const prompt = h.el["local-prompt-output"].value;
@@ -2294,14 +2102,14 @@ test("manual recommendation and clipboard fallback reveal collapsed fields witho
   assert.equal(h.state.workspaceOpens.at(-1), "image");
   assert.equal(h.el["local-prompt-output"].value, prompt);
   assert.equal(h.el["local-prompt-output"].focused, true);
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("clearing only a recommendation request preserves its AI JSON and candidate edits after draft restoration", async () => {
   const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
   const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
   h.fire("design-edit-appearance", "input", "보존할 은빛 단발과 남색 코트");
-  h.fire("image-prompt", "input", "별도로 작성한 API 이미지 요청");
+  h.fire("image-prompt", "input", "별도로 작성한 이미지 요청");
   const fields = currentDesignFields(h), json = h.el["design-response-input"].value;
   assert.equal(h.canClearOutput("design-request-output"), true);
   assert.equal(h.clearOutput("design-request-output"), true);
@@ -2323,7 +2131,7 @@ test("clearing only a recommendation request preserves its AI JSON and candidate
   assert.equal(restored.el["design-response-input"].value, json);
   assert.equal(restored.el["design-edit-appearance"].value, "보존할 은빛 단발과 남색 코트");
   assert.equal(restored.el["apply-design-candidate"].disabled, false);
-  assert.equal(restored.el["image-prompt"].value, "별도로 작성한 API 이미지 요청");
+  assert.equal(restored.el["image-prompt"].value, "별도로 작성한 이미지 요청");
   restored.fire("copy-design-request", "click"); await settle();
   assert.deepEqual(restored.state.copied, []);
   restored.fire("build-design-request", "click");
@@ -2333,7 +2141,7 @@ test("clearing only a recommendation request preserves its AI JSON and candidate
   assert.equal(store.data[DraftStore.STORAGE_KEY].snapshot.design.requestOutputCleared, false);
 });
 
-test("clearing a generated prompt removes its internal copy and export source but preserves editable fields and API text", async () => {
+test("clearing a generated prompt removes its internal copy and export source but preserves editable fields and manual request text", async () => {
   const store = workingDraftStore(), h = setup({ draftStore: store.module, download: async () => 78 }); await settle();
   h.build(); h.fire("image-prompt", "input", "독립적으로 보존할 이미지 요청문");
   const fields = currentDesignFields(h), appearance = h.el["recommendation-appearance"].value;
@@ -2358,12 +2166,10 @@ test("clearing a generated prompt removes its internal copy and export source bu
 });
 
 test("clearing a revision request keeps the returned JSON and its pending request binding usable", async () => {
-  const service = fakeDesignService(apiResult, async () => { throw Object.assign(new Error("unavailable"), { code: "KEY_REQUIRED" }); });
-  const h = setup({ designService: service }), { response } = prepareDesign(h);
+  const h = setup(), { response } = prepareDesign(h);
   parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
   h.fire("design-edit-ability", "input", "화염 마법");
-  h.fire("apply-design-candidate", "click"); await settle();
-  const result = revisionApiResult(service.revisionCalls[0]), fields = currentDesignFields(h);
+  const result = { text: JSON.stringify(externalRevision(h)) }, fields = currentDesignFields(h);
   h.fire("design-revision-response", "input", result.text);
   assert.equal(h.canClearOutput("design-revision-request"), true);
   assert.equal(h.clearOutput("design-revision-request"), true);
@@ -2376,10 +2182,9 @@ test("clearing a revision request keeps the returned JSON and its pending reques
   h.fire("apply-design-revision", "click");
   assert.match(h.el["prompt-target"].value, /새 능력을 안전하게/);
   assert.match(h.el["recommendation-ability"].value, /화염 마법/);
-  assert.equal(service.revisionCalls.length, 1);
 });
 
-test("output clear refuses pending restoration, disabled fields, active API jobs and unrecognized fields", async () => {
+test("output clear refuses pending restoration, disabled fields, and unrecognized fields", async () => {
   const loading = deferred(), pending = setup({ draftStore: { createStore: () => ({ load: () => loading.promise }) } });
   pending.el["local-prompt-output"].value = "아직 복원 전";
   assert.equal(pending.canClearOutput("local-prompt-output"), false);
@@ -2387,36 +2192,31 @@ test("output clear refuses pending restoration, disabled fields, active API jobs
   assert.equal(pending.el["local-prompt-output"].value, "아직 복원 전");
   loading.resolve(null); await settle();
 
-  const request = deferred(), service = fakeDesignService(() => request.promise), h = setup({ designService: service });
+  const h = setup();
   h.fire("prompt-episode", "input", "항구에서 기록관을 만난다.");
   h.build(); const generated = h.el["local-prompt-output"].value;
   h.el["local-prompt-output"].disabled = true;
   assert.equal(h.clearOutput("local-prompt-output"), false);
   h.el["local-prompt-output"].disabled = false;
-  h.el["generation-form"].setAttribute("aria-busy", "true"); h.el["cancel-request"].disabled = false;
-  assert.equal(h.clearOutput("local-prompt-output"), false);
-  h.el["generation-form"].setAttribute("aria-busy", "false");
   assert.equal(h.canClearOutput("local-prompt-output"), true);
   assert.equal(h.clearOutput("prompt-target"), false);
-  h.fire("recommend-design-api", "click");
-  assert.equal(h.clearOutput("local-prompt-output"), false);
-  assert.equal(h.clearOutput("design-request-output"), false);
+  h.fire("build-design-request", "click");
   assert.equal(h.el["local-prompt-output"].value, generated);
-  request.resolve(apiResult(service.calls[0])); await settle();
   assert.equal(h.canClearOutput("design-request-output"), true);
   h.pagehide(); assert.equal(h.clearOutput("design-request-output"), false);
 });
 
 
 test("episode-only recommendation carries creativity and evidence, preserves raw text and restores mode", async () => {
-  const store = workingDraftStore(), service = fakeDesignService(async value => apiResult(value));
-  const h = setup({ draftStore: store.module, designService: service, download: async () => 90 }); await settle();
+  const store = workingDraftStore();
+  const h = setup({ draftStore: store.module, download: async () => 90 }); await settle();
   const episode = "야간 항구에서 길을 잃은 방문자가 기록관을 만난다.\n서로 처음 보는 사이이다.";
   h.importContext(importedContext({ fields: { episode, concept: "", worldbook: "", character: "" }, sources: [] }));
   h.fire("design-creativity", "change", "faithful");
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls[0].creativity, "faithful");
-  assert.equal(service.calls[0].fields.episode, episode);
+  h.fire("build-design-request", "click");
+  const request = Design.buildRequest(currentDesignFields(h), { count: 3, creativity: "faithful", sources: [] });
+  assert.equal(h.el["design-request-output"].value, request.text);
+  parseDesign(h, recommendationResponse(request));
   assert.match(h.el["design-request-output"].value, /역할|관계/);
   chooseDesign(h); assert.match(h.el["design-selected-preview"].textContent, /추천 근거/);
   h.fire("apply-design-candidate", "click"); h.fire("local-prompt-form", "submit");
@@ -2432,34 +2232,29 @@ test("episode-only recommendation carries creativity and evidence, preserves raw
   assert.equal(restored.el["prompt-target"].value, h.el["prompt-target"].value);
 });
 
-test("recommending again never deletes candidate edits on key, quota or network failure", async () => {
-  for (const code of ["KEY_REQUIRED", "RATE_LIMIT", "NETWORK"]) {
-    const store = workingDraftStore(), service = fakeDesignService(async () => { throw Object.assign(new Error("failure"), { code }); });
-    const h = setup({ draftStore: store.module, designService: service }); await settle();
-    const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
-    h.fire("design-edit-personality", "input", "실패해도 보존할 직접 편집 성격");
-    const json = h.el["design-response-input"].value;
-    h.fire("recommend-design-api", "click"); await settle();
-    assert.equal(h.el["design-edit-personality"].value, "실패해도 보존할 직접 편집 성격");
-    assert.equal(h.el["design-response-input"].value, json);
-    assert.equal(h.el["design-results"].hidden, false);
-    assert.equal(h.el["design-editor"].hidden, false);
-    await h.flushDraft();
-    const restored = setup({ draftStore: store.module }); await settle();
-    assert.equal(restored.el["design-edit-personality"].value, "실패해도 보존할 직접 편집 성격");
-    assert.equal(restored.el["design-response-input"].value, json);
-  }
+test("a replacement request preserves reviewed JSON and candidate edits until a fresh import", async () => {
+  const store = workingDraftStore(), h = setup({ draftStore: store.module }); await settle();
+  const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-personality", "input", "보존할 직접 편집 성격");
+  const json = h.el["design-response-input"].value;
+  h.fire("build-design-request", "click");
+  assert.equal(h.el["design-edit-personality"].value, "보존할 직접 편집 성격");
+  assert.equal(h.el["design-response-input"].value, json);
+  assert.equal(h.el["design-results"].hidden, false);
+  assert.equal(h.el["design-editor"].hidden, false);
+  await h.flushDraft();
+  const restored = setup({ draftStore: store.module }); await settle();
+  assert.equal(restored.el["design-edit-personality"].value, "보존할 직접 편집 성격");
+  assert.equal(restored.el["design-response-input"].value, json);
 });
 
-test("creativity changes cancel late recommendations while retaining old JSON and candidate edits", async () => {
-  const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
+test("creativity changes invalidate request while retaining old JSON and candidate edits", () => {
+  const h = setup();
   const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
   h.fire("design-edit-appearance", "input", "보존할 코트");
   const raw = h.el["design-response-input"].value;
-  h.fire("recommend-design-api", "click"); await settle();
   h.fire("design-creativity", "change", "expansive");
-  assert.equal(service.calls[0].signal.aborted, true);
-  pending.resolve(apiResult(service.calls[0])); await settle();
+  assert.equal(h.el["copy-design-request"].disabled, true);
   assert.equal(h.el["design-response-input"].value, raw);
   assert.equal(h.el["design-edit-appearance"].value, "보존할 코트");
   assert.equal(h.el["apply-design-candidate"].disabled, true);
@@ -2532,11 +2327,11 @@ test("recommendation mode controls enable only the selected manual editor and pr
     h.fire(`prompt-${key}`, "input", `${text} 최종 편집`);
     assert.equal(h.el[editor].value, `${text} 최종 편집`, key);
   }
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
-test("manual field modes reach copied requests and Gemini requests without changing the source", async () => {
-  const service = fakeDesignService(async value => apiResult(value)), h = setup({ designService: service });
+test("manual field modes reach copied requests without changing the source", async () => {
+  const h = setup();
   const data = importedContext(); h.importContext(data);
   h.fire("design-mode-appearance-manual", "click");
   h.fire("design-manual-appearance", "input", "은발과 회색 코트를 그대로 유지");
@@ -2552,13 +2347,9 @@ test("manual field modes reach copied requests and Gemini requests without chang
   assert.equal(payload.desired.constraints, "");
   h.fire("copy-design-request", "click"); await settle();
   assert.equal(h.state.copied.at(-1), output);
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 1);
-  assert.deepEqual(JSON.parse(JSON.stringify(service.calls[0].fieldModes)), expected);
-  assert.equal(h.el["design-results"].hidden, false, h.el["design-api-status"].textContent);
   assert.equal(h.el["prompt-episode"].value, data.fields.episode);
   assert.equal(h.el["prompt-appearance"].value, "은발과 회색 코트를 그대로 유지");
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
 test("applying imported candidates changes recommended fields but never overwrites manual fields", () => {
@@ -2583,20 +2374,17 @@ test("applying imported candidates changes recommended fields but never overwrit
   }
   assert.equal(h.el["prompt-scene"].value, response.candidates[0].scene);
   assert.equal(h.el["recommendation-appearance"].value, Core.cleanCharacterField("appearance", fixed.appearance));
-  assert.equal(h.state.paidSubmissions, 0);
+  assert.equal(h.state.networkCalls, 0);
 });
 
-test("changing a field mode invalidates copy and cancels late API results without losing existing JSON", async () => {
-  const pending = deferred(), service = fakeDesignService(() => pending.promise), h = setup({ designService: service });
+test("changing a field mode invalidates copy without losing existing JSON", () => {
+  const h = setup();
   const { response } = prepareDesign(h); parseDesign(h, response); chooseDesign(h);
   h.fire("design-edit-appearance", "input", "보존할 직접 편집 외형");
   const raw = h.el["design-response-input"].value;
-  h.fire("recommend-design-api", "click"); await settle();
   h.fire("design-mode-scene-manual", "click");
-  assert.equal(service.calls[0].signal.aborted, true);
   assert.equal(h.el["copy-design-request"].disabled, true);
   assert.equal(h.el["apply-design-candidate"].disabled, true);
-  pending.resolve(apiResult(service.calls[0])); await settle();
   assert.equal(h.el["design-response-input"].value, raw);
   assert.equal(h.el["design-edit-appearance"].value, "보존할 직접 편집 외형");
   assert.equal(h.el["design-mode-scene-manual"].getAttribute("aria-pressed"), "true");
@@ -2649,9 +2437,7 @@ test("drafts without field modes restore all recommendations and keep existing e
 
 test("manual target can be applied repeatedly and restored without AI rewrite or extra traits leaking into image prompts", async () => {
   const store = workingDraftStore();
-  const service = fakeDesignService(async () => { throw new Error("Manual target must not request a recommendation"); },
-    async () => { throw new Error("Manual target must not request a rewrite"); });
-  const h = setup({ draftStore: store.module, designService: service }); await settle();
+  const h = setup({ draftStore: store.module }); await settle();
   h.importContext(importedContext());
   const target = "  이름: 민서\n역할·직업: 항구 기록관\n성격·말투: 침착하며 약속을 지킨다\n능력·특기: 필사와 분류  ";
   h.fire("design-mode-target-manual", "click");
@@ -2675,7 +2461,7 @@ test("manual target can be applied repeatedly and restored without AI rewrite or
     }
   }
   await h.flushDraft();
-  const restored = setup({ draftStore: store.module, designService: service }); await settle();
+  const restored = setup({ draftStore: store.module }); await settle();
   assert.equal(restored.el["design-response-input"].value, raw);
   assert.equal(restored.el["prompt-target"].value, target);
   assert.equal(restored.el["design-mode-target-manual"].getAttribute("aria-pressed"), "true");
@@ -2693,10 +2479,9 @@ test("manual target can be applied repeatedly and restored without AI rewrite or
   assert.ok(prompt.includes("침착하며 약속을 지킨다"));
   assert.ok(!prompt.includes(response.candidates[0].personality));
   assert.ok(!prompt.includes(response.candidates[0].ability));
-  assert.equal(service.calls.length, 0);
-  assert.equal(service.revisionCalls.length, 0);
-  assert.equal(h.state.paidSubmissions, 0);
-  assert.equal(restored.state.paidSubmissions, 0);
+  assert.equal(restored.el["build-design-revision"].hidden, true);
+  assert.equal(h.state.networkCalls, 0);
+  assert.equal(restored.state.networkCalls, 0);
 });
 
 function nextRecommendationPayload(h) {
@@ -2706,8 +2491,8 @@ function nextRecommendationPayload(h) {
 }
 
 test("subsequent recommendations contain original user constraints and current traits without prior AI fields", async () => {
-  const store = workingDraftStore(), service = fakeDesignService(async value => apiResult(value));
-  const h = setup({ draftStore: store.module, designService: service }); await settle();
+  const store = workingDraftStore();
+  const h = setup({ draftStore: store.module }); await settle();
   h.importContext(importedContext());
   h.fire("prompt-target", "input", "어느 문파에도 소속되지 않은 성인");
   h.fire("design-mode-constraints-manual", "click");
@@ -2715,7 +2500,9 @@ test("subsequent recommendations contain original user constraints and current t
   h.fire("trait-gender-female", "click");
   const original = nextRecommendationPayload(h);
   assert.ok(!original.priorSuggestions);
-  h.fire("recommend-design-api", "click"); await settle();
+  const result = commonDesign(2);
+  result.candidates.forEach((candidate, i) => { candidate.target = `이름: 하린 ${i + 1}`; });
+  parseDesign(h, result);
   chooseDesign(h); h.fire("apply-design-candidate", "click");
   chooseDesign(h, "candidate-2"); h.fire("apply-design-candidate", "click");
   const visible = currentDesignFields(h);
@@ -2731,15 +2518,12 @@ test("subsequent recommendations contain original user constraints and current t
   assert.doesNotMatch(JSON.stringify(next), /하린|남색 코트|위조 문서/);
   assert.deepEqual(currentDesignFields(h), visible);
   await h.flushDraft();
-  const restored = setup({ draftStore: store.module, designService: service }); await settle();
+  const restored = setup({ draftStore: store.module }); await settle();
   assert.equal(restored.el["design-request-output"].value, h.el["design-request-output"].value);
   assert.deepEqual(nextRecommendationPayload(restored), next);
-  restored.fire("recommend-design-api", "click"); await settle();
-  const api = service.calls.at(-1);
-  assert.equal(api.fields.target, next.desired.target);
-  assert.ok(!Object.hasOwn(api, "priorSuggestions"));
-  assert.doesNotMatch(JSON.stringify(api.fields), /하린|남색 코트/);
-  assert.equal(restored.el["design-results"].hidden, false, restored.el["design-api-status"].textContent);
+  restored.fire("copy-design-request", "click"); await settle();
+  assert.doesNotMatch(restored.state.copied.at(-1), /하린|남색 코트/);
+  assert.equal(restored.el["design-results"].hidden, false);
   assert.deepEqual(currentDesignFields(restored), visible);
 });
 
@@ -2784,9 +2568,9 @@ const campusWork = () => importedContext({
   sources: [{ label: "현재 프로필", url: "https://zeta-ai.io/ko/plots/campus-story/profile" }]
 });
 const previousWords = /무림|모용휘|한도겸|화경|무소속|현대 의상 제외|검은 도포|옛 추천|공명자|탄탄한 체형|priorSuggestions/;
-test("old work and its manual conditions are separated from clipboard, Gemini, image, profile and persisted active draft", async () => {
-  const store = workingDraftStore(), service = fakeDesignService(async value => apiResult(value));
-  const h = setup({ draftStore: store.module, designService: service, profile: true }); await settle();
+test("old work and its manual conditions are separated from clipboard, image, profile and persisted active draft", async () => {
+  const store = workingDraftStore();
+  const h = setup({ draftStore: store.module, profile: true }); await settle();
   h.importContext(oldWork());
   h.fire("design-mode-target-manual", "click");
   h.fire("design-manual-target", "input", "이름: 한도겸\n신분: 무소속");
@@ -2799,9 +2583,7 @@ test("old work and its manual conditions are separated from clipboard, Gemini, i
   h.fire("profile-prepare", "click"); await settle();
   h.fire("image-prompt", "input", "한도겸의 검은 도포");
   assert.equal(h.importContext(campusWork()), false);
-  assert.equal(h.el["recommend-design-api"].disabled, true);
-  h.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 0);
+  assert.equal(h.el["build-design-request"].disabled, true);
   h.fire("keep-current-context", "click");
   assert.match(h.el["prompt-target"].value, /한도겸/);
   h.importContext(campusWork()); h.fire("apply-imported-context", "click");
@@ -2820,13 +2602,12 @@ test("old work and its manual conditions are separated from clipboard, Gemini, i
   await h.flushDraft();
   assert.doesNotMatch(JSON.stringify(store.data[DraftStore.STORAGE_KEY]), previousWords);
   assert.match(store.data[DraftStore.PREVIOUS_KEY].snapshot.fields.target, /한도겸/);
-  const nextTab = setup({ draftStore: store.module, designService: service }); await settle();
+  const nextTab = setup({ draftStore: store.module }); await settle();
   nextTab.fire("design-mode-constraints-manual", "click");
   nextTab.fire("design-manual-constraints", "input", "학생증 유지");
-  nextTab.fire("recommend-design-api", "click"); await settle();
-  assert.equal(service.calls.length, 1);
-  assert.equal(service.calls[0].fields.constraints, "학생증 유지");
-  assert.doesNotMatch(JSON.stringify(service.calls[0]), previousWords);
+  const restored = nextRecommendationPayload(nextTab);
+  assert.equal(restored.desired.constraints, "학생증 유지");
+  assert.doesNotMatch(JSON.stringify(restored), previousWords);
   nextTab.fire("restore-previous-work", "click");
   assert.match(nextTab.el["prompt-target"].value, /한도겸/);
   assert.match(nextTab.el["prompt-episode"].value, /무림/);
@@ -2858,15 +2639,12 @@ test("first upgrade quarantines an already mixed legacy draft, with one recovera
   assert.doesNotMatch(JSON.stringify(nextRecommendationPayload(reopened)), previousWords);
 });
 
-test("different episodes with no plot links clear inherited inputs and late Gemini responses", async () => {
-  const pending = deferred(), service = fakeDesignService(() => pending.promise);
-  const h = setup({ designService: service });
+test("different episodes with no plot links clear inherited inputs and pasted results", () => {
+  const h = setup();
   h.importContext({ ...oldWork(), sources: [] });
-  h.fire("prompt-target", "input", "한도겸"); h.fire("recommend-design-api", "click"); await settle();
+  h.fire("prompt-target", "input", "한도겸"); parseDesign(h, commonDesign());
   h.importContext({ ...campusWork(), sources: [] });
   h.fire("apply-imported-context", "click");
-  assert.equal(service.calls[0].signal.aborted, true);
-  pending.resolve(apiResult(service.calls[0])); await settle();
   assert.equal(h.el["design-response-input"].value, "");
   assert.doesNotMatch(JSON.stringify(nextRecommendationPayload(h)), previousWords);
 });

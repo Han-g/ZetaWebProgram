@@ -1,26 +1,9 @@
 "use strict";
 (() => {
   const byId = id => document.getElementById(id);
-  const Core = globalThis.ZetaImageSettingsCore;
-  let settings = structuredClone(Core.DEFAULT_SETTINGS), pastedUrl = null;
-  const credentials = { google: { hasKey: false }, openai: { hasKey: false } };
-  // Real clipboard and canvas APIs are deliberately not replaced.
-  // All network, user storage and API access are excluded from this fixture.
+  let pastedUrl = null;
+  // Real clipboard and canvas. Never load test images from the network.
   globalThis.fetch = async () => { throw new Error("External network forbidden in clipboard fixture"); };
-  Object.defineProperty(globalThis, "chrome", { configurable: true, value: {
-    runtime: { async sendMessage(message) {
-      if (message.type === "ZETA_IMAGE_SETTINGS_GET") return { ok: true, settings: structuredClone(settings), credentials };
-      if (message.type === "ZETA_IMAGE_SETTINGS_SAVE") {
-        if (message.expectedRevision !== settings.revision) return { ok: false, error: "테스트 설정 충돌" };
-        settings = { ...Core.normalizeSettings(message.settings), revision: settings.revision + 1 };
-        return { ok: true, settings: structuredClone(settings), credentials };
-      }
-      throw new Error("Unexpected fixture message");
-    } },
-    permissions: { contains: async () => false, request: async () => false,
-      onAdded: { addListener() {} }, onRemoved: { addListener() {} } },
-    storage: { onChanged: { addListener() {} } }
-  } });
   const dimensions = [[384, 1152], [1536, 768], [600, 600]];
   const colors = { background: [36, 87, 165], edge: [0, 160, 80],
     corners: [[255, 64, 64], [255, 196, 0], [80, 64, 255], [220, 40, 190]] };
@@ -131,7 +114,16 @@
           reports.push(value.mimeType.replace("image/", "").toUpperCase());
         } finally { bitmap.close(); }
       }
-      byId("clipboard-fixture-conversions").textContent = `PASS: ${reports.join(" · ")} → PNG 실제 변환 3/3 · 추가 권한 없음`;
+      const sheet = await ZetaProfileImageClipboard.prepareContactSheet(variants);
+      const contact = await createImageBitmap(sheet.blob);
+      try {
+        const canvas = document.createElement("canvas");
+        canvas.width = contact.width; canvas.height = contact.height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(contact, 0, 0);
+        verifyContact(ctx, contact, [0, 1, 2]);
+      } finally { contact.close(); }
+      byId("clipboard-fixture-conversions").textContent = `PASS: ${reports.join(" · ")} → PNG 실제 변환 3/3 · 합성 PNG 비율·모서리·여백 확인`;
       ZetaImageReferenceUI.importProfileImages(variants.map(value => value.meta));
     } catch (error) { byId("clipboard-fixture-conversions").textContent = `FAIL: ${error.message}`; }
   });

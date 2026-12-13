@@ -1,12 +1,7 @@
 "use strict";
 // Character setup only. Previous dialogue storage is neither loaded nor migrated.
-importScripts("image-settings-core.js", "image-settings-store.js", "character-lorebooks.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
+importScripts("character-lorebooks.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
 
-const ImageSettingsCore = globalThis.ZetaImageSettingsCore;
-const imageSettingsTypes = new Set(["ZETA_IMAGE_SETTINGS_GET", "ZETA_IMAGE_SETTINGS_SAVE", "ZETA_IMAGE_KEY_SET", "ZETA_IMAGE_KEY_DELETE"]);
-const imageSettingsStore = globalThis.ZetaImageSettingsStore.createStore({
-  localStorage: chrome.storage.local, sessionStorage: chrome.storage.session
-});
 let characterImporter = null;
 let characterProfileService = null;
 
@@ -27,13 +22,6 @@ function allowedOptionsLauncher(sender) {
     && sender.url === chrome.runtime.getURL("popup.html");
 }
 
-async function handleImageSettings(message) {
-  if (message.type === "ZETA_IMAGE_SETTINGS_GET") return imageSettingsStore.get();
-  if (message.type === "ZETA_IMAGE_SETTINGS_SAVE") return imageSettingsStore.save(message.settings, message.expectedRevision);
-  if (message.type === "ZETA_IMAGE_KEY_SET") return imageSettingsStore.setKey(message.providerId, message.apiKey);
-  return imageSettingsStore.deleteKey(message.providerId);
-}
-
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   // Content scripts from an older installation can remain until the tab reloads.
   // Reject their former routes without reading, changing or deleting old data.
@@ -42,7 +30,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return;
   }
   if (message?.type === "ZETA_CHARACTER_LOREBOOK_READ") {
-    sendResponse({ ok: false, code: "FEATURE_UNAVAILABLE", error: "설정집은 링크만 수집합니다. 본문을 읽는 이전 연결은 사용하지 않습니다. 제타 탭을 새로고침한 뒤 다시 불러와 주세요." });
+    sendResponse({ ok: false, code: "FEATURE_UNAVAILABLE", error: "이전 설정집 연결은 지원하지 않습니다. 제타 탭을 새로고침한 뒤 설정을 다시 불러와 주세요." });
     return;
   }
   if (globalThis.ZetaCharacterProfileService?.TYPES.includes(message?.type)) {
@@ -59,17 +47,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       characterImporter.handle(message, sender).then(result => sendResponse({ ok: true, ...result }))
         .catch(error => { const safe = globalThis.ZetaCharacterImportService.safeError(error); sendResponse({ ok: false, code: safe.code, error: safe.message }); });
     } catch { sendResponse({ ok: false, error: "설정 정보 전달을 시작하지 못했습니다. 확장을 새로고침해 주세요." }); }
-    return true;
-  }
-  // Credentials are only accepted from our top-level options page, never a site panel.
-  // The store returns presence flags, not keys, and sanitizes storage errors.
-  if (imageSettingsTypes.has(message?.type)) {
-    if (!ImageSettingsCore.allowedSettingsSender(sender, chrome.runtime.id)) {
-      sendResponse({ ok: false, error: "이미지 API 설정 화면에서만 요청할 수 있습니다." });
-      return;
-    }
-    handleImageSettings(message).then(result => sendResponse({ ok: true, ...result }))
-      .catch(error => sendResponse({ ok: false, error: error?.message || "이미지 API 설정을 처리하지 못했습니다." }));
     return true;
   }
   if (message?.type === "ZETA_IMAGE_SETTINGS_OPEN") {

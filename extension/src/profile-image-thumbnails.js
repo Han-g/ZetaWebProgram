@@ -1,11 +1,10 @@
-/* Small, lazy previews. Public image reads only; no settings, API calls or full-image cache. */
+/* Small, lazy previews. Public image reads only; no full-image cache. */
 (function (root, factory) {
   const common = typeof module === "object" && module.exports;
-  const api = factory(common ? require("./image-api-core.js") : root.ZetaImageApiCore,
-    common ? require("./profile-image-loader.js") : root.ZetaProfileImageLoader);
+  const api = factory(common ? require("./profile-image-loader.js") : root.ZetaProfileImageLoader);
   if (common) module.exports = api;
   else root.ZetaProfileImageThumbnails = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Images, Loader) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Loader) {
   "use strict";
   const MAX_SIDE = 192, MAX_CONCURRENT = 2, MAX_PNG_BYTES = 1024 * 1024;
   function cancelled(signal) { if (signal?.aborted) throw new Error("cancelled"); }
@@ -14,12 +13,10 @@
     createCanvas = () => globalThis.document?.createElement("canvas"), signal
   } = {}) {
     cancelled(signal);
-    const normalized = Images.normalizeImage(image);
-    const bytes = Uint8Array.from(atob(normalized.dataBase64), char => char.charCodeAt(0));
-    Loader.headerDimensions(bytes, normalized.mimeType);
+    const bytes = Loader.decodeProfileBytes(image);
     let bitmap, canvas;
     try {
-      bitmap = await createImageBitmap(new Blob([bytes], { type: normalized.mimeType }));
+      bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
       cancelled(signal);
       const { width, height } = bitmap;
       if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1

@@ -1,11 +1,10 @@
 /* Convert already downloaded profile images locally. Clipboard writes require an explicit click. */
 (function (root, factory) {
   const common = typeof module === "object" && module.exports;
-  const api = factory(common ? require("./image-api-core.js") : root.ZetaImageApiCore,
-    common ? require("./profile-image-loader.js") : root.ZetaProfileImageLoader);
+  const api = factory(common ? require("./profile-image-loader.js") : root.ZetaProfileImageLoader);
   if (common) module.exports = api;
   else root.ZetaProfileImageClipboard = api;
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Images, Loader) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Loader) {
   "use strict";
   const MAX_PNG_BYTES = 32 * 1024 * 1024;
   const MAX_CONTACT_IMAGES = 9;
@@ -35,18 +34,14 @@
     createImageBitmap = globalThis.createImageBitmap,
     createCanvas = () => globalThis.document?.createElement("canvas")
   } = {}) {
-    let normalized, bytes;
+    let bytes;
     try {
-      normalized = Images.normalizeImage(image);
-      const binary = atob(normalized.dataBase64);
-      bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-      // The CDN loader checked this already; recheck before this second decode as well.
-      Loader.headerDimensions(bytes, normalized.mimeType);
-    } catch (error) { fail(error?.code === "INPUT_TOO_LARGE" || error?.code === "SIZE" ? "SIZE" : "FORMAT"); }
+      bytes = Loader.decodeProfileBytes(image);
+    } catch (error) { fail(error?.code === "SIZE" ? "SIZE" : "FORMAT"); }
     if (typeof createImageBitmap !== "function" || typeof createCanvas !== "function") fail("UNSUPPORTED");
     let bitmap, canvas;
     try {
-      bitmap = await createImageBitmap(new Blob([bytes], { type: normalized.mimeType }));
+      bitmap = await createImageBitmap(new Blob([bytes], { type: image.mimeType }));
       const { width, height } = bitmap;
       if (!Number.isSafeInteger(width) || !Number.isSafeInteger(height) || width < 1 || height < 1) fail("FORMAT");
       if (width > Loader.MAX_SIDE || height > Loader.MAX_SIDE || width * height > Loader.MAX_PIXELS) fail("SIZE");
@@ -93,14 +88,12 @@
       context.imageSmoothingEnabled = true;
       context.imageSmoothingQuality = "high";
       for (let index = 0; index < count; index++) {
-        let normalized, bytes;
+        let bytes;
         try {
-          normalized = Images.normalizeImage(inputs[index]);
-          bytes = Uint8Array.from(atob(normalized.dataBase64), char => char.charCodeAt(0));
-          Loader.headerDimensions(bytes, normalized.mimeType);
-        } catch (error) { fail(error?.code === "INPUT_TOO_LARGE" || error?.code === "SIZE" ? "SIZE" : "FORMAT"); }
+          bytes = Loader.decodeProfileBytes(inputs[index]);
+        } catch (error) { fail(error?.code === "SIZE" ? "SIZE" : "FORMAT"); }
         // Only one decoded source is held at a time, even for a nine-image sheet.
-        bitmap = await createImageBitmap(new Blob([bytes], { type: normalized.mimeType }));
+        bitmap = await createImageBitmap(new Blob([bytes], { type: inputs[index].mimeType }));
         const imageWidth = bitmap.width, imageHeight = bitmap.height;
         if (!Number.isSafeInteger(imageWidth) || !Number.isSafeInteger(imageHeight) || imageWidth < 1 || imageHeight < 1) fail("FORMAT");
         if (imageWidth > Loader.MAX_SIDE || imageHeight > Loader.MAX_SIDE || imageWidth * imageHeight > Loader.MAX_PIXELS) fail("SIZE");

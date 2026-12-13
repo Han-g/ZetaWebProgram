@@ -3,11 +3,11 @@
 const fs = require("node:fs"), path = require("node:path");
 const root = path.resolve(__dirname, "..");
 const input = fs.readFileSync(path.join(root, "extension/options.html"), "utf8");
-const dependencies = ["character-prompt-core", "character-recommendation-core", "character-text-cleanup", "character-design-core", "character-profile-core", "character-prompt-export-core", "character-context-store", "character-traits-core"]
+const dependencies = ["character-prompt-core", "character-recommendation-core", "character-text-cleanup", "character-profile-template", "character-lorebooks", "character-design-core", "character-profile-core", "character-prompt-export-core", "character-context-store", "character-traits-core"]
   .map(name => `<script src="../extension/src/${name}.js"></script>`).join("\n  ");
 const banner = `<aside id="design-fixture-banner" style="max-width:1024px;margin:24px auto;padding:20px;border:1px solid #446450;border-radius:12px;background:#122c23;color:#d1fae5">
   <h1 style="font-size:23px">캐릭터 설계 → 이미지 요청문 통합 테스트</h1>
-  <p>실제 설정 화면과 모듈에 가짜 세계관·추천 응답을 연결합니다. 사용자 대화·API 키·저장소를 사용하지 않으며 외부 AI를 호출하지 않습니다.</p>
+  <p>실제 설정 화면과 모듈에 가짜 세계관·추천 응답을 연결합니다. 사용자 대화·저장소를 사용하지 않으며 외부 AI를 호출하지 않습니다.</p>
   <p id="design-fixture-summary" role="status">실행 중…</p>
   <ol id="design-fixture-results"></ol>
 </aside>`;

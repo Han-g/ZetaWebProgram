@@ -89,7 +89,7 @@ test("worker retains profile editing sender validation and rejects retired loreb
     const lorebook = await f.send({ type: "ZETA_CHARACTER_LOREBOOK_READ", url: "https://zeta-ai.io/ko/lorebooks/example" }, sender);
     assert.equal(lorebook.ok, false);
     assert.equal(lorebook.code, "FEATURE_UNAVAILABLE");
-    assert.match(lorebook.error, /링크만/);
+    assert.match(lorebook.error, /이전 설정집 연결/);
   }
   assert.equal(f.state.created.length, 0);
   assert.deepEqual(f.state.calls, []);
@@ -111,5 +111,24 @@ test("real worker preserves an episode-only import without changing existing loc
   assert.deepEqual(result.context.profileImage, f.context.profileImage);
   assert.equal(JSON.stringify(f.state.local), f.before);
   assert.ok(f.state.writes.every(item => item.name === "session"));
+  assert.equal(f.state.network, 0);
+});
+
+test("the store worker opens only its own workspace and ignores retired key and provider routes", async () => {
+  const f = fixture();
+  const page = { id, url: profile, frameId: 0, tab: { id: 7 } };
+  const options = { id, url: "chrome-extension://" + id + "/options.html", frameId: 0 };
+  for (const sender of [options, popup, page]) {
+    for (const type of ["ZETA_IMAGE_SETTINGS_GET", "ZETA_IMAGE_SETTINGS_SAVE", "ZETA_IMAGE_KEY_SET", "ZETA_IMAGE_KEY_DELETE"]) {
+      assert.equal(await f.send({ type, apiKey: "test-only" }, sender), undefined);
+    }
+  }
+  for (const sender of [popup, page]) {
+    assert.deepEqual(await f.send({ type: "ZETA_IMAGE_SETTINGS_OPEN", url: "https://example.org/" }, sender), { ok: true, opened: true });
+    assert.deepEqual(f.state.created.at(-1), { url: options.url, active: true });
+  }
+  assert.equal((await f.send({ type: "ZETA_IMAGE_SETTINGS_OPEN" }, { ...page, url: "https://example.org/" })).ok, false);
+  assert.equal(f.state.created.length, 2);
+  assert.deepEqual([f.state.reads, f.state.writes, f.state.removals], [[], [], []]);
   assert.equal(f.state.network, 0);
 });
