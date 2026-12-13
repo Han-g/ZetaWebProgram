@@ -3,7 +3,7 @@ h1 { font-size: 18px; margin: 0 0 12px; }
 button { padding: 10px; width: 100%; border: 0; border-radius: 8px; background: #a5b4fc; color: #111827; cursor: pointer; font-weight: 700; }
 .note { color: #a7b4c9; } #status { color: #a5b4fc; }
 .secondary { margin-top: 8px; background: #26344f; color: #e0e7ff; border: 1px solid #526080; }
-button:focus-visible { outline: 2px solid #e0e7ff; outline-offset: 3px; }
+button:focus-visible, summary:focus-visible, .guide-link:focus-visible { outline: 2px solid #e0e7ff; outline-offset: 3px; }
 h2 { font-size: 14px; margin: 0 0 8px; color: #f3f4f6; }
 p { margin: 8px 0; overflow-wrap: anywhere; }
 section { margin-top: 16px; padding-top: 14px; border-top: 1px solid #354154; }
@@ -14,4 +14,26 @@ section { margin-top: 16px; padding-top: 14px; border-top: 1px solid #354154; }
 button:disabled { cursor: default; opacity: .6; }
 details { margin-top: 14px; }
 summary { cursor: pointer; color: #a7b4c9; }
-summary:focus-visible { outline: 2px solid #e0e7ff; outline-offset: 3px; }
+.guide-link {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: fit-content;
+  min-height: 28px;
+  color: #a5b4fc;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 4px;
+  text-decoration: none;
+}
+.guide-icon {
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font: bold 12px/1 system-ui, sans-serif;
+}
+.guide-link:hover, .guide-link:focus-visible { color: #e0e7ff; }
+.guide-link:hover .guide-icon { background: #26344f; }
