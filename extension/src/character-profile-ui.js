@@ -4,6 +4,7 @@
   const Core = globalThis.ZetaCharacterProfileCore;
   const fields = ["target", "appearance"];
   const ids = ["profile-prepare", "profile-preview", "profile-target-info", "profile-draft-name", "profile-draft-description",
+    "profile-confirmation", "profile-confirm-detail", "profile-confirm-write", "profile-confirm-cancel",
     "profile-draft-count", "profile-apply", "profile-apply-status", ...fields.map(key => `prompt-${key}`)];
   const ui = Object.fromEntries(ids.map(id => [id, document.getElementById(id)]));
   if (ids.some(id => !ui[id])) return;
@@ -11,7 +12,25 @@
   let target = null, preparedInputs = "", activeJob = null, serial = 0;
   const available = !!Core?.fromFields && !!Core?.normalizeDraft && typeof globalThis.chrome?.runtime?.sendMessage === "function";
   const sourceFields = () => Object.fromEntries(fields.map(key => [key, ui[`prompt-${key}`].value]));
-  const fingerprint = () => JSON.stringify(sourceFields());
+  const validPlotId = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+  function sourcePlotId() {
+    const id = globalThis.ZetaCharacterPromptUI?.getSourcePlotId?.();
+    return validPlotId(id) ? id : "";
+  }
+  const fingerprint = () => JSON.stringify([sourcePlotId(), sourceFields()]);
+  const destinationRequest = type => {
+    const id = sourcePlotId();
+    return id ? { type, sourcePlotId: id } : { type };
+  };
+  function targetWarning(value) {
+    const id = sourcePlotId();
+    if (!id || !value.plotId) return "참고 자료와 같은 작품인지 확인할 수 없습니다.";
+    return id === value.plotId ? "" : "참고 자료와 다른 작품의 편집창입니다.";
+  }
+  function destinationText(value) {
+    const tab = value.tabIndex === undefined ? "탭 순서 확인 불가" : "왼쪽에서 " + (value.tabIndex + 1) + "번째 탭";
+    return tab + " · 기존 이름 " + (value.name || "비어 있음") + " · 기존 설명 " + value.descriptionChars.toLocaleString("ko-KR") + "자";
+  }
   const cleanDescription = value => Core?.stripImageOnlySections ? Core.stripImageOnlySections(value) : value;
   const previewDraft = () => ({ name: ui["profile-draft-name"].value, description: cleanDescription(ui["profile-draft-description"].value) });
   const current = () => !!target && preparedInputs === fingerprint();
@@ -58,12 +77,30 @@
   function validTarget(value) {
     return value && typeof value === "object" && typeof value.token === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(value.token)
       && Number.isSafeInteger(value.tabId) && value.tabId >= 0
+      && (value.tabIndex === undefined || (Number.isSafeInteger(value.tabIndex) && value.tabIndex >= 0))
+      && (value.plotId === undefined || validPlotId(value.plotId))
       && typeof value.label === "string" && value.label.length <= 400
       && typeof value.name === "string" && value.name.length <= 1000
       && Number.isSafeInteger(value.descriptionChars) && value.descriptionChars >= 0 && value.descriptionChars <= 40000
       && Number.isSafeInteger(value.nameMaxLength) && value.nameMaxLength > 0 && value.nameMaxLength <= 40000
       && Number.isSafeInteger(value.descriptionMaxLength) && value.descriptionMaxLength > 0 && value.descriptionMaxLength <= 40000;
   }
+  const confirmation = ui["profile-confirmation"];
+  function confirmWrite(job, warning) {
+    job.phase = "confirming";
+    message(warning + " 이 탭의 프로필에 입력할까요?", true);
+    ui["profile-confirm-detail"].textContent = destinationText(target);
+    confirmation.hidden = false;
+    return new Promise(resolve => {
+      job.answer = resolve;
+      ui["profile-confirm-cancel"].focus?.();
+    });
+  }
+  ui["profile-confirm-cancel"].addEventListener("click", () => activeJob?.answer?.(false));
+  ui["profile-confirm-write"].addEventListener("click", () => activeJob?.answer?.(true));
+  confirmation.addEventListener("keydown", event => {
+    if (event.key === "Escape") activeJob?.answer?.(false);
+  });
   async function send(value) {
     let response;
     try { response = await chrome.runtime.sendMessage(value); }
@@ -99,14 +136,16 @@
     ui["profile-target-info"].textContent = "열린 대화 프로필 편집창을 확인하고 있습니다.";
     message("적용할 내용을 미리보기로 정리했습니다. 아직 제타 입력칸은 변경하지 않았습니다."); update();
     try {
-      const result = await send({ type: "ZETA_PROFILE_EDITOR_INSPECT" });
+      const result = await send(destinationRequest("ZETA_PROFILE_EDITOR_INSPECT"));
       if (activeJob !== job || job.source !== fingerprint()) return;
       if (!validTarget(result.target)) throw new Error("프로필 편집창의 응답 형식을 확인하지 못했습니다. ‘적용 대상 확인’을 다시 눌러 주세요.");
       target = { ...result.target }; preparedInputs = job.source;
-      if (!preservePreview && !draft.name) ui["profile-draft-name"].value = target.name;
+      const warning = targetWarning(target);
+      if (!warning && !preservePreview && !draft.name) ui["profile-draft-name"].value = target.name;
       ui["profile-target-info"].textContent = `${target.label} · 기존 이름: ${target.name || "비어 있음"} · 기존 설명 ${target.descriptionChars.toLocaleString("ko-KR")}자. 아래에서 작성한 칸의 기존 입력을 교체합니다.`;
       const problem = draftProblem();
-      message(problem || "미리보기를 확인하거나 수정한 뒤 ‘제타에 적용’을 누르세요. 제타의 저장·선택 버튼은 직접 눌러야 합니다.", !!problem);
+      message(problem || (warning ? warning + " ‘제타에 적용’을 누르면 입력 대상을 다시 확인합니다."
+        : "미리보기를 확인하거나 수정한 뒤 ‘제타에 적용’을 누르세요. 제타의 저장·선택 버튼은 직접 눌러야 합니다."), !!(problem || warning));
     } catch (error) {
       if (activeJob !== job) return;
       target = null;
@@ -126,6 +165,9 @@
     target = null;
     ui["profile-target-info"].textContent = "";
     if (activeJob?.kind === "inspect") activeJob = null;
+    if (activeJob?.phase === "confirming") {
+      activeJob.invalidated = true; activeJob.answer(false); return;
+    }
     if (activeJob?.kind === "apply" && activeJob.phase === "opening") activeJob.invalidated = true;
     message(activeJob?.kind === "apply"
       ? activeJob.phase === "opening" ? "편집창을 여는 동안 작성 내용이 바뀌었습니다. 입력 반영을 중단합니다. 변경한 내용을 확인한 뒤 다시 적용해 주세요."
@@ -162,6 +204,9 @@
     }
   });
   for (const id of ["profile-draft-name", "profile-draft-description"]) ui[id].addEventListener("input", () => {
+    if (activeJob?.phase === "confirming") {
+      activeJob.invalidated = true; activeJob.answer(false); return;
+    }
     if (activeJob?.kind === "apply" && activeJob.phase === "opening") activeJob.invalidated = true;
     update();
     if (current() && !activeJob) {
@@ -187,11 +232,11 @@
     const job = { id: ++serial, kind: "apply", phase: target ? "filling" : "opening", source: fingerprint(),
       preview: JSON.stringify(previewDraft()), token: target?.token || null, invalidated: false };
     activeJob = job;
-    message(target ? "열린 프로필의 입력칸을 채우고 있습니다. 저장·선택 버튼은 누르지 않습니다."
-      : "제타 플롯·채팅 화면에서 프로필 편집창을 열고 있습니다. 편집창이 확인되면 입력합니다."); update();
+    message(target ? "열린 프로필을 확인하고 있습니다."
+      : "제타에서 프로필 편집창을 열고 있습니다. 작품이 일치하는지 확인합니다."); update();
     try {
       if (!target) {
-        const opened = await send({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+        const opened = await send(destinationRequest("ZETA_PROFILE_EDITOR_OPEN"));
         if (activeJob !== job || job.invalidated || job.source !== fingerprint() || job.preview !== JSON.stringify(previewDraft())) {
           throw new Error("편집창을 여는 동안 작성 내용이 바뀌어 입력하지 않았습니다. 변경한 내용을 확인한 뒤 다시 적용해 주세요.");
         }
@@ -200,8 +245,22 @@
         ui["profile-target-info"].textContent = `${target.label} · 기존 이름: ${target.name || "비어 있음"} · 기존 설명 ${target.descriptionChars.toLocaleString("ko-KR")}자`;
         draft = validatedDraft();
       }
+      const warning = targetWarning(target);
+      if (warning) {
+        const accepted = await confirmWrite(job, warning);
+        if (activeJob !== job || job.invalidated || job.source !== fingerprint() || job.preview !== JSON.stringify(previewDraft())) {
+          throw new Error("확인하는 동안 자료나 미리보기가 바뀌어 입력하지 않았습니다. 대상을 다시 확인해 주세요.");
+        }
+        if (!accepted) {
+          ui["profile-target-info"].textContent = "";
+          message("취소했습니다. 제타 입력칸은 변경하지 않았습니다.");
+          return;
+        }
+      }
+      confirmation.hidden = true;
       job.phase = "filling";
-      const result = await send({ type: "ZETA_PROFILE_EDITOR_APPLY", token: job.token, draft });
+      message("확인한 편집창에 입력하고 있습니다. 저장·선택 버튼은 누르지 않습니다.");
+      const result = await send({ type: "ZETA_PROFILE_EDITOR_APPLY", token: job.token, draft, ...(warning ? { confirmed: true } : {}) });
       if (result.applied !== true || result.saved !== false) throw new Error("프로필 입력 결과를 확인하지 못했습니다. 제타 화면에서 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.");
       message(job.source === fingerprint()
         ? "제타 프로필 입력칸에 채웠습니다. 저장·선택 버튼은 누르지 않았습니다. 제타에서 내용을 확인한 뒤 ‘이 프로필 선택하기’ 또는 저장 버튼을 직접 눌러 주세요."
@@ -210,7 +269,12 @@
       ui["profile-target-info"].textContent = "";
       message(errorMessage(error, "프로필 입력을 확인하지 못했습니다. 제타 화면을 확인해 주세요."), true);
     }
-    finally { target = null; preparedInputs = ""; activeJob = null; update(); globalThis.ZetaCharacterPromptUI?.queueDraftSave?.(); }
+    finally {
+      confirmation.hidden = true; ui["profile-confirm-detail"].textContent = "";
+      target = null; preparedInputs = ""; activeJob = null; update();
+      if (job.answer) ui["profile-apply"].focus?.();
+      globalThis.ZetaCharacterPromptUI?.queueDraftSave?.();
+    }
   });
   if (!available) message("프로필 적용 모듈을 불러오지 못했습니다. 확장을 새로고침한 뒤 다시 열어 주세요.", true);
   update();

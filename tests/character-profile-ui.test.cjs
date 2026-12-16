@@ -17,20 +17,23 @@ class Element {
   setAttribute(name, value) { this.attributes[name] = value; }
   set innerHTML(_) { throw new Error("User input cannot be rendered as HTML"); }
 }
-const destination = () => ({ token: "prepared-editor-1", tabId: 5, label: "제타 대화 프로필", name: "기존 이름",
+const destination = () => ({ token: "prepared-editor-1", tabId: 5, tabIndex: 1, plotId: "work-a", label: "제타 대화 프로필", name: "기존 이름",
   descriptionChars: 125, nameMaxLength: 30, descriptionMaxLength: 1000 });
 function setup(overrides = {}) {
   const ids = ["profile-prepare", "profile-preview", "profile-target-info", "profile-draft-name", "profile-draft-description",
+    "profile-confirmation", "profile-confirm-detail", "profile-confirm-write", "profile-confirm-cancel",
     "profile-draft-count", "profile-apply", "profile-apply-status", ...["target", "appearance", "scene", "constraints"].map(key => `prompt-${key}`)];
   const el = Object.fromEntries(ids.map(id => [id, new Element()]));
   el["profile-preview"].hidden = true;
+  el["profile-confirmation"].hidden = true;
   if (overrides.initialPreview) {
     el["profile-preview"].hidden = false;
     el["profile-draft-name"].value = overrides.initialPreview.name;
     el["profile-draft-description"].value = overrides.initialPreview.description;
   }
-  const state = { messages: [] };
+  const state = { messages: [], sourcePlotId: overrides.sourcePlotId ?? "work-a" };
   const context = { ZetaCharacterProfileCore: overrides.missingCore ? undefined : Core,
+    ZetaCharacterPromptUI: { getSourcePlotId: () => state.sourcePlotId },
     document: { getElementById: id => el[id] }, chrome: { runtime: { async sendMessage(message) {
       state.messages.push(structuredClone(message));
       if (overrides.sendMessage) return overrides.sendMessage(message, state);
@@ -83,7 +86,7 @@ test("ambiguity stops before fill and removes stale preview target information",
 test("prepare is read-only and applying sends only the editable draft without saving", async () => {
   const { el, state, fire, prepare } = setup();
   await prepare();
-  assert.deepEqual(state.messages, [{ type: "ZETA_PROFILE_EDITOR_INSPECT" }]);
+  assert.deepEqual(state.messages, [{ type: "ZETA_PROFILE_EDITOR_INSPECT", sourcePlotId: "work-a" }]);
   assert.equal(el["profile-preview"].hidden, false);
   assert.equal(el["profile-draft-name"].value, "서린");
   assert.match(el["profile-draft-description"].value, /차분한 기록관/);
@@ -396,4 +399,62 @@ test("scene and constraints alone do not create a profile or trigger navigation"
   assert.equal(h.el["profile-apply"].disabled, true);
   h.fire("profile-apply", "click"); await settle();
   assert.equal(h.state.messages.length, 0);
+});
+
+test("different plots, unknown rooms or manual drafts always prompt without copying a name or sending data on cancel", async () => {
+  for (const [sourcePlotId, plotId, warning] of [
+    ["work-a", "work-b", /다른 작품/], ["work-a", undefined, /확인할 수 없습니다/], ["", "work-a", /확인할 수 없습니다/]
+  ]) {
+    for (const inspect of [true, false]) {
+      const h = setup({ sourcePlotId, sendMessage: () => ({ ok: true, target: { ...destination(), plotId } }) });
+      if (inspect) await h.prepare("항구의 기록관");
+      else h.fire("prompt-target", "input", "항구의 기록관");
+      h.fire("profile-apply", "click"); await settle();
+      assert.equal(h.el["profile-draft-name"].value, "", "another plot's name must not enter the local draft");
+      assert.equal(h.el["profile-confirmation"].hidden, false);
+      assert.match(h.el["profile-confirm-detail"].textContent, /2번째 탭.*기존 이름.*125자/);
+      assert.match(h.el["profile-apply-status"].textContent, warning);
+      assert.equal(h.state.messages.length, 1);
+      assert.equal(h.state.messages[0].draft, undefined);
+      assert.equal(h.state.messages[0].sourcePlotId, sourcePlotId || undefined);
+      h.fire("profile-confirm-cancel", "click"); await settle();
+      assert.match(h.el["profile-apply-status"].textContent, /취소/);
+      assert.equal(h.el["profile-confirmation"].hidden, true);
+      assert.equal(h.el["profile-confirm-detail"].textContent, "");
+      assert.equal(h.profileUI.isApplying(), false);
+      h.fire("profile-confirm-write", "click"); await settle();
+      assert.equal(h.state.messages.length, 1);
+    }
+  }
+});
+
+test("explicit confirmation sends only the final character snapshot once, never save or select", async () => {
+  const h = setup({ sourcePlotId: "work-b" });
+  await h.prepare();
+  h.fire("profile-draft-description", "input", "확인한 프로필 설명");
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.state.messages.length, 1);
+  h.fire("profile-confirm-write", "click"); h.fire("profile-confirm-write", "click"); await settle();
+  assert.equal(h.state.messages.length, 2);
+  assert.deepEqual(h.state.messages.at(-1), { type: "ZETA_PROFILE_EDITOR_APPLY", token: "prepared-editor-1",
+    confirmed: true, draft: { name: "서린", description: "확인한 프로필 설명" } });
+  assert.equal(h.el["profile-confirmation"].hidden, true);
+  assert.match(h.el["profile-apply-status"].textContent, /저장·선택 버튼은 누르지 않았습니다/);
+});
+
+test("a changed plot, text or preview invalidates even an accepted pending confirmation", async () => {
+  for (const change of ["plot", "prompt", "preview", "input"]) {
+    const h = setup({ sourcePlotId: "work-b" });
+    h.fire("prompt-target", "input", "이름: 달");
+    h.fire("profile-apply", "click"); await settle();
+    assert.equal(h.el["profile-confirmation"].hidden, false);
+    if (change === "plot") h.state.sourcePlotId = "work-a";
+    if (change === "prompt") h.el["prompt-target"].value = "이름: 별";
+    if (change === "preview") h.el["profile-draft-name"].value = "다른 이름";
+    if (change === "input") h.fire("prompt-target", "input", "새로운 자료");
+    h.fire("profile-confirm-write", "click"); await settle();
+    assert.equal(h.state.messages.length, 1, change);
+    assert.equal(h.el["profile-confirmation"].hidden, true);
+    assert.match(h.el["profile-apply-status"].textContent, /바뀌어 입력하지 않았습니다/);
+  }
 });

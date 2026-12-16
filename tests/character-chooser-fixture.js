@@ -43,8 +43,8 @@
   const id = "fixture", listeners = new Set();
   const api = { runtime: { id, onMessage: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) } },
     tabs: {
-      async query() { return [{ id: 1, windowId: 1 }, { id: 2, windowId: 1 }]; },
-      async get(tabId) { return { id: tabId, windowId: 1 }; },
+      async query() { return [{ id: 1, windowId: 1, index: 0 }, { id: 2, windowId: 1, index: 1 }]; },
+      async get(tabId) { return { id: tabId, windowId: 1, index: tabId - 1 }; },
       async sendMessage(tabId, message) {
         if (tabId !== 2) throw new Error("Unexpected target");
         return new Promise(resolve => {

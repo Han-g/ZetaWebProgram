@@ -31,7 +31,7 @@ function node(label = "", attrs = {}) {
     click() { this.clicks++; if (this.onClick) this.onClick(); else throw new Error("Unapproved action"); }
   });
 }
-function fixture({ initial = PROFILE, frameResult = allProfiles, directResult = null, installFrame = true, timeoutMs = 250 } = {}) {
+function fixture({ initial = PROFILE, frameResult = allProfiles, directResult = null, installFrame = true, timeoutMs = 250, isAllowed } = {}) {
   const topWin = surface(initial), childWin = surface(FRAME), channels = [], children = [], actions = [], ready = [], portMessages = [];
   childWin.top = topWin; childWin.parent = topWin;
   const state = { frameResult, directResult, frameCalls: 0, frames: [], modals: [], marker: true, windowReads: 0, dropReady: 0 };
@@ -67,7 +67,7 @@ function fixture({ initial = PROFILE, frameResult = allProfiles, directResult = 
     }
     return channel;
   }
-  const top = Bridge.create({ ...options, doc: topDoc, win: topWin, reader: { async prepareRecommendedProfiles(doc, options) {
+  const top = Bridge.create({ ...options, doc: topDoc, win: topWin, isAllowed, reader: { async prepareRecommendedProfiles(doc, options) {
     assert.equal(doc, topDoc); assert.equal(options.isCurrent(), true); return state.directResult;
   } } });
   function installChild() {
@@ -90,19 +90,70 @@ test("URL helpers bind only HTTPS Zeta public profiles and rooms", () => {
 test("one round trip reads every profile through the port and resumes before creating a chat", async () => {
   const f = fixture();
   try {
-    assert.equal(f.top.hasMarker(), true); assert.deepEqual(await f.top.readViaChat(PROFILE), allProfiles);
+    assert.equal(f.top.hasMarker(), true);
+    assert.deepEqual(await f.top.readViaChat(PROFILE, { confirmNewChat() { assert.fail("Existing room"); } }), allProfiles);
     assert.deepEqual(f.actions, ["continue", "return"]); assert.equal(f.start.clicks, 0);
     assert.equal(f.state.windowReads, 0); assert.equal(f.state.frameCalls, 1);
     assert.equal(f.portMessages.some(message => message.data.type === "ZETA_RECOMMENDED_PROFILE_CANCEL"), false);
   } finally { f.close(); }
 });
 
-test("a new chat can pass through its own plot main page before opening the room", async () => {
+test("new chat requires explicit opt-in even if the confirmation UI is unavailable", async () => {
+  for (const label of ["대화 시작하기", "대화하기"]) {
+    const f = fixture();
+    try {
+      f.start.textContent = label;
+      f.state.publicButtons = [f.start];
+      for (const confirmNewChat of [undefined, async () => false, () => "yes"]) {
+        assert.deepEqual(await f.top.readViaChat(PROFILE, { optional: true, confirmNewChat }), { skipped: true });
+      }
+      assert.deepEqual(f.actions, []);
+      assert.equal(f.state.frameCalls, 0);
+    } finally { f.close(); }
+  }
+});
+
+test("late approval cannot start a new chat after consent, navigation, modal or button changes", async () => {
+  for (const cause of ["lock", "destroy", "pagehide", "origin", "query", "room", "modal", "replaced", "resume", "label", "disabled"]) {
+    let allowed = true;
+    const f = fixture({ isAllowed: () => allowed });
+    try {
+      f.state.publicButtons = [f.start];
+      let answer, guard;
+      const pending = f.top.readViaChat(PROFILE, { optional: true, confirmNewChat({ isCurrent }) {
+        guard = isCurrent;
+        return new Promise(resolve => { answer = resolve; });
+      } });
+      assert.equal(guard(), true);
+      if (cause === "lock") allowed = false;
+      if (cause === "destroy") f.top.destroy();
+      if (cause === "pagehide") f.topWin.emit("pagehide");
+      if (cause === "origin") f.topWin.location.href = PROFILE.replace("zeta-ai.io", "other.zeta-ai.io");
+      if (cause === "query") f.topWin.location.href += "?episode=two";
+      if (cause === "room") f.topWin.location.href = ROOM;
+      if (cause === "modal") f.state.modals.push(node());
+      if (cause === "replaced") f.state.publicButtons = [node("대화 시작하기")];
+      if (cause === "resume") f.state.publicButtons.push(f.resume);
+      if (cause === "label") f.start.textContent = "이어하기";
+      if (cause === "disabled") f.start.disabled = true;
+      if (["lock", "destroy", "pagehide", "origin", "query", "room"].includes(cause)) assert.equal(guard(), false);
+      answer(true);
+      await assert.rejects(pending, /취소|바뀌었습니다|다른 창|하나로 확인/);
+      assert.deepEqual(f.actions, []);
+    } finally { f.close(); }
+  }
+});
+
+test("after explicit approval a new chat can pass through its own plot main page before opening the room", async () => {
   const f = fixture({ initial: PROFILE + "?episode=one" });
   f.state.publicButtons = [f.start];
   f.start.onClick = () => { f.topWin.location.href = PLOT + "/?fromProfile=true"; };
   try {
-    const pending = f.top.readViaChat(f.topWin.location.href, { optional: true });
+    let answer;
+    const pending = f.top.readViaChat(f.topWin.location.href, { optional: true, confirmNewChat: () => new Promise(resolve => { answer = resolve; }) });
+    assert.equal(f.start.clicks, 0);
+    answer(true);
+    await until(() => f.start.clicks === 1);
     assert.equal(f.start.clicks, 1);
     assert.equal(f.state.frameCalls, 0);
     f.topWin.location.href = ROOM;
@@ -321,7 +372,7 @@ test("malformed results fail without partial import and still return through the
 
 test("direct chooser reading uses no frame; disabled or ambiguous navigation remains blocked", async () => {
   const direct = fixture({ directResult: allProfiles }); direct.state.publicButtons = [direct.start]; direct.state.frames = [];
-  try { assert.deepEqual(await direct.top.readViaChat(PROFILE), allProfiles); assert.deepEqual(direct.actions, ["start", "return"]); assert.equal(direct.state.frameCalls, 0); } finally { direct.close(); }
+  try { assert.deepEqual(await direct.top.readViaChat(PROFILE, { confirmNewChat: () => true }), allProfiles); assert.deepEqual(direct.actions, ["start", "return"]); assert.equal(direct.state.frameCalls, 0); } finally { direct.close(); }
   for (const setup of [f => { f.resume.disabled = true; }, f => { f.state.publicButtons.push(node("이어하기")); }, f => { f.state.modals = [node("dialog")]; }]) {
     const f = fixture(); setup(f);
     try { await assert.rejects(f.top.readViaChat(PROFILE)); assert.deepEqual(f.actions, []); } finally { f.close(); }

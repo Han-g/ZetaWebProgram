@@ -15,6 +15,11 @@
   <textarea id="prompt-target" hidden>이름: 테스트</textarea><textarea id="prompt-appearance" hidden></textarea>
   <button id="profile-apply">제타에 적용</button> <button id="profile-prepare">적용 대상 확인</button>
   <p id="profile-apply-status" role="status"></p>
+  <fieldset id="profile-confirmation" hidden>
+    <legend>적용 대상 확인</legend><p id="profile-confirm-detail"></p>
+    <button type="button" id="profile-confirm-cancel">취소</button>
+    <button type="button" id="profile-confirm-write">이 프로필에 입력</button>
+  </fieldset>
   <div id="profile-preview"><div id="profile-target-info"></div>
     <input aria-label="미리보기 이름" id="profile-draft-name" value="테스트">
     <textarea aria-label="미리보기 설명" id="profile-draft-description"></textarea>

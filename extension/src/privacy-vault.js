@@ -4,7 +4,8 @@
   if (typeof module === "object" && module.exports) module.exports = { createVault };
   else root.ZetaPrivacyVault = createVault();
 })(globalThis, function createVault({
-  storage = globalThis.chrome?.storage, crypto = globalThis.crypto, locks = globalThis.navigator?.locks
+  storage = globalThis.chrome?.storage, crypto = globalThis.crypto, locks = globalThis.navigator?.locks,
+  deviceKeys = null
 } = {}) {
   const CONSENT = "zcaConsentV1", META = "zcaVaultV1", SESSION = "zcaVaultSessionV1";
   const HANDOFF = "zetaProbe.characterImport.v1";
@@ -21,12 +22,51 @@
     EXISTS: "이미 설정한 보관함 암호로 잠금을 해제해 주세요.",
     PASSWORD: "암호가 일치하지 않거나 보관함 확인 정보가 손상되었습니다. 저장된 자료를 변경하지 않았습니다.",
     DATA: "저장된 자료의 무결성을 확인하지 못했습니다. 원본을 덮어쓰지 않았습니다.",
-    STORAGE: "보관함을 사용할 수 없습니다. Chrome 저장 공간과 확장 프로그램 사용 상태를 확인해 주세요."
+    STORAGE: "보관함을 사용할 수 없습니다. Chrome 저장 공간과 확장 프로그램 사용 상태를 확인해 주세요.",
+    DEVICE: "이 프로필에서 자동 암호화 키를 확인하지 못했습니다. 저장 자료는 바꾸지 않았습니다. Chrome을 다시 열고 시도해 주세요.",
+    TRANSFER: "자동 열기로 전환했습니다. 임시 전달 자료는 다시 불러와 주세요.",
+    CLEANUP: "설정은 변경됐지만 사용이 끝난 기기 키를 정리하지 못했습니다. 확장을 다시 열어 주세요."
   };
   class VaultError extends Error {
     constructor(code) { super(errors[code]); this.name = "VaultError"; this.code = code; }
   }
   function fail(code) { throw new VaultError(code); }
+
+  // IndexedDB structured-clones a CryptoKey without exporting its bytes.
+  // Use one store per extension origin and finish writes before publishing IDs.
+  function keyOperation(method, id, key) {
+    return new Promise((resolve, reject) => {
+      const req = globalThis.indexedDB.open("zca-keys", 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("device");
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db = req.result;
+        try {
+          const tx = method === "get" ? db.transaction("device", "readonly")
+            : db.transaction("device", "readwrite", { durability: "strict" });
+          const store = tx.objectStore("device");
+          const op = method === "put" ? store.add(key, id) : method === "remove" ? store.delete(id) : store.get(id);
+          tx.oncomplete = () => resolve(op.result);
+          tx.onabort = () => reject(tx.error || new Error("IndexedDB transaction aborted"));
+        } catch (error) { reject(error); }
+        finally { db.close(); }
+      };
+    });
+  }
+  deviceKeys ??= {
+    put: (id, key) => keyOperation("put", id, key),
+    get: id => keyOperation("get", id),
+    remove: id => keyOperation("remove", id)
+  };
+  const automatic = metadata => metadata?.mode === "device";
+  async function deviceKey(metadata) {
+    try {
+      const key = await deviceKeys.get(metadata.salt);
+      if (key?.extractable !== false || key.algorithm?.name !== "AES-GCM" || key.algorithm.length !== 256) fail("DEVICE");
+      await verify(key, metadata);
+      return key;
+    } catch { fail("DEVICE"); }
+  }
 
   // Each operation reads the current consent, metadata and session key inside one
   // origin-wide lock. A queued auto-save cannot write after a reset or withdrawal.
@@ -106,6 +146,7 @@
   async function activeKey(current) {
     const { consented, metadata } = current || await settings();
     if (!consented) fail("CONSENT");
+    if (automatic(metadata)) return deviceKey(metadata);
     const session = (await storage.session.get(SESSION))[SESSION];
     if (!metadata || !session || session.salt !== metadata.salt) fail("LOCKED");
     let raw;
@@ -120,34 +161,83 @@
   async function state() {
     const current = await settings();
     const result = { consented: current.consented, configured: current.metadata !== undefined, unlocked: false, legacy: false };
+    if (automatic(current.metadata)) result.device = true;
     if (!result.consented) return result;
     if (!result.configured) {
       result.legacy = (await storage.local.getBytesInUse(RECORDS)) > 0;
     } else {
       try { await activeKey(current); result.unlocked = true; }
-      catch (error) { if (error.code !== "LOCKED") throw error; }
+      catch (error) {
+        if (error.code === "DEVICE") result.deviceError = error.message;
+        else if (error.code !== "LOCKED") throw error;
+      }
     }
     return result;
   }
   async function lock() { await storage.session.remove([SESSION, HANDOFF]); }
+  async function encryptedRecords(key, metadata, oldKey) {
+    const existing = await storage.local.get(RECORDS);
+    const records = { [META]: { ...metadata, check: await seal(key, META, metadata.salt) } };
+    for (const name of RECORDS) {
+      if (existing[name] === undefined) continue;
+      const value = oldKey ? await open(oldKey, name, existing[name]) : existing[name];
+      if (value?.schemaVersion !== 1 || Object.hasOwn(value, "vault")) fail("DATA");
+      records[name] = await seal(key, name, value);
+    }
+    return records;
+  }
+  async function rewrapHandoff(oldKey, newKey) {
+    const temp = (await storage.session.get(HANDOFF))[HANDOFF];
+    return temp === undefined ? {} : { [HANDOFF]: await seal(newKey, HANDOFF, await open(oldKey, HANDOFF, temp)) };
+  }
+  async function useDevice(oldKey) {
+    const salt = encode(random(16));
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    const records = await encryptedRecords(key, { version: 1, mode: "device", salt }, oldKey);
+    const transfer = oldKey ? await rewrapHandoff(oldKey, key) : {};
+    await deviceKeys.put(salt, key);
+    try {
+      await deviceKey(records[META]); // verify the persisted clone before committing
+      if (!oldKey) await lock();
+      await storage.local.set(records);
+    } catch (error) {
+      await deviceKeys.remove(salt).catch(() => {});
+      throw error;
+    }
+    if (oldKey) {
+      try {
+        // Replace the previous password session and any pending handoff together.
+        await storage.session.set({ ...transfer, [SESSION]: { device: true, salt } });
+      } catch {
+        await lock().catch(() => {});
+        fail("TRANSFER");
+      }
+    }
+  }
+  async function setupDevice() {
+    const { consented, metadata } = await settings();
+    if (!consented) fail("CONSENT");
+    if (metadata !== undefined) fail("EXISTS");
+    await useDevice(null);
+  }
+  async function enablePassword(password) {
+    const current = await settings();
+    if (!current.consented) fail("CONSENT");
+    if (!automatic(current.metadata)) fail("CHANGED");
+    await rekey(await activeKey(current), password, true, current.metadata.salt);
+  }
   async function enter(password, creating) {
     const { consented, metadata } = await settings();
     if (!consented) fail("CONSENT");
     if (creating && metadata !== undefined) fail("EXISTS");
+    if (automatic(metadata)) fail("CHANGED");
     if (!creating && (!metadata || metadata.version !== 1)) fail("DATA");
     const salt = creating ? encode(random(16)) : metadata.salt;
     const raw = await derive(password, salt);
     try {
       const key = await aes(raw);
       if (creating) {
-        const legacy = await storage.local.get(RECORDS);
-        const records = { [META]: { version: 1, salt, check: await seal(key, META, salt) } };
-        // Migrate only known v1 data. Never wrap ciphertext orphaned by lost metadata.
-        for (const name of RECORDS) {
-          if (legacy[name] === undefined) continue;
-          if (legacy[name]?.schemaVersion !== 1 || Object.hasOwn(legacy[name], "vault")) fail("DATA");
-          records[name] = await seal(key, name, legacy[name]);
-        }
+        const records = await encryptedRecords(key, { version: 1, salt }, null);
         await lock();
         // Commit encrypted drafts, backup, cache and metadata together. No plain
         // intermediate copy or deletion on a quota failure.
@@ -164,6 +254,7 @@
   // window alone must not be enough to issue a recovery credential or re-key.
   async function withPassword(password, operation) {
     const current = await settings();
+    if (automatic(current.metadata)) fail("CHANGED");
     await activeKey(current);
     const { metadata } = current;
     const raw = await derive(password, metadata.salt);
@@ -193,7 +284,7 @@
   async function lockedSettings() {
     const current = await settings();
     if (!current.consented) fail("CONSENT");
-    if (!current.metadata) fail("CHANGED");
+    if (!current.metadata || automatic(current.metadata)) fail("CHANGED");
     try { await activeKey(current); fail("CHANGED"); }
     catch (error) { if (error.code !== "LOCKED") throw error; }
     return current.metadata;
@@ -229,25 +320,21 @@
   // Authenticate every old record before replacing anything. A single local
   // write rotates the salt, the encrypted records and the check, consuming
   // any recovery credential. No plaintext staging or delete-then-create.
-  async function rekey(oldKey, password, keepOpen) {
+  async function rekey(oldKey, password, keepOpen, oldDeviceId) {
     const salt = encode(random(16)), raw = await derive(password, salt);
     try {
       const key = await aes(raw);
-      const records = { [META]: { version: 1, salt, check: await seal(key, META, salt) } };
-      const existing = await storage.local.get(RECORDS);
-      for (const name of RECORDS) {
-        if (existing[name] === undefined) continue;
-        records[name] = await seal(key, name, await open(oldKey, name, existing[name]));
-      }
+      const records = await encryptedRecords(key, { version: 1, salt }, oldKey);
       const session = {};
       if (keepOpen) {
         session[SESSION] = { salt, key: encode(raw) };
-        const temp = (await storage.session.get(HANDOFF))[HANDOFF];
-        if (temp !== undefined) session[HANDOFF] = await seal(key, HANDOFF, await open(oldKey, HANDOFF, temp));
+        Object.assign(session, await rewrapHandoff(oldKey, key));
       } else {
         await lock();
       }
       await storage.local.set(records);
+      // Drop the old key only after the password-protected records committed.
+      const removed = !oldDeviceId || await deviceKeys.remove(oldDeviceId).then(() => true, () => false);
       if (keepOpen) {
         try { await storage.session.set(session); }
         catch {
@@ -257,9 +344,15 @@
           fail("REOPEN");
         }
       }
+      if (!removed) fail("CLEANUP");
     } finally { raw.fill(0); }
   }
-  async function erase() { await lock(); await storage.local.remove([...RECORDS, META, CONSENT]); }
+  async function erase() {
+    const { metadata } = await settings();
+    await lock();
+    await storage.local.remove([...RECORDS, META, CONSENT]);
+    if (automatic(metadata)) await deviceKeys.remove(metadata.salt);
+  }
 
   function restrictedArea(areaName, allowed) {
     function names(keys) {
@@ -300,8 +393,14 @@
     minLength: MIN_LENGTH,
     state: () => run(state),
     setup: password => run(() => enter(password, true)),
+    setupDevice: () => run(setupDevice),
+    enablePassword: password => run(() => enablePassword(password)),
+    disablePassword: password => run(() => withPassword(password, (_meta, key) => useDevice(key))),
     unlock: password => run(() => enter(password, false)),
-    lock: () => run(lock),
+    lock: () => run(async () => {
+      if (automatic((await settings()).metadata)) fail("CHANGED");
+      await lock();
+    }),
     withdraw: () => run(async () => { await storage.local.remove(CONSENT); await lock(); }),
     changePassword: (current, next) => run(() => withPassword(current, (_metadata, key) => rekey(key, next, true))),
     issueRecovery: password => run(() => issueRecovery(password)),

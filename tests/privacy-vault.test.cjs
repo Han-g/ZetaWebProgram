@@ -28,14 +28,20 @@ function area(data = {}) {
 
 function fixture(initial = {}) {
   const storage = { local: area(initial), session: area() };
+  const devices = new Map();
+  const deviceKeys = {
+    async put(id, key) { devices.set(id, structuredClone(key)); },
+    async get(id) { return structuredClone(devices.get(id)); },
+    async remove(id) { devices.delete(id); }
+  };
   let tail = Promise.resolve();
   const locks = { request(name, options, run) {
     assert.equal(name, "zca-vault-1");
     assert.equal(options.mode, "exclusive");
     const result = tail.then(run); tail = result.catch(() => {}); return result;
   } };
-  const open = () => createVault({ storage, crypto: webcrypto, locks });
-  return { ...storage, open, vault: open() };
+  const open = () => createVault({ storage, crypto: webcrypto, locks, deviceKeys });
+  return { ...storage, open, vault: open(), devices, deviceKeys };
 }
 
 test("consent gates setup, legacy data reads, writes, cache removal and handoff", async () => {
@@ -71,6 +77,197 @@ function assertProtected(f, ...secrets) {
   const key = f.session.data[sessionKey]?.key;
   if (key) assert.ok(!JSON.stringify(f.local.data).includes(key), "session key must not be persisted locally");
 }
+
+async function assertDevice(f, expected = savedRecords) {
+  const page = f.open(), state = await page.state();
+  assert.equal(state.consented, true);
+  assert.equal(state.configured, true);
+  assert.equal(state.device, true);
+  assert.equal(state.unlocked, true);
+  assert.equal(f.devices.size, 1);
+  const [key] = f.devices.values();
+  assert.equal(key.algorithm.name, "AES-GCM");
+  assert.equal(key.algorithm.length, 256);
+  assert.equal(key.extractable, false);
+  await assert.rejects(webcrypto.subtle.exportKey("raw", key));
+  assert.equal(f.session.data[sessionKey]?.key, undefined);
+  assert.equal(f.local.data[sessionKey], undefined);
+  assert.ok(!f.local.data[meta].recovery);
+  assert.deepEqual(await page.area.get(slots), expected);
+  assertProtected(f);
+}
+
+test("device mode uses existing extension permissions and no new host access", () => {
+  const manifest = require("../extension/manifest.json");
+  assert.deepEqual([...manifest.permissions].sort(), ["downloads", "storage"]);
+  for (const field of ["optional_permissions", "host_permissions", "optional_host_permissions"]) {
+    assert.deepEqual(manifest[field] ?? [], []);
+  }
+  assert.deepEqual([...new Set(manifest.content_scripts.flatMap(script => script.matches))].sort(),
+    ["https://*.zeta-ai.io/*", "https://frame.pingpong.ai/*", "https://zeta-ai.io/*"]);
+});
+
+test("device setup requires consent, migrates legacy records and survives restart, withdrawal and renewed consent", async () => {
+  const f = fixture({ ...savedRecords, unrelated: "keep" });
+  await assert.rejects(f.vault.setupDevice(), { code: "CONSENT" });
+  assert.equal(f.devices.size, 0);
+  assert.deepEqual(f.local.data, { ...savedRecords, unrelated: "keep" });
+  f.local.data[consent] = true;
+  await f.vault.setupDevice();
+  await assertDevice(f);
+  const [id] = f.devices.keys();
+  await f.session.remove(Object.keys(f.session.data));
+  await assertDevice(f);
+  await f.open().withdraw();
+  assert.equal((await f.vault.state()).unlocked, false);
+  await assert.rejects(f.vault.area.get(current), { code: "CONSENT" });
+  await assert.rejects(f.vault.enablePassword(eight), { code: "CONSENT" });
+  assert.ok(f.devices.has(id));
+  f.local.data[consent] = true;
+  await assertDevice(f);
+  await f.open().erase();
+  assert.equal(f.devices.size, 0);
+  assert.deepEqual(f.local.data, { unrelated: "keep" });
+});
+
+test("password removal authenticates, re-encrypts the temporary handoff and revokes recovery across both mode changes", async () => {
+  const f = fixture({ [consent]: true, ...savedRecords });
+  await f.vault.setup(password);
+  const { code } = await f.vault.issueRecovery(password);
+  const transfer = { [handoff]: { schemaVersion: 1, entries: { active: "기존 에피소드" } } };
+  await f.vault.sessionArea.set(transfer);
+  const oldKey = f.session.data[sessionKey].key;
+  const oldLocal = structuredClone(f.local.data), oldSession = structuredClone(f.session.data);
+  await assert.rejects(f.open().disablePassword(password + "!"), { code: "PASSWORD" });
+  assert.deepEqual(f.local.data, oldLocal);
+  assert.deepEqual(f.session.data, oldSession);
+  assert.equal(f.devices.size, 0);
+  await f.open().disablePassword(password);
+  await assertDevice(f);
+  assertProtected(f, password, code, oldKey);
+  assert.deepEqual(await f.vault.sessionArea.get(handoff), transfer);
+  assert.notDeepEqual(f.session.data[handoff], oldSession[handoff]);
+  const deviceTransfer = structuredClone(f.session.data[handoff]);
+  await assert.rejects(f.vault.enablePassword("1234567"), { code: "LENGTH" });
+  await assertDevice(f);
+  await f.vault.enablePassword(eight);
+  assert.equal(f.devices.size, 0);
+  assert.equal((await f.open().state()).unlocked, true);
+  assert.notDeepEqual(f.session.data[handoff], deviceTransfer);
+  assert.deepEqual(await f.open().sessionArea.get(handoff), transfer);
+  assertProtected(f, password, code, oldKey, eight);
+  await f.open().lock();
+  await assert.rejects(f.open().recover(code, password), { code: "RECOVERY" });
+  await assert.rejects(f.open().unlock(password), { code: "PASSWORD" });
+  await f.open().unlock(eight);
+  assert.deepEqual(await f.vault.area.get(slots), savedRecords);
+});
+
+test("setup and mode changes cannot replace a locked password vault, including after withdrawal", async () => {
+  const f = fixture({ [consent]: true, ...savedRecords });
+  await f.vault.setup(password);
+  const original = structuredClone(f.local.data);
+  await f.vault.lock();
+  await assert.rejects(f.open().setupDevice());
+  await f.open().withdraw();
+  await assert.rejects(f.vault.setupDevice(), { code: "CONSENT" });
+  f.local.data[consent] = true;
+  await assert.rejects(f.open().setupDevice());
+  await assert.rejects(f.open().disablePassword(password));
+  await assert.rejects(f.open().enablePassword(eight));
+  assert.deepEqual(f.local.data, original);
+  assert.equal(f.devices.size, 0);
+  await f.open().unlock(password);
+  assert.deepEqual(await f.vault.area.get(slots), savedRecords);
+});
+
+test("missing and mismatched device keys cannot unlock, overwrite or silently recreate the vault", async () => {
+  const f = fixture({ [consent]: true, ...savedRecords });
+  await f.vault.setupDevice();
+  const original = structuredClone(f.local.data);
+  const [[id, key]] = f.devices;
+  f.devices.delete(id);
+  for (const mismatch of [false, true]) {
+    if (mismatch) f.devices.set(id, await webcrypto.subtle.generateKey(
+      { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]));
+    const page = f.open();
+    assert.equal((await page.state()).unlocked, false);
+    await assert.rejects(page.area.get(current));
+    await assert.rejects(page.area.set({ [current]: record }));
+    await assert.rejects(page.area.remove(cache));
+    await assert.rejects(page.setupDevice());
+    await assert.rejects(page.setup(password));
+    await assert.rejects(page.enablePassword(eight));
+    assert.deepEqual(f.local.data, original);
+    assert.equal(f.devices.size, mismatch ? 1 : 0);
+  }
+  f.devices.set(id, key);
+  await assertDevice(f);
+});
+
+test("concurrent setup and mode changes cannot replace the winning credential or lose a queued save", async () => {
+  const f = fixture({ [consent]: true, ...savedRecords });
+  const [setup, staleSetup] = await Promise.allSettled([
+    f.open().setupDevice(), f.vault.setup(password)
+  ]);
+  assert.equal(setup.status, "fulfilled");
+  assert.equal(staleSetup.status, "rejected");
+  await assertDevice(f);
+  const latest = { ...savedRecords[current], revision: 51 };
+  const [save, enable, staleEnable] = await Promise.allSettled([
+    f.vault.area.set({ [current]: latest }), f.open().enablePassword(eight), f.open().enablePassword(password)
+  ]);
+  assert.equal(save.status, "fulfilled");
+  assert.equal(enable.status, "fulfilled");
+  assert.equal(staleEnable.status, "rejected");
+  assert.equal(f.devices.size, 0);
+  await f.vault.lock();
+  await assert.rejects(f.open().unlock(password), { code: "PASSWORD" });
+  await f.open().unlock(eight);
+  assert.deepEqual(await f.vault.area.get(slots), { ...savedRecords, [current]: latest });
+});
+
+test("failed device setup does not strand keys or damage legacy drafts", async () => {
+  const initial = { [consent]: true, ...savedRecords };
+  const f = fixture({ ...initial });
+  const put = f.deviceKeys.put;
+  f.deviceKeys.put = async () => { throw new Error("device storage unavailable"); };
+  await assert.rejects(f.vault.setupDevice());
+  assert.deepEqual(f.local.data, initial);
+  f.deviceKeys.put = put;
+  f.local.set = async () => { throw new Error("local quota"); };
+  await assert.rejects(f.open().setupDevice());
+  assert.equal(f.devices.size, 0);
+  assert.deepEqual(f.local.data, initial);
+  assert.deepEqual(f.session.data, {});
+});
+
+test("corruption and local quota failures preserve the original vault and its usable credential in both modes", async () => {
+  for (const device of [false, true]) {
+    const f = fixture({ [consent]: true, ...savedRecords });
+    if (device) await f.vault.setupDevice();
+    else await f.vault.setup(password);
+    const convert = () => device ? f.open().enablePassword(eight) : f.open().disablePassword(password);
+    const original = structuredClone(f.local.data);
+    f.local.data[cache] = structuredClone(f.local.data[previous]);
+    const damaged = structuredClone(f.local.data);
+    await assert.rejects(convert());
+    assert.deepEqual(f.local.data, damaged);
+    f.local.data[cache] = structuredClone(original[cache]);
+    const write = f.local.set;
+    f.local.set = async () => { throw new Error("local quota"); };
+    await assert.rejects(convert());
+    f.local.set = write;
+    assert.deepEqual(f.local.data, original);
+    assert.equal(f.devices.size, device ? 1 : 0);
+    if (device) await assertDevice(f);
+    else {
+      await f.vault.lock();
+      await f.open().unlock(password);
+      assert.deepEqual(await f.vault.area.get(slots), savedRecords);
+    }
+  }
+});
 
 test("minimum length is eight Unicode code points for new and reopened vaults", async () => {
   const f = fixture({ [consent]: true, [current]: record });

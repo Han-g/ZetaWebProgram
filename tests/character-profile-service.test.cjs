@@ -27,7 +27,7 @@ function fixture(overrides = {}) {
     navigationTimeoutMs: overrides.navigationTimeoutMs ?? 100, navigationPollMs: overrides.navigationPollMs ?? 1 });
   const inspect = () => service.handle({ type: "ZETA_PROFILE_EDITOR_INSPECT" }, sender);
   const open = () => service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" }, sender);
-  const apply = (token, value = draft(), who = sender) => service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token, draft: value }, who);
+  const apply = (token, value = draft(), who = sender) => service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token, confirmed: true, draft: value }, who);
   return { state, chromeApi, service, inspect, open, apply };
 }
 
@@ -151,6 +151,58 @@ test("open prefers an existing editor and does not navigate or write its fields"
   assert.ok(f.state.sends.every(item => item.message.type === "ZETA_PROFILE_EDITOR_PROBE"));
   assert.deepEqual(f.state.gets, [20]);
   assert.deepEqual(await f.apply(target.token), { applied: true, saved: false });
+});
+
+test("an existing editor from another work or an unknown room cannot receive a draft without confirmation", async () => {
+  for (const sourcePlotId of [undefined, "work-a"]) {
+    for (const destination of [{ plotId: "work-b" }, {}]) {
+      for (const type of ["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_OPEN"]) {
+        const f = fixture({ sendMessage(tabId, message) {
+          if (tabId !== 20) return;
+          if (message.type === "ZETA_PROFILE_EDITOR_PROBE") return { ok: true, editor: { ...editor(), ...destination } };
+          if (message.type === "ZETA_PROFILE_EDITOR_FILL") return { ok: true, applied: true, saved: false };
+        } });
+        f.state.tabs[1].index = 4;
+        const { target } = await f.service.handle({ type, sourcePlotId }, sender);
+        assert.equal(target.tabIndex, 4);
+        assert.equal(target.plotId, destination.plotId);
+        await assert.rejects(f.service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token,
+          sourcePlotId: "work-b", confirmed: "true", draft: draft() }, sender), { code: "CONFIRM" });
+        await assert.rejects(f.apply(target.token), { code: "EXPIRED" });
+        assert.ok(f.state.sends.every(item => !item.message.draft));
+        const fresh = await f.service.handle({ type, sourcePlotId }, sender);
+        assert.deepEqual(await f.apply(fresh.target.token), { applied: true, saved: false });
+        assert.equal(f.state.sends.filter(item => item.message.draft).length, 1);
+      }
+    }
+  }
+});
+
+test("the same plot can apply immediately, but tab reordering after preview blocks the fill", async () => {
+  const f = fixture({ sendMessage(tabId, message) {
+    if (tabId !== 20) return;
+    if (message.type === "ZETA_PROFILE_EDITOR_PROBE") return { ok: true, editor: { ...editor(), plotId: "work-a" } };
+    if (message.type === "ZETA_PROFILE_EDITOR_FILL") return { ok: true, applied: true, saved: false };
+  } });
+  f.state.tabs[1].index = 1;
+  const open = () => f.service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN", sourcePlotId: "work-a" }, sender);
+  const { target } = await open();
+  assert.deepEqual(await f.service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft: draft() }, sender),
+    { applied: true, saved: false });
+  const second = await open();
+  f.state.tabs[1].index = 3;
+  await assert.rejects(f.apply(second.target.token), { code: "CHANGED" });
+  assert.equal(f.state.sends.filter(item => item.message.draft).length, 1);
+});
+
+test("opening another plot stops before any navigation action or draft transmission", async () => {
+  const f = fixture({ sendMessage(tabId, message) {
+    if (tabId === 30 && message.type === "ZETA_PROFILE_NAV_PROBE") {
+      return { ok: true, navigation: { ...navigation("enter-room"), plotId: "other" } };
+    }
+  } });
+  await assert.rejects(f.service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN", sourcePlotId: "intended" }, sender), { code: "DIFFERENT" });
+  assert.ok(f.state.sends.every(item => item.message.type.endsWith("_PROBE")));
 });
 
 test("open follows plot, menu, profiles and edit steps on the same tab before issuing a fill token", async () => {

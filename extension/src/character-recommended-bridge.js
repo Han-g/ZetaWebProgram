@@ -261,13 +261,29 @@
       const value = await waitRoute(roomUrl, next => profileIdentity(next)?.origin === new URL(roomUrl).origin, job);
       return profileIdentity(value).sourceUrl;
     }
-    async function viaChat(expectedProfileUrl, job, optional) {
+    async function viaChat(expectedProfileUrl, job, { optional = false, confirmNewChat } = {}) {
       const expected = profileIdentity(expectedProfileUrl), before = currentUrl();
       if (!expected || expectedProfileUrl !== before) throw new Error("설정을 읽던 공개 프로필이 바뀌었습니다. 현재 화면에서 다시 불러와 주세요.");
       noModal();
       const controls = buttons(), resume = controls.filter(node => ["이어서 대화하기", "이어하기"].includes(text(node)));
       const candidates = resume.length ? resume : controls.filter(node => ["대화 시작하기", "대화하기"].includes(text(node)));
       if (optional && (candidates.length !== 1 || !enabled(candidates[0]))) return null;
+      const target = uniqueButton(candidates);
+      if (!resume.length) {
+        // A read must never start a new conversation without a fresh opt-in.
+        // The route timeout starts only after the decision, not while waiting.
+        const label = text(target);
+        const isCurrent = () => !destroyed && !suspended && !job.cancelled && isAllowed() && currentUrl() === before;
+        const accepted = await confirmNewChat?.({ isCurrent });
+        assertAlive(job);
+        if (currentUrl() !== before) throw new Error("확인하는 동안 작품이 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        noModal();
+        if (accepted !== true) return { skipped: true };
+        const now = buttons().filter(node => ["이어서 대화하기", "이어하기", "대화 시작하기", "대화하기"].includes(text(node)));
+        if (doc.hidden || uniqueButton(now) !== target || text(target) !== label) {
+          throw new Error("확인하는 동안 대화 시작 화면이 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+        }
+      }
       const plot = new URL(expected.sourceUrl);
       plot.pathname = plot.pathname.replace(/\/profile$/, "");
       const interrupt = event => { if (event.isTrusted) job.cancelled = true; };
@@ -275,7 +291,7 @@
       win.addEventListener("pointerdown", interrupt, true);
       win.addEventListener("keydown", interrupt, true);
       try {
-        uniqueButton(candidates).click();
+        target.click();
         roomUrl = await waitRoute(before, value => isRoomUrl(value) && new URL(value).origin === expected.origin, job, plot);
       } finally {
         win.removeEventListener("pointerdown", interrupt, true);
@@ -408,7 +424,7 @@
       },
       readInitialProfiles: ({ optional = false } = {}) => run(job => readCardSet(job, optional)),
       openPublicProfile: expectedRoomUrl => run(job => openProfile(expectedRoomUrl, job)),
-      readViaChat: (expectedProfileUrl, { optional = false } = {}) => run(job => viaChat(expectedProfileUrl, job, optional)),
+      readViaChat: (expectedProfileUrl, options) => run(job => viaChat(expectedProfileUrl, job, options)),
       destroy() {
         destroyed = true;
         if (active) active.cancelled = true;

@@ -8,9 +8,9 @@ const { webcrypto } = require("node:crypto");
 const id = "abcdefghijklmnopabcdefghijklmnop";
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const popup = { id, url: `chrome-extension://${id}/popup.html`, frameId: 0 };
-function fixture(unlocked = true) {
-  let listener;
-  const state = { reads: [], writes: [], removals: [], calls: [], created: [], network: 0,
+function fixture(unlocked = true, tabs = [{ id: 7 }]) {
+  let listener, storageChanged;
+  const state = { reads: [], writes: [], removals: [], calls: [], created: [], queries: [], network: 0,
     local: { "zetaProbe.roomMemory.v1": { rooms: [{ memories: [{ id: "keep", text: "고정 설정", pinned: true, reviewStatus: "accepted" }] }] } }, session: {} };
   const before = JSON.stringify(state.local);
   const area = name => ({
@@ -22,9 +22,9 @@ function fixture(unlocked = true) {
     profileImage: { url: "https://image.zeta-ai.io/profile-image/example/character/image.webp", sourceUrl: profile, label: "캐릭터 이미지" } };
   const chrome = {
     runtime: { id, getURL: value => `chrome-extension://${id}/${value}`, onMessage: { addListener(value) { listener = value; } }, async openOptionsPage() { state.calls.push("openOptions"); } },
-    storage: { local: area("local"), session: area("session") },
+    storage: { local: area("local"), session: area("session"), onChanged: { addListener(fn) { storageChanged = fn; } } },
     tabs: {
-      async query() { return [{ id: 7 }]; },
+      async query(filter) { state.queries.push(structuredClone(filter)); return tabs; },
       async sendMessage(tabId, message, options) {
         state.calls.push({ tabId, message: structuredClone(message), options: structuredClone(options) });
         return message.type === "ZETA_CHARACTER_SCREEN_CONTEXT" ? { ok: true, sourceUrl: profile } : { ok: true, ...structuredClone(context) };
@@ -38,7 +38,12 @@ function fixture(unlocked = true) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src/background.js"), "utf8"), scope);
   // Isolate the worker routing tests from the password and encryption tests.
   scope.ZetaPrivacyVault = { state: async () => ({ consented: unlocked, unlocked }), sessionArea: chrome.storage.session };
-  return { state, before, context, send(message, sender = popup) {
+  return { state, before, context, async change(area, changes) {
+    const start = state.calls.length;
+    storageChanged(changes, area);
+    await new Promise(resolve => setImmediate(resolve));
+    return state.calls.slice(start);
+  }, send(message, sender = popup) {
     return new Promise(resolve => {
       let sent = false;
       const pending = listener(message, sender, value => { sent = true; resolve(structuredClone(value)); });
@@ -46,6 +51,40 @@ function fixture(unlocked = true) {
     });
   } };
 }
+
+test("worker notifies already-open tabs on consent, device mode and session transitions without disclosing vault data", async () => {
+  const tabs = [7, 8].map(id => ({ id, get url() { throw Error("do not inspect tab URLs"); } }));
+  const f = fixture(false, tabs);
+  const device = { version: 1, mode: "device", salt: "demo" };
+  const password = { version: 1, salt: "legacy" };
+  const session = { salt: "legacy", key: "test-only" };
+  const expected = tabs.map(({ id }) => ({ tabId: id, message: { type: "ZCA_ACCESS_CHANGED" }, options: undefined }));
+  const transitions = [
+    ["local", { zcaConsentV1: { newValue: true } }],
+    ["local", { zcaVaultV1: { newValue: device } }],
+    ["local", { zcaVaultV1: { oldValue: device, newValue: password } }],
+    ["session", { zcaVaultSessionV1: { newValue: session } }],
+    ["session", { zcaVaultSessionV1: { oldValue: session } }],
+    ["local", { zcaVaultV1: { oldValue: password, newValue: device } }],
+    ["local", { zcaConsentV1: { oldValue: true } }],
+    ["local", { zcaVaultV1: { oldValue: device } }]
+  ];
+  for (const [area, changes] of transitions) {
+    assert.deepEqual(await f.change(area, changes), expected, area + " " + Object.keys(changes)[0]);
+  }
+  assert.deepEqual(await f.change("local", { "zetaCharacter.workingDraft.v1": { newValue: {} } }), []);
+  assert.deepEqual(await f.change("local", { zcaVaultV1: { oldValue: password, newValue: { ...password, recovery: {} } } }), []);
+  assert.deepEqual(await f.change("session", { "zetaProbe.characterImport.v1": { newValue: {} } }), []);
+  assert.deepEqual(f.state.queries, transitions.map(() => ({})));
+  assert.deepEqual([f.state.reads, f.state.writes, f.state.created], [[], [], []]);
+});
+
+test("a pending access check cannot grant access after consent is withdrawn", async () => {
+  const f = fixture();
+  const pending = f.send({ type: "ZCA_ACCESS" }, { id });
+  await f.change("local", { zcaConsentV1: { oldValue: true } });
+  assert.deepEqual(await pending, { ok: true, allowed: false });
+});
 
 test("locked worker denies all live routes before touching a site or handing off a record", async () => {
   const f = fixture(false);

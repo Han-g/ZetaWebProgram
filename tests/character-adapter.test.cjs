@@ -5,7 +5,7 @@ const Adapter = require("../extension/src/character-adapter.js");
 const Prompts = require("../extension/src/character-screen-prompt.js");
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const lorebook = "https://zeta-ai.io/ko/lorebooks/example";
-function fixture({ frame = false, send, prepare, bridgeFactory, lorebooks } = {}) {
+function fixture({ frame = false, send, prepare, bridgeFactory, lorebooks, confirmNewChat } = {}) {
   const state = { reads: [], sends: [], listeners: new Set(), events: new Map(), mounts: 0, open: false, destroyed: false,
     source: { kind: "profile", sourceUrl: profile, fields: { concept: "왕국", worldbook: "", character: "기록관" }, warnings: [], lorebookUrls: [] } };
   const win = { location: { href: profile }, addEventListener(name, fn) { state.events.set(name, fn); }, removeEventListener(name) { state.events.delete(name); } };
@@ -19,7 +19,7 @@ function fixture({ frame = false, send, prepare, bridgeFactory, lorebooks } = {}
     reader: { prepareDocument: prepare ? (_doc, url) => prepare(state, url) : undefined,
       readDocument(_doc, url) { state.reads.push(url); return structuredClone(state.source); } },
     panels: { mount(callbacks) { state.mounts++; state.callbacks = callbacks; return {
-      setOpen(value) { state.open = value; }, destroy() { state.destroyed = true; }
+      confirmNewChat, setOpen(value) { state.open = value; }, destroy() { state.destroyed = true; }
     }; } } });
   const dispatch = (message, sender = { id: chromeApi.runtime.id }) => new Promise(resolve => {
     const fn = [...state.listeners][0]; if (!fn) return resolve(undefined);
@@ -213,6 +213,45 @@ test("initial room collects recommendation cards before opening the public sourc
   assert.deepEqual(calls, ["cards", "public"]);
   assert.equal(result.fields.recommendedProfile, "프로필 A\n프로필 B");
   assert.ok(f.state.reads.every(url => url === profile + "?fromRoom=true"));
+});
+
+test("skipping a new chat still delivers the episode and linked lorebook through popup and panel", async () => {
+  for (const popup of [true, false]) {
+    let asked = 0;
+    const books = [{ url: lorebook, title: "항구", text: "첫 장면은 부두에서 시작한다." }];
+    const f = fixture({
+      confirmNewChat({ isCurrent }) { assert.ok(isCurrent()); asked++; return false; },
+      lorebooks: { collect: async () => ({ books, failures: [] }) },
+      bridgeFactory: () => ({ isRoomUrl: () => false, create: () => ({
+        hasMarker: () => true, async readViaChat(url, options) {
+          assert.equal(url, profile);
+          assert.equal(await options.confirmNewChat({ isCurrent: () => true }), false);
+          return { skipped: true };
+        }
+      }) })
+    });
+    f.state.source.fields.episode = "항구의 안개";
+    f.state.source.lorebookUrls = [lorebook];
+    if (!popup) await f.state.callbacks.onImport();
+    const result = popup ? await f.dispatch({ type: "ZETA_CHARACTER_COLLECT" }) : f.state.sends.at(-1).context;
+    assert.equal(asked, 1);
+    assert.equal(result.fields.recommendedProfile, "");
+    assert.equal(result.fields.episode, "항구의 안개");
+    assert.deepEqual(result.lorebooks, books);
+    assert.match(result.warnings.join(" "), /새 대화방을 열지 않고/);
+    assert.doesNotMatch(result.warnings.join(" "), /초기 선택 목록/);
+  }
+});
+
+test("approval is invalid if the episode changes at the same URL", async () => {
+  const f = fixture({
+    confirmNewChat() { f.state.source.fields.episode = "다른 에피소드"; return true; },
+    bridgeFactory: () => ({ isRoomUrl: () => false, create: () => ({
+      hasMarker: () => true, async readViaChat(_, options) { return options.confirmNewChat({ isCurrent: () => true }); }
+    }) })
+  });
+  await assert.rejects(f.state.callbacks.onImport(), /작품 설정이 바뀌었습니다/);
+  assert.deepEqual(f.state.sends, []);
 });
 
 test("missing initial recommendation cards are explicit and do not substitute a personal profile", async () => {

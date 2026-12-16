@@ -1860,9 +1860,12 @@ test("one candidate edit refreshes the profile preview and opens a fresh editor 
   assert.doesNotMatch(description, /\[장면·구도\]|\[유지 조건\]/);
   const fieldsBeforeProfile = currentDesignFields(h), jsonBeforeProfile = h.el["design-response-input"].value;
   h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.el["profile-confirmation"].hidden, false);
+  assert.equal(h.state.profileMessages.length, 2);
+  h.fire("profile-confirm-write", "click"); await settle();
   assert.equal(h.state.profileMessages.length, 3);
-  assert.deepEqual(h.state.profileMessages[1], { type: "ZETA_PROFILE_EDITOR_OPEN" });
-  assert.deepEqual(h.state.profileMessages[2], { type: "ZETA_PROFILE_EDITOR_APPLY", token: "prepared-editor-1",
+  assert.deepEqual(h.state.profileMessages[1], { type: "ZETA_PROFILE_EDITOR_OPEN", sourcePlotId: "12345678-1234-4123-8123-123456789abc" });
+  assert.deepEqual(h.state.profileMessages[2], { type: "ZETA_PROFILE_EDITOR_APPLY", token: "prepared-editor-1", confirmed: true,
     draft: { name: "하린 1", description } });
   assert.deepEqual(currentDesignFields(h), fieldsBeforeProfile, "profile export retains scene, constraints and source context in the character workspace");
   assert.equal(h.el["design-response-input"].value, jsonBeforeProfile);
@@ -1995,6 +1998,8 @@ test("long image-only revision fields stay in the character workspace but are ex
   assert.doesNotMatch(h.el["profile-draft-description"].value, /이미지 전용|\[장면·구도\]|\[유지 조건\]/);
   const before = currentDesignFields(h), rawJSON = h.el["design-response-input"].value;
   h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.el["profile-confirmation"].hidden, false);
+  h.fire("profile-confirm-write", "click"); await settle();
   assert.deepEqual(h.state.profileMessages.map(message => message.type), ["ZETA_PROFILE_EDITOR_OPEN", "ZETA_PROFILE_EDITOR_APPLY"]);
   assert.doesNotMatch(h.state.profileMessages[1].draft.description, /이미지 전용/);
   assert.deepEqual(currentDesignFields(h), before);

@@ -37,7 +37,8 @@ chrome.storage.onChanged?.addListener((changes, area) => {
     || (area === "session" && "zcaVaultSessionV1" in changes))) return;
   ++epoch;
   characterImporter = characterProfileService = null;
-  if (area !== "session" && !(changes.zcaConsentV1?.oldValue === true && changes.zcaConsentV1?.newValue !== true)) return;
+  const meta = changes.zcaVaultV1;
+  if (area !== "session" && !changes.zcaConsentV1 && meta?.oldValue?.mode === meta?.newValue?.mode) return;
   // No reads of browsing history or tab URLs. Notify even if the popup has closed.
   chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
     .filter(tab => Number.isSafeInteger(tab.id))

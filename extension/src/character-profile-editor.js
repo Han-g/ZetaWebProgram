@@ -37,6 +37,12 @@
         && /^\/(?:[a-z]{2}\/)?(?:rooms\/[A-Za-z0-9_-]+|plots\/[A-Za-z0-9_-]+\/profile)\/?$/.test(url.pathname);
     } catch { return false; }
   }
+  // A room ID, referrer or frame host cannot establish which plot owns the editor.
+  // Return only the ID visible on a supported plot page, never query strings or URLs.
+  function plotMetadata(href) {
+    const id = /\/plots\/([A-Za-z0-9_-]{1,128})\/profile\/?$/.exec(new URL(href).pathname)?.[1];
+    return id ? { plotId: id } : {};
+  }
   function visible(node, doc) {
     if (!node?.isConnected || !node.getClientRects().length) return false;
     for (let current = node; current; current = current.parentElement) {
@@ -200,7 +206,7 @@
         navigationSnapshot = { ...action, url: doc.location.href, actionToken: randomUUID(), createdAt: time, consumed: false };
       }
       const { actionToken, kind, label } = navigationSnapshot;
-      return { documentToken, actionToken, kind, label };
+      return { documentToken, actionToken, kind, label, ...plotMetadata(navigationSnapshot.url) };
     }
     function navigate(message) {
       if (disposed || message.documentToken !== documentToken) return null;
@@ -221,7 +227,7 @@
       if (!editor) return null;
       snapshot = { ...editor, url: doc.location.href, revisionToken: randomUUID(), createdAt: now(),
         nameValue: editor.name.value, descriptionValue: editor.description.value };
-      return { documentToken, revisionToken: snapshot.revisionToken, name: snapshot.nameValue,
+      return { documentToken, revisionToken: snapshot.revisionToken, name: snapshot.nameValue, ...plotMetadata(snapshot.url),
         descriptionChars: snapshot.descriptionValue.length, nameMaxLength: editor.nameMaxLength, descriptionMaxLength: editor.descriptionMaxLength };
     }
     function sameEditor(editor, saved) {

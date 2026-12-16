@@ -1645,6 +1645,10 @@
     return !draftBlocked && !draftChanged;
   }
   globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, queueDraftSave, flushDraft, saveBeforeLock, clearOutput, canClearOutput,
+    getSourcePlotId() {
+      const plots = new Set(contextSources.map(source => plotId([source])).filter(Boolean));
+      return plots.size === 1 ? plots.values().next().value : "";
+    },
     getFields() { requireTraits(); return values(); } });
 
   if (DraftStore?.createStore) {

@@ -189,7 +189,7 @@ test("written character fields travel through the actual preview service into on
   const service = Service.createService({ chromeApi, randomUUID: () => "preview-token-123" });
   const { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_INSPECT" }, sender);
   const draft = Profiles.fromFields({ target: "이름: 새 인물\n성격·말투: 차분함", appearance: "머리·눈: 검은 머리", scene: "", constraints: "유지할 설정: 친절함" });
-  const result = await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }, sender);
+  const result = await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft }, sender);
   assert.deepEqual(result, { applied: true, saved: false });
   assert.equal(f.name.value, "새 인물"); assert.equal(f.description.value, draft.description);
   assert.equal(f.save.clicks, 0); assert.equal(f.outside.value, "대화 입력창은 유지");
@@ -219,6 +219,20 @@ function navigationFixture(start = "plot", ctaLabel = "대화 시작하기") {
   show(start);
   return { ...f, history, cta, menu, profiles, edit, send, reusable, chatDialog, profileDialog, show };
 }
+
+test("plot probes return only the direct plot ID, never room IDs or hidden URL parameters", () => {
+  const f = navigationFixture("plot");
+  f.doc.location.href += "?plotId=not-the-plot#hide-this";
+  const nav = f.controller.navigationProbe();
+  assert.equal(nav.plotId, "plot-123");
+  assert.doesNotMatch(JSON.stringify(nav), /not-the-plot|hide-this|https:/);
+  f.show("editor");
+  assert.equal(f.controller.probe().plotId, undefined);
+  f.doc.location.href = "https://zeta-ai.io/ko/plots/another-plot/profile/?redacted=true";
+  const result = f.controller.probe();
+  assert.equal(result.plotId, "another-plot");
+  assert.doesNotMatch(JSON.stringify(result), /redacted|https:/);
+});
 
 function serviceForNavigation(f) {
   const sender = { id: "extension-id", frameId: 0, url: "chrome-extension://extension-id/options.html", tab: { id: 10, windowId: 1 } };
@@ -292,7 +306,7 @@ test("a chooser pencil or blank add opens a top-level editor, fills it and never
     assert.equal(f.add.clicks, Number(!recommended));
     assert.equal(f.room.name.value, recommended ? "기존 이름" : "");
     const draft = { name: "새 인물", description: "설".repeat(857) };
-    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }),
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft }),
       { applied: true, saved: false });
     assert.equal(f.room.name.value, draft.name); assert.equal(f.room.description.value, draft.description);
     for (const node of [f.room.menu, f.room.save, f.room.send, f.select, f.details, ...f.personal]) assert.equal(node.clicks, 0);
@@ -320,7 +334,7 @@ test("long initial scenes scroll only on an explicit open and fill the newly vis
     assert.equal(f.pencil.clicks, Number(recommended));
     assert.equal(f.add.clicks, Number(!recommended));
     const draft = { name: "조사관", description: "첫 장면을 유지한다." };
-    await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft });
+    await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft });
     assert.equal(f.room.description.value, draft.description);
     for (const node of [f.skip, f.room.save, f.room.send, f.select, ...f.personal]) assert.equal(node.clicks, 0);
   }
@@ -445,7 +459,7 @@ test("actual service opens the profile from start, resume, room, menu, list and 
     assert.ok(!service.messages.includes("ZETA_PROFILE_EDITOR_FILL"));
     const draft = Profiles.fromFields({ target: "이름: 새 인물\n성격: 차분함", appearance: "회색 눈",
       scene: "이미지 전용 항구", constraints: "이미지 전용 역광 제외" });
-    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }), { applied: true, saved: false });
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft }), { applied: true, saved: false });
     assert.equal(f.name.value, "새 인물"); assert.equal(f.description.value, draft.description);
     assert.ok(!f.description.value.includes("이미지 전용"));
     assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0); assert.equal(f.reusable.clicks, 0);
@@ -473,7 +487,7 @@ test("profile navigation tolerates joined inline labels and names while completi
     assert.equal(f.name.value, "기존 이름"); assert.equal(f.description.value, "기존 설명");
     const draft = Profiles.fromFields({ target: "이름: 강시혁\n성격: 신중함", appearance: "검은 머리",
       scene: "이미지 전용 장면", constraints: "이미지 전용 유지 조건" });
-    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }), { applied: true, saved: false });
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft }), { applied: true, saved: false });
     assert.equal(f.name.value, draft.name); assert.equal(f.description.value, draft.description);
     assert.equal(f.profiles.clicks, 1); assert.equal(f.edit.clicks, 1);
     assert.equal(f.save.clicks, 0); assert.equal(f.send.clicks, 0); assert.equal(f.reusable.clicks, 0);
@@ -581,7 +595,7 @@ test("only the explicit add-profile action opens an empty editor without saving 
   const service = serviceForNavigation(f), { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
   assert.equal(add.clicks, 1); assert.equal(f.name.value, ""); assert.equal(f.description.value, "");
   assert.equal(f.save.clicks, 0);
-  await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft: { name: "새 캐릭터", description: "직접 쓴 설정" } });
+  await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", confirmed: true, token: target.token, draft: { name: "새 캐릭터", description: "직접 쓴 설정" } });
   assert.equal(f.name.value, "새 캐릭터"); assert.equal(f.save.clicks, 0);
 });
 

@@ -49,13 +49,24 @@
         if (!active() || !service.isCurrent(context)) throw new Error("읽는 동안 설정이나 페이지가 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
         if (!attempted && recommended?.hasMarker()) {
           attempted = true;
-          profiles = await recommended.readViaChat(profileUrl, { optional: true });
+          profiles = await recommended.readViaChat(profileUrl, {
+            optional: true,
+            async confirmNewChat(options) {
+              const approved = await panel.confirmNewChat?.(options);
+              assertActive();
+              if (!service.isCurrent(context)) throw new Error("확인하는 동안 작품 설정이 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
+              return approved;
+            }
+          });
           if (bridge.profileIdentity && bridge.profileIdentity(win.location.href)?.sourceUrl !== context.sources[0].url) {
             throw new Error("추천 프로필을 확인하는 동안 작품이 바뀌었습니다. 현재 프로필에서 다시 불러와 주세요.");
           }
         }
         assertActive();
-        if (profiles) context.fields.recommendedProfile = profiles.text;
+        if (profiles?.skipped) {
+          context.fields.recommendedProfile = "";
+          context.warnings.unshift("새 대화방을 열지 않고 추천 대화 프로필을 건너뛰었습니다.");
+        } else if (profiles) context.fields.recommendedProfile = profiles.text;
         else if (attempted) {
           context.fields.recommendedProfile = "";
           context.warnings.unshift("추천 대화 프로필의 초기 선택 목록을 확인하지 못해 건너뛰었습니다. 개인 프로필은 사용하지 않았습니다. 추천 카드가 있다면 첫 장면 맨 아래에서 카드가 보일 때 다시 불러와 주세요.");

@@ -21,6 +21,8 @@
     LIMIT: "열린 프로필 입력칸의 글자 수 한도를 초과했습니다. 미리보기에서 내용을 조정해 주세요. 내용을 자동으로 자르지 않습니다.",
     EXPIRED: "확인한 적용 대상이 만료되었거나 이미 사용되었습니다. ‘적용 대상 확인’을 다시 눌러 주세요.",
     CHANGED: "확인한 뒤 프로필 입력 내용이나 편집창이 바뀌었습니다. 현재 입력을 확인하고 ‘적용 대상 확인’을 다시 눌러 주세요.",
+    DIFFERENT: "참고 자료와 다른 작품에서 대화가 시작될 수 있어 중단했습니다. 대상 작품을 확인하거나 원하는 편집창을 직접 열어 주세요.",
+    CONFIRM: "작품이 일치하는지 확인되지 않았습니다. ‘제타에 적용’을 다시 눌러 탭과 기존 이름을 확인해 주세요.",
     APPLY: "적용 결과를 확인하지 못했습니다. 열린 제타 프로필을 직접 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.",
     BUSY: "프로필 적용 작업을 처리 중입니다. 완료된 뒤 다시 눌러 주세요.",
     NAVIGATION: "프로필 편집창을 자동으로 열지 못했습니다. 첫 장면이라면 맨 아래로 내려 주세요. 원하는 카드의 연필 또는 ‘대화 프로필 추가’를 눌러 편집창을 연 뒤 다시 적용해 주세요. 저장·선택은 하지 않았습니다."
@@ -32,6 +34,7 @@
   const plain = value => !!value && typeof value === "object" && !Array.isArray(value);
   const id = value => Number.isSafeInteger(value) && value >= 0;
   const tokenValue = value => typeof value === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(value);
+  const plotId = value => typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
   function safeError(error) {
     const code = error instanceof CharacterProfileError && Object.hasOwn(messages, error.code) ? error.code : "APPLY";
     return { code, message: messages[code] };
@@ -48,6 +51,7 @@
   }
   function editorMetadata(value) {
     const keys = ["documentToken", "revisionToken", "name", "descriptionChars", "nameMaxLength", "descriptionMaxLength"];
+    if (plotId(value?.plotId)) keys.push("plotId");
     if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))
       || !tokenValue(value.documentToken) || !tokenValue(value.revisionToken)
       || typeof value.name !== "string" || value.name.length > 1000 || /[\r\n\u0000]/.test(value.name)
@@ -58,6 +62,7 @@
   }
   function navigationMetadata(value) {
     const keys = ["documentToken", "actionToken", "kind", "label"];
+    if (plotId(value?.plotId)) keys.push("plotId");
     if (!plain(value) || Object.keys(value).length !== keys.length || !keys.every(key => Object.hasOwn(value, key))
       || !tokenValue(value.documentToken) || !tokenValue(value.actionToken) || !NAVIGATION_KINDS.includes(value.kind)
       || typeof value.label !== "string" || !value.label.trim() || value.label.length > 200 || /[\u0000-\u001f\u007f]/.test(value.label)) fail("DISCOVERY");
@@ -118,26 +123,31 @@
       if (found.length !== 1) fail("MULTIPLE");
       return found[0];
     }
-    function preview(target, source) {
+    function preview(target, source, tab) {
       let token;
       try { token = randomUUID(); } catch { fail("DISCOVERY"); }
       if (!tokenValue(token) || previews.has(token)) fail("DISCOVERY");
       while (previews.size >= MAX_PREVIEWS) previews.delete(previews.keys().next().value);
-      previews.set(token, { ...target, ownerTabId: source.tabId, windowId: source.windowId, createdAt: now() });
+      const tabIndex = id(tab?.index) ? tab.index : undefined;
+      const matched = !!source.plotId && source.plotId === target.editor.plotId;
+      previews.set(token, { ...target, matched, tabIndex, ownerTabId: source.tabId, windowId: source.windowId, createdAt: now() });
       const { name, descriptionChars, nameMaxLength, descriptionMaxLength } = target.editor;
       return { target: { token, tabId: target.tabId, label: `열린 대화 프로필 · ${name || "이름 없음"}`,
+        ...(tabIndex !== undefined ? { tabIndex } : {}), ...(target.editor.plotId ? { plotId: target.editor.plotId } : {}),
         name, descriptionChars, nameMaxLength, descriptionMaxLength } };
     }
     async function inspect(source) {
       clearOwnerPreviews(source);
       const tabs = await tabsFor(source);
-      return preview(unique(await Promise.all(tabs.map(tab => probe(tab.id))), true), source);
+      const target = unique(await Promise.all(tabs.map(tab => probe(tab.id))), true);
+      return preview(target, source, tabs.find(tab => tab.id === target.tabId));
     }
     async function checkTab(tabId, source, timeout = probeTimeoutMs) {
       let tab;
       try { tab = await bounded(() => chromeApi.tabs.get(tabId), timeout, "WINDOW"); }
       catch { fail("WINDOW"); }
       if (tab?.id !== tabId || tab.windowId !== source.windowId) fail("WINDOW");
+      return tab;
     }
     async function open(source) {
       clearOwnerPreviews(source);
@@ -148,8 +158,7 @@
       const tabs = await tabsFor(source, budget());
       const existing = unique(await Promise.all(tabs.map(tab => probe(tab.id, false, budget()))));
       if (existing) {
-        await checkTab(existing.tabId, source, budget());
-        return preview(existing, source);
+        return preview(existing, source, await checkTab(existing.tabId, source, budget()));
       }
       // A new user click may reuse the same chooser after the previous editor closed.
       let next = unique(await Promise.all(tabs.map(tab => probe(tab.id, true, budget(), true))), true);
@@ -159,14 +168,14 @@
         await checkTab(tabId, source, budget());
         const editor = await probe(tabId, false, budget());
         if (editor) {
-          await checkTab(tabId, source, budget());
-          return preview(editor, source);
+          return preview(editor, source, await checkTab(tabId, source, budget()));
         }
         if (!next && !awaitingEditor) next = await probe(tabId, true, budget());
         // The frame can re-render the scroll button while the chooser mounts.
         // Even a fresh token must not scroll a second time on the same open.
         if (scrolledScene && next?.navigation.kind === "scroll-scene") next = null;
         if (next) {
+          if (source.plotId && next.navigation.plotId && source.plotId !== next.navigation.plotId) fail("DIFFERENT");
           const { documentToken, actionToken } = next.navigation;
           const actionKey = `${documentToken}:${actionToken}`;
           if (!visited.has(actionKey)) {
@@ -203,14 +212,14 @@
       if (!entry || entry.ownerTabId !== source.tabId || entry.windowId !== source.windowId) fail("EXPIRED");
       // Consume before any asynchronous operation; neither duplicate clicks nor retries reuse it.
       previews.delete(message.token);
+      // An older options page must never fill an unverified destination silently.
+      if (!entry.matched && message.confirmed !== true) fail("CONFIRM");
       let draft;
       try { draft = Core.normalizeDraft(message.draft); } catch { fail("DATA"); }
       if (!plain(draft) || typeof draft.name !== "string" || typeof draft.description !== "string") fail("DATA");
       if (draft.name.length > entry.editor.nameMaxLength || draft.description.length > entry.editor.descriptionMaxLength) fail("LIMIT");
-      let tab;
-      try { tab = await bounded(() => chromeApi.tabs.get(entry.tabId), probeTimeoutMs, "WINDOW"); }
-      catch { fail("WINDOW"); }
-      if (tab?.id !== entry.tabId || tab.windowId !== entry.windowId) fail("WINDOW");
+      const tab = await checkTab(entry.tabId, source);
+      if (entry.tabIndex !== undefined && entry.tabIndex !== tab.index) fail("CHANGED");
       let reply;
       try {
         reply = await bounded(() => chromeApi.tabs.sendMessage(entry.tabId, { type: "ZETA_PROFILE_EDITOR_FILL",
@@ -227,6 +236,7 @@
     async function handle(message, sender) {
       const source = owner(sender, chromeApi?.runtime?.id);
       if (!TYPES.includes(message?.type)) fail("SENDER");
+      if (plotId(message.sourcePlotId)) source.plotId = message.sourcePlotId;
       if (busy.has(source.tabId)) fail("BUSY");
       busy.add(source.tabId);
       try {

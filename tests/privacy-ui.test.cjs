@@ -8,6 +8,23 @@ const {webcrypto:crypto} = require("node:crypto");
 const read = file => fs.readFileSync(path.join(__dirname,"../extension",file), "utf8");
 function session() {
   const local={}, memory={}, listeners=[];
+  // Mimic separate requests and transaction completion in the extension origin.
+  const keys = new Map();
+  const indexedDB = { open() {
+    const req = { result: { close() {}, transaction() {
+      const tx = { objectStore() {
+        return {
+          add(value,id) { keys.set(id, structuredClone(value)); return {result:id}; },
+          get(id) { return {result:structuredClone(keys.get(id))}; },
+          delete(id) { keys.delete(id); return {result:undefined}; }
+        };
+      }};
+      queueMicrotask(() => tx.oncomplete());
+      return tx;
+    }}};
+    queueMicrotask(() => req.onsuccess());
+    return req;
+  }};
   const area=(data,name)=>({
     async setAccessLevel(opt) { assert.equal(opt.accessLevel,"TRUSTED_CONTEXTS"); },
     async get(keys) {
@@ -25,7 +42,7 @@ function session() {
       if(Object.keys(changes).length) for(const fn of listeners) fn(changes,name);
     }
   });
-  return { local,memory, storage:{local:area(local,"local"),session:area(memory,"session"),onChanged:{addListener(fn){listeners.push(fn);}}} };
+  return { local,memory,keys,indexedDB, storage:{local:area(local,"local"),session:area(memory,"session"),onChanged:{addListener(fn){listeners.push(fn);}}} };
 }
 async function waitFor(predicate, why) {
   for (let i=0;i<1000;i++){ if(predicate())return;await new Promise(done=>setTimeout(done,5));}
@@ -36,7 +53,7 @@ function mount(name,store) {
   const ids=new Map(),scripts=[],seen=[];
   let reloaded=false;
   const element=(source="")=>({
-    hidden:/\bhidden\b/.test(source),value:"",dataset:{},events:{},textContent:"",
+    hidden:/\bhidden\b/.test(source),checked:/\bchecked\b/.test(source),value:"",dataset:{},events:{},textContent:"",
     addEventListener(type,fn){this.events[type]=fn;}, focus(){},
     append(el){el.parent=this;},after(){},replaceChildren(){this.cleared=true;},querySelector(){return this;},
     querySelectorAll(){return scripts;}, fire(type="click"){this.events[type]({preventDefault(){}});}
@@ -56,7 +73,7 @@ function mount(name,store) {
     querySelectorAll:()=>[...ids.values()].filter(x=>x.events.click),body:{
       classList:{contains:()=>name==="popup"},append(el){seen.push(el.src);el.onload();}
     }};
-  const scope=vm.createContext({crypto, TextEncoder, TextDecoder, btoa, atob, document,addEventListener(){},
+  const scope=vm.createContext({crypto, TextEncoder, TextDecoder, btoa, atob, document,indexedDB:store.indexedDB,addEventListener(){},
     chrome:{storage:store.storage,runtime:{getURL:x=>"chrome-extension://example/"+x}},
     location:{pathname:"/"+name+".html",replace(){reloaded=true;}}});
   for (const src of ["src/privacy-vault.js","src/privacy-ui.js"]) vm.runInContext(read(src),scope);
@@ -68,7 +85,10 @@ for(const name of ["popup","options"]) test(name+" opens only after consent and 
   await ui.wait(); assert.equal(by("notice").hidden,false);
   by("decline").fire();assert.equal(by("declined").hidden,false);
   assert.deepEqual(ui.seen,[]); assert.deepEqual(st.local,{});
-  by("return").fire(); await ui.wait(); by("accept").fire();await ui.wait();
+  by("return").fire(); await ui.wait();
+  by("opt-in").checked=true; by("opt-in").fire("change");
+  assert.match(by("accept").textContent,/암호 설정/);
+  by("accept").fire();await ui.wait();
   assert.equal(by("form").hidden,false);assert.equal(by("locked-actions").hidden,false);
   by("pass").value="fictional-secret-001";by("confirm").value="different";
   by("form").fire("submit");await ui.wait();assert.match(by("status").textContent,/일치하지/);
@@ -196,6 +216,7 @@ for (const name of ["popup", "options"]) {
     assert.equal(by("notice").hidden, false);
     assert.equal(by("forgot").hidden, true);
     assert.deepEqual(ui.seen, []);
+    by("opt-in").checked=true;
     by("accept").fire(); await ui.wait();
     by("pass").value = by("confirm").value = "1234567";
     by("form").fire("submit"); await ui.wait();
@@ -248,4 +269,80 @@ test("reissuing a code in a different window clears the previously displayed cod
   assert.equal(ui.by("code").textContent, "");
   assert.equal(ui.by("code-box").hidden, true);
   assert.match(ui.by("action-status").textContent, /다른 창/);
+});
+
+for (const name of ["popup","options"]) {
+  test(name+" auto-opens after consent, toggles both ways and preserves saved AI content",async()=>{
+    const st=session();
+    const ui=mount(name,st), {by}=ui; await ui.wait();
+    assert.equal(by("choice").hidden,false);
+    assert.equal(by("opt-in").checked,false);
+    assert.equal(st.keys.size,0);
+    by("accept").fire();await ui.wait();
+    assert.equal(by("workspace").hidden,false);
+    assert.equal(by("lock").hidden,true);
+    assert.equal(by("enable").hidden,false);
+    assert.equal(st.keys.size,1);
+    const vault=ui.scope.ZetaPrivacyVault;
+    await vault.area.set({[slot]:sample});
+    const page=mount(name,st); await page.wait();
+    assert.equal(page.by("workspace").hidden,false);
+    by("controls").open=true;
+    by("enable").fire();
+    assert.equal(by("proof").disabled,true);
+    by("new").value=by("again").value="valid123";
+    by("credential").fire("submit"); await ui.wait();
+    assert.equal(by("lock").hidden,false);
+    assert.equal(page.by("disable").hidden,false);
+    assert.equal(st.keys.size,0);
+    by("disable").fire();
+    assert.equal(by("proof").disabled,false);
+    assert.equal(by("new").disabled,true);
+    by("proof").value="invalid123";by("credential").fire("submit");await ui.wait();
+    assert.match(by("action-status").textContent,/일치하지/);
+    assert.equal(st.keys.size,0);
+    by("proof").value="valid123";by("credential").fire("submit");await ui.wait();
+    assert.equal(by("enable").hidden,false);
+    assert.equal(page.by("lock").hidden,true);
+    assert.equal(page.reloaded(),false);
+    await st.storage.session.remove(Object.keys(st.memory));
+    const reopened=mount(name,st);await reopened.wait();
+    assert.equal(reopened.by("workspace").hidden,false);
+    assert.deepEqual(structuredClone((await reopened.scope.ZetaPrivacyVault.area.get(slot))[slot]),sample);
+    reopened.by("withdraw").fire();reopened.by("proceed").fire();await reopened.wait();
+    assert.equal(by("workspace").hidden,true);
+    assert.equal(st.keys.size,1);
+    const consent=mount(name,st); await consent.wait();
+    assert.equal(consent.by("choice").hidden,true);
+    assert.match(consent.by("existing").textContent,/암호 없이/);
+    consent.by("accept").fire();await consent.wait();
+    assert.equal(consent.by("workspace").hidden,false);
+    consent.by("erase").fire();consent.by("proceed").fire();await consent.wait();
+    assert.equal(st.keys.size,0);
+    assert.deepEqual(st.local,{});
+  });
+}
+
+test("a previously withdrawn password vault cannot silently switch on consent",async()=>{
+  const st=session();st.local.zcaConsentV1=true;
+  const first=mount("options",st);await first.wait();
+  await first.scope.ZetaPrivacyVault.setup("legacy-password");await first.wait();
+  await first.scope.ZetaPrivacyVault.withdraw();
+  const ui=mount("popup",st);await ui.wait();
+  assert.equal(ui.by("choice").hidden,true);
+  ui.by("accept").fire();await ui.wait();
+  assert.equal(ui.by("skip-panel").hidden,true);
+  assert.equal(ui.by("form").hidden,false);
+  assert.equal(ui.by("workspace").hidden,true);
+  assert.equal(st.keys.size,0);
+});
+
+test("device key loss never shows a new setup form or prompts to recover a password",async()=>{
+  const st=session(), ui=mount("options",st);await ui.wait();
+  ui.by("accept").fire();await ui.wait();
+  st.keys.clear();
+  const blocked=mount("popup",st);await blocked.wait();
+  assert.match(blocked.by("status").textContent,/키를 확인/);
+  for(const id of ["workspace","form","forgot","skip-panel"]) assert.equal(blocked.by(id).hidden,true);
+  assert.equal(blocked.by("controls").hidden,false);
 });

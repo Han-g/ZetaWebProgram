@@ -415,6 +415,11 @@
             <p class="hint">빈 칸은 기존 값을 유지합니다. 입력칸을 채운 뒤 제타의 ‘이 프로필 선택하기’는 직접 눌러 주세요.</p>
           </div>
           <p id="profile-apply-status" class="hint" role="status" aria-live="polite"></p>
+          <fieldset id="profile-confirmation" hidden>
+            <legend>적용 대상 확인</legend><p id="profile-confirm-detail"></p>
+            <button type="button" id="profile-confirm-cancel">취소</button>
+            <button type="button" id="profile-confirm-write">이 프로필에 입력</button>
+          </fieldset>
         </div>
         <div id="workspace-recommendation" class="card recommendation-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
           <h3 id="recommendation-heading">이미지에 반영할 외형·성격·능력</h3>

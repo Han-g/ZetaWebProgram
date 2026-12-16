@@ -9,11 +9,21 @@
   const proof = byId("proof"), next = byId("new"), again = byId("again");
   const recovery = byId("recovery"), confirmation = byId("reset-confirm");
   let mode = "", marker = "", notice = "", displayedReceipt = "";
+  let device = false, ending = false;
+  const optIn = byId("opt-in");
   const message = byId("status"), actionStatus = byId("action-status");
   let started = false, busy = false, setup = false, pending = "", generation = 0, updatePending = false;
   const showError = error => error?.name === "VaultError" ? error.message
     : "보호 상태를 확인하지 못했습니다. 창을 닫았다가 다시 열어 주세요.";
 
+  function displayMode(auto) {
+    device = auto;
+    byId("enable").hidden = !auto;
+    for (const id of ["disable", "lock", "issue", "change"]) byId(id).hidden = auto;
+    byId("mode-hint").textContent = auto
+      ? "자동 열기 사용 중입니다. 이 Chrome 프로필에서 누구나 저장 자료를 열 수 있습니다."
+      : "암호 사용 중입니다. 잠그기 전에 다른 창의 변경 사항을 먼저 저장하세요.";
+  }
   // The template is inert until access is granted. Its URLs are packaged files
   // fixed in popup.html / options.html. No page-supplied code or URLs are accepted.
   async function start(epoch) {
@@ -31,13 +41,13 @@
         document.body.append(local);
       });
     }
-    if (!scripts.length || !(await vault.state()).unlocked || generation !== epoch) return;
+    const state = await vault.state();
+    if (!scripts.length || !state.unlocked || generation !== epoch) return;
     gate.hidden = true;
     controls.hidden = false;
     controls.open = false;
     byId("policy-link").hidden = false;
-    byId("lock").hidden = false;
-    byId("issue").hidden = byId("change").hidden = false;
+    displayMode(state.device === true);
     byId("withdraw").hidden = false;
     workspace.hidden = false;
     if (document.body.classList.contains("privacy-popup")) workspace.after(controls);
@@ -82,6 +92,7 @@
     cancel();
     clearPasswords();
     recovery.hidden = byId("reset-box").hidden = byId("forgot").hidden = true;
+    byId("skip-panel").hidden = true;
     byId("tool-slot").append(tools);
     const state = await vault.state();
     if (generation !== stamp) return;
@@ -92,21 +103,36 @@
     controls.open = false;
     byId("policy-link").hidden = true;
     byId("withdraw").hidden = !state.consented;
-    byId("lock").hidden = true;
+    for (const id of ["lock", "change", "issue", "enable", "disable"]) byId(id).hidden = true;
+    byId("mode-hint").textContent = "저장 자료 삭제는 되돌릴 수 없습니다.";
     byId("locked-actions").hidden = controls.hidden;
     byId("locked-actions").append(controls);
     byId("declined").hidden = true;
     byId("notice").hidden = state.consented;
     form.hidden = !state.consented;
     setup = !state.configured;
+    device = state.device === true;
+    byId("choice").hidden = !setup;
+    byId("existing").hidden = setup;
+    byId("existing").textContent = device
+      ? "동의하면 이 Chrome 프로필에서 암호 없이 기존 자료가 열립니다."
+      : "기존 보관함은 동의한 뒤에도 암호로 잠금을 해제해야 합니다.";
+    byId("accept").textContent = setup && optIn.checked ? "동의하고 암호 설정" : "동의하고 시작";
     byId("heading").textContent = !state.consented ? "개인정보 이용 안내" : setup ? "보관함 암호 설정" : "보관함 잠금 해제";
     message.textContent = notice;
     if (!state.consented) return;
+    if (state.deviceError) {
+      form.hidden = true;
+      byId("heading").textContent = "보관함을 열 수 없습니다";
+      message.textContent = state.deviceError;
+      return;
+    }
+    byId("skip-panel").hidden = !setup;
     byId("forgot").hidden = setup;
     byId("legacy").hidden = !state.legacy;
     byId("intro").textContent = setup
       ? `${vault.minLength}자 이상의 고유한 암호를 만드세요. 분실에 대비해 설정 후 ‘개인정보 관리’에서 복구 코드를 발급하세요. 복사·내보낸 자료는 별도로 보호하세요.`
-      : "기존 보관함 암호를 입력하세요. 암호를 잊었다면 미리 발급한 복구 코드로 재설정할 수 있습니다.";
+      : "기존 암호로 잠금을 풀어 주세요. 다음부터 자동으로 열려면 ‘개인정보 관리 → 암호 사용 해제’를 선택하세요.";
     byId("confirm-wrap").hidden = !setup;
     repeat.disabled = !setup; repeat.required = setup;
     byId("submit").textContent = setup ? "암호 설정하고 시작" : "잠금 해제";
@@ -131,10 +157,28 @@
       }
     }
   }
+  optIn.addEventListener("change", () => {
+    byId("accept").textContent = optIn.checked ? "동의하고 암호 설정" : "동의하고 시작";
+  });
+  async function startDevice() {
+    notice = "";
+    try { await vault.setupDevice(); }
+    catch (error) {
+      notice = showError(error) + " 암호를 사용해 시작할 수도 있습니다.";
+    }
+    await refresh();
+  }
+  byId("skip").addEventListener("click", () => run(async () => {
+    if (!setup || byId("skip-panel").hidden || started) return;
+    clearPasswords();
+    await startDevice();
+  }));
   byId("accept").addEventListener("click", () => run(async () => {
     notice = "";
+    const auto = setup && !optIn.checked;
     await chrome.storage.local.set({ zcaConsentV1: true });
-    await refresh();
+    if (auto) await startDevice();
+    else await refresh();
   }));
   byId("decline").addEventListener("click", () => {
     byId("heading").textContent = "사용 중지";
@@ -169,22 +213,27 @@
     cancel();
     closeTools();
     mode = kind;
-    const issuing = kind === "issue", recovering = kind === "recover";
-    byId("instructions").textContent = issuing
-      ? "암호를 잊었을 때 쓸 코드를 발급합니다. 재발급하면 이전 코드는 만료됩니다."
-      : (recovering ? "복구 코드로 기존 자료를 유지합니다. " : "기존 자료는 유지됩니다. ")
-        + `새 암호는 ${vault.minLength}자 이상입니다. 변경 후에는 복구 코드를 새로 발급하세요.`;
+    const recovering = kind === "recover", enabling = kind === "enable";
+    const label = { issue: "복구 코드 발급", recover: "암호 재설정", enable: "암호 설정", disable: "암호 사용 해제", change: "암호 변경" };
+    const hint = {
+      issue: "암호를 잊었을 때 쓸 코드를 발급합니다. 재발급하면 이전 코드는 만료됩니다.",
+      disable: "현재 암호를 확인하면 초안과 AI 결과를 유지하고 복구 코드를 폐기합니다. 이후 같은 Chrome 프로필에서 누구나 열 수 있습니다.",
+      enable: `자료는 유지됩니다. ${vault.minLength}자 이상의 암호를 설정하면 Chrome을 다시 열 때 필요합니다. 분실에 대비해 복구 코드도 발급하세요.`
+    };
+    byId("instructions").textContent = hint[kind] || (recovering ? "복구 코드로 기존 자료를 유지합니다. " : "기존 자료는 유지됩니다. ")
+      + `새 암호는 ${vault.minLength}자 이상입니다. 변경 후에는 복구 코드를 새로 발급하세요.`;
     byId("proof-label").textContent = recovering ? "복구 코드" : "현재 암호";
-    byId("new-wrap").hidden = next.disabled = again.disabled = issuing;
-    byId("save-key").textContent = issuing ? "복구 코드 발급" : recovering ? "암호 재설정" : "암호 변경";
+    byId("proof-wrap").hidden = proof.disabled = enabling;
+    byId("new-wrap").hidden = next.disabled = again.disabled = kind === "issue" || kind === "disable";
+    byId("save-key").textContent = label[kind];
     byId("close-tools").textContent = "취소";
     byId("close-tools").hidden = recovering;
     credential.hidden = false;
-    proof.focus();
+    (enabling ? next : proof).focus();
   }
-  for (const kind of ["issue", "change"]) {
+  for (const kind of ["issue", "change", "enable", "disable"]) {
     byId(kind).addEventListener("click", () => {
-      if (started && !workspace.hidden && !busy) showCredential(kind);
+      if (started && !workspace.hidden && !busy && !byId(kind).hidden) showCredential(kind);
     });
   }
   byId("close-tools").addEventListener("click", () => { closeTools(); actionStatus.textContent = ""; });
@@ -221,7 +270,8 @@
       return;
     }
     await vault.resetLocked(marker, confirmation.value);
-    notice = "보관함을 초기화했습니다. 다시 동의하고 새 암호를 설정하세요.";
+    optIn.checked = false;
+    notice = "보관함을 초기화했습니다. 다시 동의하고 암호 사용 여부를 선택하세요.";
     await refresh();
   }));
   credential.addEventListener("submit", event => {
@@ -229,7 +279,7 @@
     const kind = mode, feedback = kind === "recover" ? message : actionStatus;
     if (credential.hidden || !kind || busy) return;
     run(async () => {
-      if (kind !== "issue" && next.value !== again.value) {
+      if (!next.disabled && next.value !== again.value) {
         feedback.textContent = "두 새 암호가 일치하지 않습니다.";
         again.focus();
         return;
@@ -252,33 +302,39 @@
           byId("close-tools").textContent = "보관 완료";
           feedback.textContent = "";
           byId("code").focus();
-        } else if (kind === "change") {
+        } else if (["change", "enable", "disable"].includes(kind)) {
           const save = globalThis.ZetaCharacterPromptUI?.saveBeforeLock;
           if (save && !await save()) {
             feedback.textContent = "초안을 저장하지 못해 암호 변경을 중단했습니다. 초안 상태를 먼저 확인하세요.";
             return;
           }
-          await vault.changePassword(secret, replacement);
+          if (kind === "enable") await vault.enablePassword(replacement);
+          else if (kind === "disable") await vault.disablePassword(secret);
+          else await vault.changePassword(secret, replacement);
           closeTools();
-          feedback.textContent = "암호를 변경했습니다. 복구 코드를 새로 발급하세요.";
+          displayMode(kind === "disable");
+          feedback.textContent = kind === "disable" ? "암호 사용을 해제했습니다. 같은 Chrome 프로필에서 자동으로 열립니다."
+            : kind === "enable" ? "암호를 설정했습니다. 복구 코드를 발급해 따로 보관하세요."
+              : "암호를 변경했습니다. 복구 코드를 새로 발급하세요.";
         }
       } catch (error) {
         feedback.textContent = showError(error);
         if (error.code === "REOPEN") protect();
-        else proof.focus();
+        else (proof.disabled ? next : proof).focus();
       }
     }, feedback);
   });
   const actions = {
     lock: ["잠그기", "모든 작업창을 잠그고 임시 전달 자료를 지울까요? 다시 열 때 암호가 필요합니다."],
-    withdraw: ["동의 철회", "제타 자료 처리를 중지하고 잠급니다. 저장한 자료는 유지되며 다시 사용하려면 동의와 암호가 필요합니다."],
+    withdraw: ["동의 철회", "제타 자료 처리를 중지합니다. 저장한 자료는 유지되며 다시 사용하려면 동의가 필요합니다. 암호를 설정했다면 잠금도 해제해야 합니다."],
     erase: ["영구 삭제", "이 기기의 캐릭터 초안·백업·참고 설정·임시 자료와 암호 설정을 삭제하고 동의를 철회합니다. 복구할 수 없습니다. 다운로드 파일, 클립보드와 제타에 입력한 내용은 남습니다."]
   };
   for (const [action, labels] of Object.entries(actions)) {
     byId(action).addEventListener("click", () => {
       closeTools();
       cancel(); pending = action;
-      byId("question").textContent = labels[1];
+      byId("question").textContent = device && action === "withdraw"
+        ? "자료 처리를 중지합니다. 다시 동의하면 이 프로필에서 저장 자료가 자동으로 열립니다." : labels[1];
       byId("proceed").textContent = labels[0];
       byId("warning").hidden = false;
       byId("cancel").focus();
@@ -299,7 +355,13 @@
         return;
       }
     }
-    await vault[action]();
+    ending = true;
+    try { await vault[action](); }
+    finally {
+      ending = false;
+      if (started && workspace.hidden) protect();
+    }
+    if (started && workspace.hidden) return;
     protect();
     if (!started) await refresh();
   }, actionStatus));
@@ -308,8 +370,16 @@
     const consent = area === "local" && changes.zcaConsentV1;
     const metadata = area === "local" && changes.zcaVaultV1;
     if (!session && !consent && !metadata) return;
-    const closed = (session && !session.newValue) || (consent && consent.newValue !== true) || (metadata && !metadata.newValue);
-    if (started && closed) { protect(); return; }
+    const closed = (session && !session.newValue && !device) || (consent && consent.newValue !== true) || (metadata && !metadata.newValue);
+    if (started && closed) {
+      if (ending) { clearPasswords(); workspace.hidden = controls.hidden = true; }
+      else protect();
+      return;
+    }
+    if (started && metadata && device !== (metadata.newValue?.mode === "device")) {
+      if (!busy) { cancel(); closeTools(); }
+      displayMode(metadata.newValue?.mode === "device");
+    }
     // A storage change event can arrive after our own issue call resolves.
     if (started && metadata && displayedReceipt && metadata.newValue?.recovery?.wrapped?.iv !== displayedReceipt) {
       closeTools();
