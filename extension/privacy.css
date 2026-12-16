@@ -1,0 +1,40 @@
+.privacy{line-height:1.6;word-break:keep-all;overflow-wrap:anywhere}
+.privacy a,.privacy summary{color:#b8c6ff}
+.privacy summary{cursor:pointer;font-weight:650}
+.privacy-link{margin-top:12px;font-size:13px}
+.privacy p{margin:10px 0}
+.privacy ul{padding-left:1.3em}
+.privacy li{margin:6px 0}
+.privacy label{display:block;margin:10px 0 4px}
+.privacy input{box-sizing:border-box;width:100%;padding:9px;border-radius:8px;border:1px solid #697998;color:#fff;background:#0c1422}
+.privacy input:focus-visible,.privacy a:focus-visible{outline:2px solid #b8c6ff;outline-offset:2px}
+.privacy button{margin:6px 4px 0 0;min-height:36px}
+.privacy-controls{margin-top:14px;font-size:13px}
+.privacy-controls[open]{padding:12px;background:#1c2740;border-radius:12px}
+.privacy #privacy-erase{color:#fca5a5}
+#privacy-status:empty,#privacy-action-status:empty{display:none}
+#privacy-status,#privacy-legacy,#privacy-action-status,#privacy-warning{color:#ffd9a4}
+#privacy-warning{padding:10px;margin-top:10px;background:#352539;border-radius:10px}
+#privacy-warning .primary{background:#ffc0ba;color:#40141b}
+body:not(.privacy-popup) #privacy-gate{max-width:610px;margin:6vh auto 32px;background:#121c30;padding:clamp(18px,4vw,34px);border-radius:18px;border:1px solid #344463}
+body:not(.privacy-popup) #privacy-gate h1{font-size:26px}
+.privacy-popup .privacy{font-size:12.5px}
+.privacy-popup .privacy-buttons,.privacy-popup #privacy-warning{display:flex;gap:6px;flex-wrap:wrap}
+.privacy-popup .privacy-controls button{width:auto;flex:auto;padding:6px;margin:0}
+.privacy-popup .privacy-controls[open]{padding:10px}
+.privacy-popup .privacy-link{margin-top:9px}
+.privacy-popup #privacy-gate p,.privacy-popup #privacy-gate ul{margin:7px 0}
+.privacy-popup #privacy-gate .eyebrow{margin:0 0 4px}
+.privacy .privacy-help{background:transparent;color:#c7d2fe;border:none;padding:3px 0;text-decoration:underline;text-underline-offset:3px}
+.privacy #privacy-start-reset{color:#ffb3ae}
+.privacy .privacy-box{margin-top:10px;padding:12px;background:#111c32;border:1px solid #465c87;border-radius:10px;max-width:480px}
+.privacy .privacy-box p:first-child{margin-top:0}
+.privacy #privacy-code{display:block;padding:10px;border-radius:6px;background:#09111f;color:#a7f3d0;user-select:all;overflow-wrap:anywhere;letter-spacing:.05em;font-size:15px}
+.privacy #privacy-reset-box{background:#38232f;border-color:#b47779;color:#ffdbd5}
+.privacy #privacy-reset{background:#ffc0ba;color:#40141b}
+.privacy-popup .privacy-box{padding:9px}
+.privacy-popup .privacy-controls .privacy-buttons button{flex:1 1 44%}
+.privacy-popup .privacy-controls .privacy-box button{width:100%;margin:8px 0 0}
+.privacy-popup #privacy-close-tools{margin-top:8px}
+.privacy-popup #privacy-tools input{padding:7px}
+.privacy-popup #privacy-tools label{margin:5px 0 2px}

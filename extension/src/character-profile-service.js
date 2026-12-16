@@ -8,13 +8,13 @@
 })(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
   "use strict";
   const TYPES = Object.freeze(["ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_APPLY", "ZETA_PROFILE_EDITOR_OPEN"]);
-  const NAVIGATION_KINDS = Object.freeze(["enter-room", "open-menu", "open-profiles", "edit-profile", "add-profile"]);
+  const NAVIGATION_KINDS = Object.freeze(["enter-room", "scroll-scene", "open-menu", "open-profiles", "edit-profile", "add-profile"]);
   const TTL_MS = 120000;
   const MAX_PREVIEWS = 20;
   const messages = Object.freeze({
     SENDER: "확장의 캐릭터 작업 화면에서 다시 실행해 주세요.",
-    TARGET: "같은 크롬 창에서 적용할 제타 플롯 또는 채팅방을 열어 주세요. ‘제타에 적용’을 누르면 프로필 편집창을 찾아 엽니다. 확장을 갱신했다면 제타 탭도 새로고침해 주세요.",
-    MULTIPLE: "적용 가능한 제타 화면이나 프로필 편집창이 여러 개입니다. 적용할 화면 하나만 남기거나 원하는 프로필 편집창을 먼저 연 뒤 ‘제타에 적용’을 다시 눌러 주세요.",
+    TARGET: "같은 Chrome 창에서 제타 플롯이나 채팅방을 열어 주세요. 첫 장면이라면 맨 아래로 내려 프로필 선택창이 보일 때 ‘제타에 적용’을 다시 눌러 주세요.",
+    MULTIPLE: "적용할 화면이나 프로필이 여러 개입니다. 원하는 카드의 연필을 눌러 편집창 하나만 연 뒤 ‘제타에 적용’을 다시 눌러 주세요.",
     DISCOVERY: "열린 프로필 입력창을 확인하지 못했습니다. 제타 편집창을 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.",
     WINDOW: "프로필을 확인한 크롬 창이 바뀌었습니다. 같은 창에서 ‘적용 대상 확인’을 다시 눌러 주세요.",
     DATA: "프로필에 넣을 이름과 설명을 확인해 주세요. 빈 항목은 기존 입력을 유지하며, 두 항목이 모두 비어 있으면 적용하지 않습니다.",
@@ -23,7 +23,7 @@
     CHANGED: "확인한 뒤 프로필 입력 내용이나 편집창이 바뀌었습니다. 현재 입력을 확인하고 ‘적용 대상 확인’을 다시 눌러 주세요.",
     APPLY: "적용 결과를 확인하지 못했습니다. 열린 제타 프로필을 직접 확인한 뒤 ‘적용 대상 확인’을 다시 눌러 주세요.",
     BUSY: "프로필 적용 작업을 처리 중입니다. 완료된 뒤 다시 눌러 주세요.",
-    NAVIGATION: "프로필 편집창을 자동으로 열지 못했습니다. 현재 제타 화면에서 에피소드나 적용할 프로필을 선택한 뒤 ‘제타에 적용’을 다시 눌러 주세요. 메시지 전송과 프로필 저장은 하지 않았습니다."
+    NAVIGATION: "프로필 편집창을 자동으로 열지 못했습니다. 첫 장면이라면 맨 아래로 내려 주세요. 원하는 카드의 연필 또는 ‘대화 프로필 추가’를 눌러 편집창을 연 뒤 다시 적용해 주세요. 저장·선택은 하지 않았습니다."
   });
   class CharacterProfileError extends Error {
     constructor(code) { super(messages[code]); this.name = "CharacterProfileError"; this.code = code; }
@@ -92,11 +92,12 @@
       if (!tabs.length || tabs.some(tab => tab.windowId !== source.windowId)) fail("WINDOW");
       return tabs.filter(tab => tab.id !== source.tabId);
     }
-    async function probe(tabId, navigation = false, timeout = probeTimeoutMs) {
+    async function probe(tabId, navigation = false, timeout = probeTimeoutMs, beginOpen = false) {
       let reply;
       try {
         reply = await bounded(() => chromeApi.tabs.sendMessage(tabId, {
-          type: navigation ? "ZETA_PROFILE_NAV_PROBE" : "ZETA_PROFILE_EDITOR_PROBE"
+          type: navigation ? "ZETA_PROFILE_NAV_PROBE" : "ZETA_PROFILE_EDITOR_PROBE",
+          ...(navigation && beginOpen ? { beginOpen: true } : {})
         }), timeout, "DISCOVERY");
       } catch (error) {
         if (error instanceof CharacterProfileError) throw error;
@@ -150,7 +151,9 @@
         await checkTab(existing.tabId, source, budget());
         return preview(existing, source);
       }
-      let next = unique(await Promise.all(tabs.map(tab => probe(tab.id, true, budget()))), true);
+      // A new user click may reuse the same chooser after the previous editor closed.
+      let next = unique(await Promise.all(tabs.map(tab => probe(tab.id, true, budget(), true))), true);
+      let awaitingEditor = false, scrolledScene = false;
       const tabId = next.tabId, visited = new Set();
       for (;;) {
         await checkTab(tabId, source, budget());
@@ -159,7 +162,10 @@
           await checkTab(tabId, source, budget());
           return preview(editor, source);
         }
-        if (!next) next = await probe(tabId, true, budget());
+        if (!next && !awaitingEditor) next = await probe(tabId, true, budget());
+        // The frame can re-render the scroll button while the chooser mounts.
+        // Even a fresh token must not scroll a second time on the same open.
+        if (scrolledScene && next?.navigation.kind === "scroll-scene") next = null;
         if (next) {
           const { documentToken, actionToken } = next.navigation;
           const actionKey = `${documentToken}:${actionToken}`;
@@ -168,6 +174,10 @@
             // Consume before sending: page unloads can lose the acknowledgement.
             // A missing reply is followed only by probes, never by another click.
             visited.add(actionKey);
+            if (next.navigation.kind === "scroll-scene") scrolledScene = true;
+            // The chooser can remain mounted in the child frame behind the
+            // top-level editor. Never click a second card while it is opening.
+            awaitingEditor = ["edit-profile", "add-profile"].includes(next.navigation.kind);
             await checkTab(tabId, source, budget());
             let reply;
             try {

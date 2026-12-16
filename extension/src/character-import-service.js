@@ -28,7 +28,7 @@
     OPEN: "캐릭터 작업 화면을 열지 못했습니다. 다시 불러와 주세요.",
     EXPIRED: "전달할 설정이 만료되었거나 이미 불러왔습니다. 제타 프로필에서 다시 불러와 주세요.",
     BUSY: "이 프로필의 설정을 불러오는 중입니다. 잠시 기다려 주세요.",
-    COLLECT: "현재 프로필의 에피소드를 읽지 못했습니다. 사용할 에피소드를 펼친 뒤 다시 불러와 주세요. 소개와 설정집은 없어도 됩니다."
+    COLLECT: "설정을 불러오지 못했습니다. 제타 화면의 ‘캐릭터 설정’에서 ‘설정 불러오기’를 누르면 자세한 이유를 확인할 수 있습니다. 추천 대화 프로필은 선택 사항입니다."
   });
   class CharacterImportError extends Error {
     constructor(code) { super(messages[code]); this.name = "CharacterImportError"; this.code = code; }

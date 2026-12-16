@@ -2,7 +2,12 @@
 // Use the shipped options markup so offline checks cannot drift from the real UI.
 const fs = require("node:fs"), path = require("node:path");
 const root = path.resolve(__dirname, "..");
-const input = fs.readFileSync(path.join(root, "extension/options.html"), "utf8");
+// Static UI fixture only. Privacy and vault startup have dedicated tests.
+const input = fs.readFileSync(path.join(root, "extension/options.html"), "utf8")
+  .replace(/<div id="privacy-gate"[\s\S]*?<main class="page" id="privacy-workspace" hidden>/, '<main class="page">')
+  .replace('<link rel="stylesheet" href="privacy.css">','')
+  .replace('<template id="private-scripts">', '')
+  .replace(/<\/template>[\s\S]*?<\/body>/, '</body>');
 const dependencies = ["character-prompt-core", "character-recommendation-core", "character-text-cleanup", "character-profile-template", "character-lorebooks", "character-design-core", "character-profile-core", "character-prompt-export-core", "character-context-store", "character-traits-core"]
   .map(name => `<script src="../extension/src/${name}.js"></script>`).join("\n  ");
 const banner = `<aside id="design-fixture-banner" style="max-width:1024px;margin:24px auto;padding:20px;border:1px solid #446450;border-radius:12px;background:#122c23;color:#d1fae5">

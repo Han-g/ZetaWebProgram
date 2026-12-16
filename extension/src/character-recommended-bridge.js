@@ -5,9 +5,10 @@
   if (typeof module === "object" && module.exports) module.exports = api;
   else {
     root.ZetaRecommendedProfileBridge = api;
-    if (root.document && root.window && root.window !== root.window.top && root.ZetaCharacterScreenReader) {
-      api.create({ doc: root.document, win: root.window, reader: root.ZetaCharacterScreenReader });
-    }
+    root.ZetaPrivacyContent?.register(isAllowed => {
+      if (root.window === root.window.top) return;
+      return api.create({ isAllowed, doc: root.document, win: root.window, reader: root.ZetaCharacterScreenReader });
+    });
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   "use strict";
@@ -57,7 +58,7 @@
     }
     return { text: value.text, count: value.count };
   }
-  function create({ doc, win, reader, timeoutMs = 8000, pollMs = 100, replyTimeoutMs = 1000, portTtlMs = 30000,
+  function create({ doc, win, reader, isAllowed = () => true, timeoutMs = 8000, pollMs = 100, replyTimeoutMs = 1000, portTtlMs = 30000,
     randomUUID = () => win.crypto.randomUUID(), makeChannel = () => new win.MessageChannel() } = {}) {
     if (!doc || !win || typeof reader?.prepareRecommendedProfiles !== "function") throw new TypeError("추천 대화 프로필 읽기 모듈을 확인하지 못했습니다.");
     const timeout = Math.max(1, Math.min(8000, timeoutMs)), poll = Math.max(1, Math.min(250, pollMs));
@@ -68,7 +69,7 @@
     let destroyed = false, suspended = false, active = null, frameJob = null, transport = null, offer = null, maintenance = null;
     const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const currentUrl = () => String(doc.location?.href || win.location?.href || "");
-    const assertAlive = job => { if (destroyed || suspended || job?.cancelled) throw new Error("추천 대화 프로필 읽기가 취소되었습니다."); };
+    const assertAlive = job => { if (destroyed || suspended || job?.cancelled || !isAllowed()) throw new Error("추천 대화 프로필 읽기가 취소되었습니다."); };
     const newNonce = () => { const nonce = randomUUID(); if (!nonceValid(nonce)) throw new Error("추천 프로필 읽기 요청을 준비하지 못했습니다."); return nonce; };
     const documentId = isTop ? null : newNonce();
     const closePort = port => { if (!port) return; port.onmessage = null; port.onmessageerror = null; try { port.close(); } catch { /* Detached channel. */ } };
@@ -116,15 +117,15 @@
       const session = transport; if (!session) return;
       transport = null;
       if (session.waiter) {
-        sendPort(session.port, { type: CANCEL, ...envelope(session), requestNonce: session.waiter.nonce });
+        if (!destroyed) sendPort(session.port, { type: CANCEL, ...envelope(session), requestNonce: session.waiter.nonce });
         session.waiter.finish(null, { retry: true });
       }
-      sendPort(session.port, { type: DISCONNECT, ...envelope(session) });
+      if (!destroyed) sendPort(session.port, { type: DISCONNECT, ...envelope(session) });
       session.frame.node.removeEventListener?.("load", session.onLoad);
       session.observer?.disconnect(); closePort(session.port);
     }
     function currentTransport(session) {
-      if (!session || session !== transport || destroyed || suspended || currentUrl() !== session.roomUrl
+      if (!session || session !== transport || destroyed || suspended || !isAllowed() || currentUrl() !== session.roomUrl
         || Date.now() - session.createdAt >= portTtl
         || (!session.waiter && Date.now() - session.usedAt >= (session.ready ? idleTtl : replyTimeout))) return false;
       const frame = findFrame(session.roomUrl);
@@ -137,7 +138,7 @@
       if (!plain(data) || data.type !== READY) return;
       const ports = [...(event.ports || [])], port = ports[0];
       const discard = () => ports.forEach(closePort);
-      if (destroyed || suspended || !isTop || ports.length !== 1 || !portLike(port)
+      if (destroyed || suspended || !isAllowed() || !isTop || ports.length !== 1 || !portLike(port)
         || data.protocol !== 1 || !nonceValid(data.documentId) || !nonceValid(data.offerId)
         || event.origin !== FRAME_ORIGIN || !isRoomUrl(currentUrl())) { discard(); return; }
       let frame;
@@ -194,12 +195,13 @@
       });
     }
     async function readInitial(job) {
+      assertAlive(job);
       const roomUrl = currentUrl(); checkRoom(roomUrl, job);
       const deadline = Date.now() + timeout;
       let sawEmpty = false;
       do {
         checkRoom(roomUrl, job); noModal();
-        const direct = await reader.prepareRecommendedProfiles(doc, { isCurrent: () => !destroyed && !job.cancelled && currentUrl() === roomUrl });
+        const direct = await reader.prepareRecommendedProfiles(doc, { isCurrent: () => !destroyed && !job.cancelled && isAllowed() && currentUrl() === roomUrl });
         checkRoom(roomUrl, job);
         if (direct !== null) return validatedResult(direct);
         const frame = findFrame(roomUrl);
@@ -218,14 +220,34 @@
       if (sawEmpty) return null;
       throw new Error("추천 대화 프로필 읽기 연결이 준비되지 않았습니다. 제타 채팅 화면이 열린 뒤 다시 불러와 주세요.");
     }
-    async function waitRoute(previous, accept, job) {
+    // Settings imports can use the episode alone. Only a failed card read is
+    // optional. Losing the room, consent, or the return route still stops import.
+    async function readCardSet(job, optional) {
+      const roomUrl = currentUrl();
+      try { return await readInitial(job); }
+      catch (error) {
+        if (!optional) throw error;
+        checkRoom(roomUrl, job);
+        noModal();
+        return null;
+      }
+    }
+    async function waitRoute(previous, accept, job, intermediate = null) {
       const deadline = Date.now() + timeout;
+      let waitingAt = previous;
       do {
         assertAlive(job);
         const value = currentUrl();
-        if (value !== previous) {
+        if (value !== waitingAt) {
           if (accept(value)) return value;
-          throw new Error("추천 프로필을 읽는 동안 예상하지 않은 화면으로 이동했습니다. 현재 화면은 변경하지 않았습니다.");
+          // Starting a new chat may briefly show that plot's main page.
+          // Only allow this hop once, without clicking again or resetting the deadline.
+          const url = zetaUrl(value);
+          if (!intermediate || waitingAt !== previous || !url || url.origin !== intermediate.origin
+            || url.pathname.replace(/\/$/, "") !== intermediate.pathname) {
+            throw new Error("추천 프로필을 읽는 동안 예상하지 않은 화면으로 이동했습니다. 현재 화면은 변경하지 않았습니다.");
+          }
+          waitingAt = value;
         }
         noModal();
         await pause(Math.min(poll, Math.max(1, deadline - Date.now())));
@@ -239,16 +261,28 @@
       const value = await waitRoute(roomUrl, next => profileIdentity(next)?.origin === new URL(roomUrl).origin, job);
       return profileIdentity(value).sourceUrl;
     }
-    async function viaChat(expectedProfileUrl, job) {
+    async function viaChat(expectedProfileUrl, job, optional) {
       const expected = profileIdentity(expectedProfileUrl), before = currentUrl();
       if (!expected || expectedProfileUrl !== before) throw new Error("설정을 읽던 공개 프로필이 바뀌었습니다. 현재 화면에서 다시 불러와 주세요.");
       noModal();
       const controls = buttons(), resume = controls.filter(node => ["이어서 대화하기", "이어하기"].includes(text(node)));
-      const target = uniqueButton(resume.length ? resume : controls.filter(node => ["대화 시작하기", "대화하기"].includes(text(node))));
-      target.click();
-      const roomUrl = await waitRoute(before, value => isRoomUrl(value) && new URL(value).origin === expected.origin, job);
+      const candidates = resume.length ? resume : controls.filter(node => ["대화 시작하기", "대화하기"].includes(text(node)));
+      if (optional && (candidates.length !== 1 || !enabled(candidates[0]))) return null;
+      const plot = new URL(expected.sourceUrl);
+      plot.pathname = plot.pathname.replace(/\/profile$/, "");
+      const interrupt = event => { if (event.isTrusted) job.cancelled = true; };
+      let roomUrl;
+      win.addEventListener("pointerdown", interrupt, true);
+      win.addEventListener("keydown", interrupt, true);
+      try {
+        uniqueButton(candidates).click();
+        roomUrl = await waitRoute(before, value => isRoomUrl(value) && new URL(value).origin === expected.origin, job, plot);
+      } finally {
+        win.removeEventListener("pointerdown", interrupt, true);
+        win.removeEventListener("keydown", interrupt, true);
+      }
       let value = null, failure = null;
-      try { value = await readInitial(job); }
+      try { value = await readCardSet(job, optional); }
       catch (error) { failure = error; }
       finally {
         if (!destroyed && !job.cancelled && currentUrl() === roomUrl) {
@@ -256,11 +290,12 @@
             const returned = await openProfile(roomUrl, job);
             if (returned !== expected.sourceUrl) throw new Error("돌아온 공개 프로필이 처음 읽던 플롯과 다릅니다. 추천 프로필 자료를 적용하지 않았습니다.");
           } catch (error) { failure = error; }
-        } else if (profileIdentity(currentUrl())?.sourceUrl !== expected.sourceUrl) {
+        } else if (!destroyed && !job.cancelled && profileIdentity(currentUrl())?.sourceUrl !== expected.sourceUrl) {
           failure ||= new Error("읽는 동안 화면이 바뀌어 원래 프로필로 이동하지 않았습니다. 현재 화면에서 다시 불러와 주세요.");
         }
       }
       if (failure) throw failure;
+      assertAlive(job);
       return value;
     }
     async function run(operation) {
@@ -285,7 +320,7 @@
       } catch { return null; }
     }
     function currentOffer(session) {
-      return !!session && offer === session && !destroyed && !suspended && currentUrl() === session.location
+      return !!session && offer === session && !destroyed && !suspended && isAllowed() && currentUrl() === session.location
         && Date.now() - session.createdAt < portTtl
         && (frameJob?.offer === session || Date.now() - session.usedAt < (session.connected ? idleTtl : replyTimeout));
     }
@@ -339,7 +374,7 @@
       } catch { closePort(channel.port2); closeOffer(); }
     }
     function maintain() {
-      if (destroyed || suspended) return;
+      if (destroyed || suspended || !isAllowed()) return;
       if (isTop) {
         try { if (transport && !currentTransport(transport)) closeTransport(); }
         catch { closeTransport(); }
@@ -366,14 +401,14 @@
     onPageShow();
     return Object.freeze({
       hasMarker() {
-        if (!profileIdentity(currentUrl()) || destroyed) return false;
+        if (destroyed || !profileIdentity(currentUrl())) return false;
         const roots = [...doc.querySelectorAll("#contents")].filter(visible);
         return roots.length === 1 && [...roots[0].querySelectorAll("button, a, span, p, div")]
           .some(node => visible(node) && text(node) === "추천 대화 프로필");
       },
-      readInitialProfiles: () => run(readInitial),
+      readInitialProfiles: ({ optional = false } = {}) => run(job => readCardSet(job, optional)),
       openPublicProfile: expectedRoomUrl => run(job => openProfile(expectedRoomUrl, job)),
-      readViaChat: expectedProfileUrl => run(job => viaChat(expectedProfileUrl, job)),
+      readViaChat: (expectedProfileUrl, { optional = false } = {}) => run(job => viaChat(expectedProfileUrl, job, optional)),
       destroy() {
         destroyed = true;
         if (active) active.cancelled = true;

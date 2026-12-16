@@ -43,7 +43,10 @@
     return { fields, sources, ...(hasBooks ? { lorebooks } : {}), profileImages, profileImage, warnings: [...warnings],
       createdAt: Number.isFinite(value.createdAt) && value.createdAt > 0 ? value.createdAt : null };
   }
-  function createStore({ storage = globalThis.chrome?.storage?.local, now = Date.now } = {}) {
+  // Browser test fixtures have no extension identity and supply a volatile area.
+  function createStore({ storage = globalThis.chrome?.runtime?.id || globalThis.location?.protocol === "chrome-extension:"
+    ? globalThis.ZetaPrivacyVault?.area : globalThis.chrome?.storage?.local, now = Date.now } = {}) {
+    if (!storage) throw new Error("참고 설정 보관함을 열 수 없습니다.");
     let queue = Promise.resolve();
     const run = action => { const result = queue.then(action); queue = result.catch(() => {}); return result; };
     return Object.freeze({

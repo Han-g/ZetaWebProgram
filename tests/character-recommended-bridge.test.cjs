@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { MessageChannel } = require("node:worker_threads");
 const Bridge = require("../extension/src/character-recommended-bridge.js");
 const PROFILE = "https://zeta-ai.io/ko/plots/example/profile";
+const PLOT = "https://zeta-ai.io/ko/plots/example";
 const ROOM = "https://zeta-ai.io/ko/rooms/existing-room";
 const FRAME = "https://frame.pingpong.ai/v2/index.html#host=https%3A%2F%2Fzeta-ai.io";
 const READY = "ZETA_RECOMMENDED_PROFILE_READY";
@@ -96,6 +97,56 @@ test("one round trip reads every profile through the port and resumes before cre
   } finally { f.close(); }
 });
 
+test("a new chat can pass through its own plot main page before opening the room", async () => {
+  const f = fixture({ initial: PROFILE + "?episode=one" });
+  f.state.publicButtons = [f.start];
+  f.start.onClick = () => { f.topWin.location.href = PLOT + "/?fromProfile=true"; };
+  try {
+    const pending = f.top.readViaChat(f.topWin.location.href, { optional: true });
+    assert.equal(f.start.clicks, 1);
+    assert.equal(f.state.frameCalls, 0);
+    f.topWin.location.href = ROOM;
+    assert.deepEqual(await pending, allProfiles);
+    assert.equal(f.state.frameCalls, 1);
+    assert.equal(f.start.clicks, 1);
+    assert.equal(f.openProfile.clicks, 1);
+  } finally { f.close(); }
+});
+
+test("the optional route never accepts a different plot, origin, path, locale or a hop back", async () => {
+  for (const next of [PLOT + "-other", PLOT.replace("zeta-ai", "other.zeta-ai"), PLOT + "/settings",
+    PLOT.replace("/ko/", "/en/"), PLOT.replace("https://", "https://user@"), PROFILE, ROOM.replace("zeta-ai", "other.zeta-ai")]) {
+    const f = fixture();
+    f.resume.onClick = () => { f.topWin.location.href = PLOT; };
+    try {
+      const pending = f.top.readViaChat(PROFILE, { optional: true });
+      f.topWin.location.href = next;
+      await assert.rejects(pending, /예상하지 않은 화면/);
+      assert.equal(f.state.frameCalls, 0);
+      assert.equal(f.openProfile.clicks, 0);
+    } finally { f.close(); }
+  }
+});
+
+test("a different intermediate page or an interrupted plot transition cannot lead to a room read", async () => {
+  for (const cause of ["other", "pointerdown", "keydown", "modal", "timeout"]) {
+    const f = fixture({ timeoutMs: 45 });
+    f.resume.onClick = () => { f.topWin.location.href = cause === "other" ? PLOT + "-other" : PLOT; };
+    try {
+      const pending = f.top.readViaChat(PROFILE, { optional: true });
+      if (cause === "modal") f.state.modals = [node("dialog")];
+      if (cause === "pointerdown" || cause === "keydown") {
+        f.topWin.emit(cause, { isTrusted: true });
+        f.topWin.location.href = ROOM;
+      }
+      await assert.rejects(pending, /예상하지 않은 화면|취소되었습니다|다른 창이 열려|이동하지 못했습니다/);
+      assert.equal(f.resume.clicks, 1);
+      assert.equal(f.state.frameCalls, 0);
+      assert.equal(f.openProfile.clicks, 0);
+    } finally { f.close(); }
+  }
+});
+
 test("initial inherited-origin document receives no window request before the loaded child announces READY", async () => {
   const f = fixture({ initial: ROOM, installFrame: false }); f.childWin.location.href = "about:blank";
   try {
@@ -143,6 +194,66 @@ test("port responses require matching document, offer, connection, room and requ
     f.topWin.emit("message", { source: f.childWin, origin: "https://frame.pingpong.ai", ports: [channel.port2], data: { type: READY, protocol: 1, ...identity, frameUrl: FRAME } });
     assert.deepEqual(await f.top.readInitialProfiles(), allProfiles);
   } finally { f.close(); }
+});
+
+test("episode-only settings reach recommendation generation from a profile or room, even when optional cards fail", async () => {
+  const Adapter = require("../extension/src/character-adapter.js");
+  const prompts = require("../extension/src/character-screen-prompt.js");
+  const Design = require("../extension/src/character-design-core.js");
+  const episode = "마지막 기차가 떠난 뒤, 빈 역에서 낯선 편지를 발견했다.";
+  const incomplete = () => { throw new Error("추천 대화 프로필의 상세 내용을 끝까지 확인하지 못했습니다."); };
+  for (const scenario of [
+    { marker: false, actions: [] },
+    { buttons: false, actions: [] },
+    { frameResult: null, actions: ["continue", "return"], timeoutMs: 110 },
+    { frameResult: incomplete, actions: ["continue", "return"] },
+    { initial: ROOM, frameResult: incomplete, actions: ["return"] },
+    { initial: ROOM, installFrame: false, actions: ["return"], timeoutMs: 75 },
+    { frameResult: allProfiles, actions: ["continue", "return"] }
+  ]) {
+    const f = fixture(scenario);
+    if (scenario.marker === false) f.state.marker = false;
+    if (scenario.buttons === false) f.state.publicButtons = [];
+    let receive, adapter;
+    try {
+      adapter = Adapter.install({ doc: {}, win: f.topWin, prompts, bridge: { ...Bridge, create: () => f.top },
+        chromeApi: { runtime: { id: "self", onMessage: { addListener(fn) { receive = fn; } } } },
+        panels: { mount: () => ({ destroy() {} }) },
+        reader: { readDocument(_doc, url) {
+          assert.equal(Bridge.profileIdentity(url)?.sourceUrl, PROFILE);
+          return { kind: "profile", sourceUrl: url, fields: { episode }, warnings: [], lorebookUrls: [] };
+        } }
+      });
+      const result = await new Promise(resolve => receive({ type: "ZETA_CHARACTER_COLLECT" }, { id: "self" }, resolve));
+      assert.equal(result.ok, true, result.error);
+      assert.deepEqual(f.actions, scenario.actions);
+      assert.equal(result.fields.episode, episode);
+      const hasCards = scenario.frameResult === allProfiles;
+      assert.equal(result.fields.recommendedProfile, hasCards ? allProfiles.text : "");
+      assert.equal(result.warnings.some(text => text.includes("건너뛰었습니다")), !hasCards && scenario.marker !== false);
+      const request = Design.buildRequest(result.fields, { sources: result.sources });
+      assert.ok(request.text.includes(episode));
+      assert.equal(request.sourceIds.includes("recommended-player-profiles"), hasCards);
+      assert.equal(request.text.includes("번호·이름별 모든 프로필"), hasCards);
+    } finally { adapter?.destroy(); f.close(); }
+  }
+});
+
+test("optional profiles never permit another plot, a lost return route or a cancelled read", async () => {
+  for (const mode of ["other-plot", "no-return", "cancel", "other-room"]) {
+    const f = fixture({ frameResult: () => {
+      if (mode === "cancel") f.topWin.emit("pagehide");
+      if (mode === "other-room") { f.topWin.location.href = ROOM + "-other"; f.topWin.emit("popstate"); }
+      throw new Error("카드 상세 설명 미확인");
+    } });
+    try {
+      if (mode === "other-plot") f.openProfile.onClick = () => { f.topWin.location.href = PROFILE.replace("example", "other"); };
+      if (mode === "no-return") f.state.roomButtons = [];
+      await assert.rejects(f.top.readViaChat(PROFILE, { optional: true }),
+        /처음 읽던 플롯과 다릅니다|이동 버튼|취소되었습니다|채팅방이 바뀌었습니다/);
+      if (mode === "cancel" || mode === "other-room") assert.equal(f.openProfile.clicks, 0);
+    } finally { f.close(); }
+  }
 });
 
 test("missing readiness is a connection failure, while a connected empty chooser returns null", async () => {

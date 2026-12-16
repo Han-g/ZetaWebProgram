@@ -36,7 +36,13 @@ test("distribution excludes AI origins, credentials, remote upload code and gene
   assert.match(manifest.content_security_policy.extension_pages, /connect-src 'self' https:\/\/image\.zeta-ai\.io(?:;|$)/);
   const assets = [...fs.readdirSync(root), ...fs.readdirSync(path.join(root, "src")).map(name => "src/" + name)];
   for (const file of assets.filter(name => /\.(?:js|html|json)$/.test(name))) {
-    assert.doesNotMatch(read(file), /generativelanguage\.googleapis\.com|api\.openai\.com|x-goog-api-key|chrome\.permissions\.request|ZETA_IMAGE_KEY_|ZETA_IMAGE_SETTINGS_(?:GET|SAVE)|ZetaCharacterDesignService|ZetaImageRequestService|ZetaCharacterContextFiles|ZetaImageSettingsCore|type="password"/i, file);
+    assert.doesNotMatch(read(file), /generativelanguage\.googleapis\.com|api\.openai\.com|x-goog-api-key|chrome\.permissions\.request|ZETA_IMAGE_KEY_|ZETA_IMAGE_SETTINGS_(?:GET|SAVE)|ZetaCharacterDesignService|ZetaImageRequestService|ZetaCharacterContextFiles|ZetaImageSettingsCore/i, file);
+    for (const field of read(file).match(/<input\b[^>]*type="password"[^>]*>/gi) || []) {
+      assert.ok(["options.html","popup.html"].includes(file));
+      assert.match(field, /id="privacy-(pass|confirm|proof|new|again)"/);
+      assert.match(field, /autocomplete="off"/);
+      assert.doesNotMatch(field, /name=|api[-_ ]?key/i);
+    }
   }
   const html = read("options.html");
   for (const old of ["api-key", "generation-form", "recommend-design-api", "design-reuse-context", "workspace-settings"]) assert.ok(!html.includes('id="' + old + '"'), old);

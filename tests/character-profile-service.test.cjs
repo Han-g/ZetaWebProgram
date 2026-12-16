@@ -174,8 +174,86 @@ test("open follows plot, menu, profiles and edit steps on the same tab before is
   assert.equal(target.tabId, 20);
   assert.ok(f.state.gets.every(tabId => tabId === 20));
   assert.equal(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP").length, 4);
+  const probes = f.state.sends.filter(item => item.tabId === 20 && item.message.type === "ZETA_PROFILE_NAV_PROBE");
+  assert.deepEqual(probes.map(item => item.message.beginOpen === true), [true, false, false, false]);
   assert.equal(f.state.sends.some(item => Object.hasOwn(item.message, "draft")), false);
   assert.deepEqual(await f.apply(target.token), { applied: true, saved: false });
+});
+
+test("a fresh open can reuse the initial chooser frame, then fill only its newly observed top-level editor", async () => {
+  let attempt = 0, clicked = false, polls = 0;
+  const f = fixture({ navigationTimeoutMs: 1000, sendMessage(tabId, message) {
+    if (tabId !== 20) return;
+    if (message.type === "ZETA_PROFILE_NAV_PROBE") {
+      if (message.beginOpen === true) attempt++;
+      return { ok: true, navigation: { ...navigation("edit-profile", attempt), documentToken: "chooser-frame" } };
+    }
+    if (message.type === "ZETA_PROFILE_NAV_STEP") {
+      clicked = true;
+      // The chooser remains attached while the top-level dialog mounts.
+      if (attempt === 1) throw new Error("lost frame acknowledgement");
+      return { ok: true, navigated: true };
+    }
+    if (message.type === "ZETA_PROFILE_EDITOR_PROBE" && clicked && ++polls >= 3) {
+      return { ok: true, editor: { ...editor(), documentToken: "room-top", revisionToken: `editor-revision-${attempt}` } };
+    }
+    if (message.type === "ZETA_PROFILE_EDITOR_FILL") return { ok: true, applied: true, saved: false };
+  } });
+  const { target: cancelled } = await f.open();
+  clicked = false; polls = 0; // User closed the editor without choosing or saving.
+  const { target } = await f.open();
+  const probes = f.state.sends.filter(item => item.tabId === 20 && item.message.type === "ZETA_PROFILE_NAV_PROBE");
+  assert.equal(probes.length, 2);
+  assert.ok(probes.every(item => item.message.beginOpen === true));
+  const steps = f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_NAV_STEP");
+  assert.deepEqual(steps.map(({ message }) => [message.documentToken, message.actionToken]),
+    [["chooser-frame", "action-token-1"], ["chooser-frame", "action-token-2"]]);
+  await assert.rejects(f.apply(cancelled.token), { code: "EXPIRED" });
+  assert.ok(f.state.sends.every(item => !Object.hasOwn(item.message, "draft")));
+  assert.deepEqual(await f.apply(target.token), { applied: true, saved: false });
+  await assert.rejects(f.apply(target.token), { code: "EXPIRED" });
+  assert.deepEqual(f.state.sends.filter(item => item.message.type === "ZETA_PROFILE_EDITOR_FILL"),
+    [{ tabId: 20, options: undefined, message: { type: "ZETA_PROFILE_EDITOR_FILL",
+      documentToken: "room-top", revisionToken: "editor-revision-2", draft: draft() } }]);
+});
+
+test("a long first scene can replace the scroll control while loading the chooser without another scroll", async () => {
+  let probes = 0, opened = false;
+  const actions = [];
+  const f = fixture({ navigationTimeoutMs: 1000, sendMessage(tabId, message) {
+    if (tabId !== 20) return;
+    if (message.type === "ZETA_PROFILE_EDITOR_PROBE" && opened) return { ok: true, editor: editor() };
+    if (message.type === "ZETA_PROFILE_NAV_PROBE") {
+      const kind = ++probes < 4 ? "scroll-scene" : "edit-profile";
+      return { ok: true, navigation: navigation(kind, probes) };
+    }
+    if (message.type === "ZETA_PROFILE_NAV_STEP") {
+      actions.push(message.actionToken);
+      if (probes === 1) throw new Error("lost scroll acknowledgement");
+      opened = probes === 4;
+      return { ok: true, navigated: true };
+    }
+  } });
+  const { target } = await f.open();
+  assert.equal(target.tabId, 20);
+  assert.deepEqual(actions, ["action-token-1", "action-token-4"]);
+});
+
+test("missing editor after edit or add stops at read-only editor probes even if the chooser replaces its buttons", async () => {
+  for (const kind of ["edit-profile", "add-profile"]) {
+    let probes = 0;
+    const f = fixture({ navigationTimeoutMs: 80, sendMessage(tabId, message) {
+      if (tabId !== 20) return;
+      if (message.type === "ZETA_PROFILE_NAV_PROBE") return { ok: true, navigation: navigation(kind, ++probes) };
+      if (message.type === "ZETA_PROFILE_NAV_STEP") return { ok: true, navigated: true };
+    } });
+    await assert.rejects(f.open(), { code: "NAVIGATION" });
+    assert.equal(probes, 1);
+    const steps = f.state.sends.map(item => item.message.type);
+    assert.equal(steps.filter(type => type === "ZETA_PROFILE_NAV_STEP").length, 1);
+    const afterClick = steps.slice(steps.indexOf("ZETA_PROFILE_NAV_STEP") + 1);
+    assert.ok(afterClick.length && afterClick.every(type => type === "ZETA_PROFILE_EDITOR_PROBE"));
+  }
 });
 
 test("open refuses multiple navigation targets and malformed navigation metadata without clicking", async () => {

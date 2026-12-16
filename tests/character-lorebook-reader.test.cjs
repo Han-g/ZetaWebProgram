@@ -108,11 +108,22 @@ test("standalone book read does not navigate, and an unrelated page is never rea
   assert.deepEqual(standalone.clicks, []); assert.deepEqual(standalone.backs, []);
   for (const scenario of [
     { onClick(win) { win.location.href = profile + "/wrong"; } },
-    { onPause(win) { win.location.href = link(2); } },
-    { onPause(win, listeners) { listeners.get("pointerdown")({ isTrusted: true }); } }
+    { onPause(win) { win.location.href = link(2); } }
   ]) {
     const f = fixture(scenario);
     await assert.rejects(Reader.collect(f.config), /화면이 바뀌었습니다/);
+    assert.deepEqual(f.backs, []); assert.equal(f.listeners.size, 0);
+  }
+});
+test("trusted input and cancelled collection interrupt reading before history.back", async () => {
+  for (const event of ["pointerdown", "keydown", "lock"]) {
+    let active = true;
+    const f = fixture({ onPause(win, listeners) {
+      if (event === "lock") active = false;
+      else listeners.get(event)({ isTrusted: true });
+    } });
+    f.config.active = () => active;
+    await assert.rejects(Reader.collect(f.config), event === "lock" ? /연결이 종료/ : /화면 조작/);
     assert.deepEqual(f.backs, []); assert.equal(f.listeners.size, 0);
   }
 });
@@ -128,6 +139,56 @@ test("wrong origin, foreign profile, and too many links are rejected without nav
 test("a replaced history entry cannot be used to navigate back past the profile", async () => {
   const f = fixture();
   f.win.navigation = { currentEntry: { index: 4 } };
-  await assert.rejects(Reader.collect(f.config), /화면이 바뀌었습니다/);
+  await assert.rejects(Reader.collect(f.config), /1번 설정집.*방문 기록/);
+  assert.deepEqual(f.backs, []);
+});
+
+// Simulate a full history list. After the first card, later pushes overwrite
+// the forward list left by history.back instead of evicting another page.
+function navigationFixture({ count = 1, mutate, onPause } = {}) {
+  let entries, current;
+  const f = fixture({ count, onPause, onClick(win, i) {
+    entries.splice(current.index + 1);
+    if (entries.length === 50) entries.shift();
+    entries.forEach((item, index) => { item.index = index; });
+    current = { key: "book-" + i, url: win.location.href, index: entries.length };
+    entries.push(current);
+    mutate?.(entries, current);
+  } });
+  entries = Array.from({ length: 49 }, (_, index) => ({ key: "earlier-" + index, index, url: profile }));
+  current = { key: "source", url: f.original, index: 49 };
+  entries.push(current);
+  f.win.navigation = { get currentEntry() { return current; }, entries: () => entries.slice() };
+  const back = f.win.history.back;
+  f.win.history.back = () => { current = entries[current.index - 1]; back(); };
+  return f;
+}
+test("a capped index with the exact original profile immediately before each book allows safe return", async () => {
+  const f = navigationFixture({ count: 5 });
+  const result = await Reader.collect(f.config);
+  assert.deepEqual(result.books.map(book => book.url), f.urls);
+  assert.deepEqual(f.backs, f.urls);
+  assert.equal(f.win.navigation.currentEntry.key, "source");
+  assert.equal(f.win.navigation.currentEntry.index, 48);
+  assert.equal(f.win.location.href, f.original);
+});
+test("a replaced book route, changed previous key or URL, or unreadable history prevents back", async () => {
+  for (const mutate of [
+    (entries, current) => { current.key = "source"; },
+    entries => { entries.at(-2).key = "another-profile-entry"; },
+    entries => { entries.at(-2).url = profile; },
+    entries => { entries.at(-1).url = link(2); },
+    entries => { entries.length = 0; }
+  ]) {
+    const f = navigationFixture({ mutate });
+    await assert.rejects(Reader.collect(f.config), /1번 설정집.*방문 기록/);
+    assert.deepEqual(f.backs, []);
+  }
+});
+test("the return entry is checked again if history changes while reading the same URL", async () => {
+  const f = navigationFixture({ onPause(win) {
+    win.navigation.entries().at(-2).key = "unrelated";
+  } });
+  await assert.rejects(Reader.collect(f.config), /방문 기록/);
   assert.deepEqual(f.backs, []);
 });

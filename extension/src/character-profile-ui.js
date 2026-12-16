@@ -68,8 +68,12 @@
     let response;
     try { response = await chrome.runtime.sendMessage(value); }
     catch { throw new Error("확장과 연결하지 못했습니다. 확장을 새로고침했다면 생성 화면도 다시 열어 주세요."); }
-    if (response?.ok !== true) throw new Error(typeof response?.error === "string" && response.error.length <= 400
-      ? response.error : "프로필 편집창을 확인하지 못했습니다. 적용할 제타 플롯이나 채팅 탭을 열고 다시 적용해 주세요.");
+    if (response?.ok !== true) {
+      const error = new Error(typeof response?.error === "string" && response.error.length <= 400
+        ? response.error : "프로필 편집창을 확인하지 못했습니다. 적용할 제타 플롯이나 채팅 탭을 열고 다시 적용해 주세요.");
+      error.code = response?.code;
+      throw error;
+    }
     return response;
   }
 
@@ -105,8 +109,11 @@
       message(problem || "미리보기를 확인하거나 수정한 뒤 ‘제타에 적용’을 누르세요. 제타의 저장·선택 버튼은 직접 눌러야 합니다.", !!problem);
     } catch (error) {
       if (activeJob !== job) return;
-      target = null; ui["profile-target-info"].textContent = "적용할 편집창을 확인하지 못했습니다.";
-      message(errorMessage(error, "열린 프로필을 확인하지 못했습니다."), true);
+      target = null;
+      ui["profile-target-info"].textContent = "";
+      if (error?.code === "TARGET") {
+        message("열린 편집창이 없습니다. 같은 Chrome 창에 제타를 열어 두고 ‘제타에 적용’을 누르면 편집창을 찾아 입력합니다.");
+      } else message(errorMessage(error, "열린 프로필을 확인하지 못했습니다."), true);
     } finally {
       if (activeJob === job) activeJob = null;
       update();
@@ -117,6 +124,7 @@
   for (const key of fields) ui[`prompt-${key}`].addEventListener("input", () => {
     if (!target && !activeJob && !preparedInputs) { update(); return; }
     target = null;
+    ui["profile-target-info"].textContent = "";
     if (activeJob?.kind === "inspect") activeJob = null;
     if (activeJob?.kind === "apply" && activeJob.phase === "opening") activeJob.invalidated = true;
     message(activeJob?.kind === "apply"
@@ -163,7 +171,7 @@
   });
   ui["profile-apply"].addEventListener("click", async () => {
     if (!available || activeJob) return;
-    if (!current()) { target = null; preparedInputs = ""; }
+    if (!current()) { target = null; preparedInputs = ""; ui["profile-target-info"].textContent = ""; }
     let draft;
     try {
       const preservePreview = !ui["profile-preview"].hidden && previewInputs === fingerprint();
@@ -198,7 +206,10 @@
       message(job.source === fingerprint()
         ? "제타 프로필 입력칸에 채웠습니다. 저장·선택 버튼은 누르지 않았습니다. 제타에서 내용을 확인한 뒤 ‘이 프로필 선택하기’ 또는 저장 버튼을 직접 눌러 주세요."
         : "요청 당시 미리보기를 제타 입력칸에 채웠습니다. 그 뒤 바꾼 작성 내용은 적용하지 않았습니다. 제타에서 확인하고 필요하면 ‘제타에 적용’을 다시 눌러 주세요.");
-    } catch (error) { message(errorMessage(error, "프로필 입력을 확인하지 못했습니다. 제타 화면을 확인해 주세요."), true); }
+    } catch (error) {
+      ui["profile-target-info"].textContent = "";
+      message(errorMessage(error, "프로필 입력을 확인하지 못했습니다. 제타 화면을 확인해 주세요."), true);
+    }
     finally { target = null; preparedInputs = ""; activeJob = null; update(); globalThis.ZetaCharacterPromptUI?.queueDraftSave?.(); }
   });
   if (!available) message("프로필 적용 모듈을 불러오지 못했습니다. 확장을 새로고침한 뒤 다시 열어 주세요.", true);

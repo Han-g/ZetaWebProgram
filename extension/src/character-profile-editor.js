@@ -1,13 +1,14 @@
 /* Opens a uniquely identified chat-profile editor and fills its draft. Never saves/selects or sends a message. */
 (function (root, factory) {
   const commonJS = typeof module === "object" && module.exports;
-  const api = factory(commonJS ? require("./character-profile-core.js") : root.ZetaCharacterProfileCore);
+  const api = factory(commonJS ? require("./character-profile-core.js") : root.ZetaCharacterProfileCore,
+    commonJS ? require("./character-screen-reader.js") : root.ZetaCharacterScreenReader);
   if (commonJS) module.exports = api;
   else {
     root.ZetaCharacterProfileEditor = api;
-    if (root.document && root.chrome?.runtime?.id) api.install({ doc: root.document, chromeApi: root.chrome });
+    root.ZetaPrivacyContent?.register(isAllowed => api.install({ isAllowed, doc: root.document, chromeApi: root.chrome }));
   }
-})(typeof globalThis !== "undefined" ? globalThis : this, function (Core) {
+})(typeof globalThis !== "undefined" ? globalThis : this, function (Core, Reader) {
   "use strict";
   const TTL_MS = 120000;
   const EDITORS = new Map([["대화 프로필 편집", "이 프로필 선택하기"], ["새 대화 프로필", "추가하기"]]);
@@ -91,6 +92,45 @@
       .map(id => text(doc.getElementById?.(id))).filter(Boolean).join(" ");
     return (node.getAttribute("aria-label") || labelled || node.getAttribute("title") || text(node)).replace(/\s+/g, " ").trim();
   }
+  // The first scene has a separate chooser in the chat frame. Its personal
+  // cards use exactly the same pencil label as the recommended cards.
+  function chooserControl(node, doc, allowPersonal = false) {
+    for (let current = node; current; current = current.parentElement) {
+      if (!allowPersonal && (current.getAttribute("role") === "group" || current.getAttribute("aria-label") === "My chat profiles")) return false;
+      if (current.isContentEditable || current.getAttribute("data-key")?.startsWith("message-")) return false;
+    }
+    return visible(node, doc);
+  }
+  function chooserAction(doc, chooser) {
+    const enabled = node => {
+      if (!node || node.disabled || node.getAttribute("aria-disabled") === "true") return false;
+      for (let parent = node; parent; parent = parent.parentElement) if (parent.hasAttribute("inert")) return false;
+      return true;
+    };
+    // Count disabled cards too. A temporarily disabled second recommendation
+    // must not cause us to pick the first one on the user's behalf.
+    const controls = [...doc.querySelectorAll("button")].filter(node => chooserControl(node, doc));
+    const pencils = controls.filter(node => accessibleName(node, doc) === "Edit chat profile");
+    const selects = controls.filter(node => text(node) === "선택");
+    const details = controls.filter(node => accessibleName(node, doc) === "Show profile details");
+    if (pencils.length > 1 || selects.length > 1 || details.length > 1) fail("MULTIPLE");
+    const pencil = pencils[0], select = selects[0];
+    if (pencil || select || details.length || controls.some(node => accessibleName(node, doc) === "View image")) {
+      if (!enabled(pencil) || !enabled(select) || pencil === select || pencil.parentElement?.tagName !== "DIV"
+        || !pencil.parentElement.contains(select)) return null;
+      return { kind: "edit-profile", node: pencil, label: "Edit chat profile", chooser, select };
+    }
+    // No recommended card. Only the group's add control opens a blank editor;
+    // the neighbouring saved profile pencils must never be a fallback.
+    const groups = [...doc.querySelectorAll('[role="group"]')].filter(node =>
+      accessibleName(node, doc) === "My chat profiles" && chooserControl(node, doc, true));
+    if (groups.length > 1) fail("MULTIPLE");
+    if (!groups.length) return null;
+    const adds = [...groups[0].querySelectorAll("button")].filter(node =>
+      accessibleName(node, doc) === "대화 프로필 추가" && chooserControl(node, doc, true));
+    if (adds.length > 1) fail("MULTIPLE");
+    return enabled(adds[0]) ? { kind: "add-profile", node: adds[0], label: "대화 프로필 추가", chooser } : null;
+  }
   function findNavigationAction(doc) {
     if (!supportedPage(doc.location.href) || findEditor(doc)) return null;
     const buttons = scope => [...scope.querySelectorAll('button, [role="button"], a[href]')]
@@ -117,6 +157,14 @@
     if (menus.length) return choose(buttons(menus[0]).filter(node => /^대화\s*프로필/.test(accessibleName(node, doc))), "open-profiles");
     // Do not click controls behind an unrelated modal or episode chooser.
     if (dialogs.length) return null;
+    const chooserTitles = [...doc.querySelectorAll('h1, h2, h3, h4, h5, h6, [role="heading"]')]
+      .filter(node => text(node) === "프로필을 선택하세요" && chooserControl(node, doc));
+    if (chooserTitles.length > 1) fail("MULTIPLE");
+    if (chooserTitles.length) return chooserAction(doc, chooserTitles[0]);
+    // A long opening scene mounts its chooser only at the bottom. The reader
+    // requires the first-scene marker, never a normal chat's scroll button.
+    const scroll = Reader?.findFirstSceneScroll?.(doc);
+    if (scroll) return choose([scroll], "scroll-scene");
     const controls = buttons(doc);
     const menu = choose(controls.filter(node => accessibleName(node, doc) === "Open chat menu"), "open-menu");
     if (menu) return menu;
@@ -126,12 +174,16 @@
     if (resume) return resume;
     return choose(controls.filter(node => ["대화 시작하기", "대화하기"].includes(accessibleName(node, doc))), "enter-room");
   }
-  function createController({ doc, now = Date.now, randomUUID = () => globalThis.crypto.randomUUID(),
+  function createController({ doc, isAllowed = () => true, now = Date.now, randomUUID = () => globalThis.crypto.randomUUID(),
     settle = () => new Promise(resolve => setTimeout(resolve, 0)) }) {
     const documentToken = randomUUID();
-    let snapshot = null, filling = false, navigationSnapshot = null;
-    function navigationProbe() {
-      if (filling) return null;
+    let snapshot = null, filling = false, navigationSnapshot = null, disposed = false;
+    function destroy() {
+      disposed = true;
+      snapshot = navigationSnapshot = null;
+    }
+    function navigationProbe(beginOpen = false) {
+      if (disposed || filling) return null;
       const action = findNavigationAction(doc);
       if (!action) { navigationSnapshot = null; return null; }
       const time = now();
@@ -139,7 +191,11 @@
       const refreshUnused = navigationSnapshot && !navigationSnapshot.consumed
         && (navigationSnapshot.label !== action.label || time < navigationSnapshot.createdAt
           || time - navigationSnapshot.createdAt >= TTL_MS);
-      if (!navigationSnapshot || navigationSnapshot.node !== action.node || navigationSnapshot.kind !== action.kind
+      // The editor opens in the top page. Its chooser can survive in the child
+      // frame, so only a new explicit open may re-arm its pencil or add button.
+      const reopenChooser = beginOpen && (action.chooser || action.kind === "scroll-scene") && navigationSnapshot?.consumed;
+      if (!navigationSnapshot || reopenChooser || navigationSnapshot.node !== action.node || navigationSnapshot.kind !== action.kind
+        || (!navigationSnapshot.consumed && (navigationSnapshot.chooser !== action.chooser || navigationSnapshot.select !== action.select))
         || navigationSnapshot.url !== doc.location.href || refreshUnused) {
         navigationSnapshot = { ...action, url: doc.location.href, actionToken: randomUUID(), createdAt: time, consumed: false };
       }
@@ -147,18 +203,19 @@
       return { documentToken, actionToken, kind, label };
     }
     function navigate(message) {
-      if (message.documentToken !== documentToken) return null;
+      if (disposed || message.documentToken !== documentToken) return null;
       const saved = navigationSnapshot;
       if (filling || !saved || saved.consumed || message.actionToken !== saved.actionToken
         || saved.url !== doc.location.href || now() < saved.createdAt || now() - saved.createdAt >= TTL_MS) fail("CHANGED");
       const current = findNavigationAction(doc);
-      if (!current || current.node !== saved.node || current.kind !== saved.kind || current.label !== saved.label) fail("CHANGED");
+      if (!current || current.node !== saved.node || current.kind !== saved.kind || current.label !== saved.label
+        || current.chooser !== saved.chooser || current.select !== saved.select) fail("CHANGED");
       saved.consumed = true;
       try { saved.node.click(); } catch { fail("TARGET"); }
       return { navigated: true };
     }
     function probe() {
-      if (filling) return null;
+      if (disposed || filling) return null;
       snapshot = null;
       const editor = findEditor(doc);
       if (!editor) return null;
@@ -172,7 +229,7 @@
         && editor.nameMaxLength === saved.nameMaxLength && editor.descriptionMaxLength === saved.descriptionMaxLength;
     }
     async function fill(message) {
-      if (message.documentToken !== documentToken) return null;
+      if (disposed || message.documentToken !== documentToken) return null;
       const saved = snapshot;
       snapshot = null;
       if (filling || !saved || message.revisionToken !== saved.revisionToken || doc.location.href !== saved.url
@@ -189,17 +246,21 @@
       filling = true;
       try {
         for (const change of changes) {
+          if (disposed) fail("CHANGED");
           if (!sameEditor(findEditor(doc), saved) || doc.location.href !== saved.url) fail("CHANGED");
           if (saved[change.key].value !== change.old) fail("CHANGED");
           written.push(change);
           setInput(doc, saved[change.key], change.value);
         }
         await settle();
+        if (disposed || !isAllowed()) fail("CHANGED");
         if (!sameEditor(findEditor(doc), saved) || doc.location.href !== saved.url
           || saved.name.value !== (draft.name || saved.nameValue)
           || saved.description.value !== (draft.description || saved.descriptionValue)) fail("APPLY");
         return { applied: true, saved: false };
       } catch (error) {
+        // Do not inspect or mutate the editor again after the extension has locked.
+        if (disposed || !isAllowed()) fail("CHANGED");
         // Restore only our own still-present draft values; never overwrite a subsequent user edit.
         for (const change of written.reverse()) {
           if (saved[change.key].isConnected && saved[change.key].value === change.value && doc.location.href === saved.url) {
@@ -209,12 +270,12 @@
         throw error instanceof ProfileEditorError ? error : new ProfileEditorError("APPLY");
       } finally { filling = false; }
     }
-    return Object.freeze({ probe, fill, navigationProbe, navigate, documentToken });
+    return Object.freeze({ probe, fill, navigationProbe, navigate, documentToken, destroy });
   }
-  function install({ doc, chromeApi }) {
-    const controller = createController({ doc });
-    chromeApi.runtime.onMessage.addListener((message, sender, respond) => {
-      if (sender?.id !== chromeApi.runtime.id || sender.tab) return;
+  function install({ doc, chromeApi, isAllowed = () => true }) {
+    const controller = createController({ doc, isAllowed });
+    function receive(message, sender, respond) {
+      if (!isAllowed() || sender?.id !== chromeApi.runtime.id || sender.tab) return;
       const failure = error => ({ ok: false, code: error instanceof ProfileEditorError ? error.code : "TARGET",
         error: error instanceof ProfileEditorError ? error.message : messages.TARGET });
       if (message?.type === "ZETA_PROFILE_EDITOR_PROBE") {
@@ -222,7 +283,7 @@
         catch (error) { respond(failure(error)); }
       }
       if (message?.type === "ZETA_PROFILE_NAV_PROBE") {
-        try { const navigation = controller.navigationProbe(); if (navigation) respond({ ok: true, navigation }); }
+        try { const navigation = controller.navigationProbe(message.beginOpen === true); if (navigation) respond({ ok: true, navigation }); }
         catch (error) { respond(failure(error)); }
       }
       if (message?.type === "ZETA_PROFILE_NAV_STEP" && message.documentToken === controller.documentToken) {
@@ -233,8 +294,12 @@
         controller.fill(message).then(result => respond({ ok: true, ...result })).catch(error => respond(failure(error)));
         return true;
       }
-    });
-    return controller;
+    }
+    chromeApi.runtime.onMessage.addListener(receive);
+    return Object.freeze({ ...controller, destroy() {
+      controller.destroy();
+      chromeApi.runtime.onMessage.removeListener?.(receive);
+    } });
   }
   return Object.freeze({ createController, findEditor, findNavigationAction, supportedPage, install, ProfileEditorError });
 });

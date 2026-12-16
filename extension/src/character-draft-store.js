@@ -219,7 +219,9 @@
   }
   // Also serialize stores sharing the same storage wrapper when Web Locks are absent (tests/older hosts).
   const fallbackQueues = new WeakMap();
-  function createStore({ storage = globalThis.chrome?.storage?.local, now = Date.now, locks = globalThis.navigator?.locks } = {}) {
+  // Never fall back to unencrypted storage in an extension page, even if a script failed to load.
+  function createStore({ storage = globalThis.chrome?.runtime?.id || globalThis.location?.protocol === "chrome-extension:"
+    ? globalThis.ZetaPrivacyVault?.area : globalThis.chrome?.storage?.local, now = Date.now, locks = globalThis.navigator?.locks } = {}) {
     if (!storage || typeof storage.get !== "function" || typeof storage.set !== "function" || typeof now !== "function") fail("STORAGE");
     function run(action) {
       const guarded = async () => { try { return await action(); } catch (error) { if (error instanceof DraftStoreError) throw error; throw new DraftStoreError("STORAGE"); } };

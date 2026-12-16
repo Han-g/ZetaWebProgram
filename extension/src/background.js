@@ -2,6 +2,8 @@
 // Character setup only. Previous dialogue storage is neither loaded nor migrated.
 importScripts("character-lorebooks.js", "character-import-service.js", "character-prompt-core.js", "character-profile-core.js", "character-profile-service.js");
 
+importScripts("privacy-vault.js");
+
 let characterImporter = null;
 let characterProfileService = null;
 
@@ -22,7 +24,33 @@ function allowedOptionsLauncher(sender) {
     && sender.url === chrome.runtime.getURL("popup.html");
 }
 
+// A content script asks only for a boolean before touching the page. Do not inspect
+// sender.url or query the active tab until the user has unlocked this session.
+async function accessAllowed() {
+  try { return (await globalThis.ZetaPrivacyVault.state()).unlocked === true; }
+  catch { return false; }
+}
+
+let epoch = 0;
+chrome.storage.onChanged?.addListener((changes, area) => {
+  if (!((area === "local" && ("zcaConsentV1" in changes || "zcaVaultV1" in changes))
+    || (area === "session" && "zcaVaultSessionV1" in changes))) return;
+  ++epoch;
+  characterImporter = characterProfileService = null;
+  if (area !== "session" && !(changes.zcaConsentV1?.oldValue === true && changes.zcaConsentV1?.newValue !== true)) return;
+  // No reads of browsing history or tab URLs. Notify even if the popup has closed.
+  chrome.tabs.query({}).then(tabs => Promise.allSettled(tabs
+    .filter(tab => Number.isSafeInteger(tab.id))
+    .map(tab => chrome.tabs.sendMessage(tab.id, { type: "ZCA_ACCESS_CHANGED" })))).catch(() => {});
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type === "ZCA_ACCESS") {
+    if (sender?.id !== chrome.runtime.id) { sendResponse({ ok: false, allowed: false }); return; }
+    const ticket = epoch;
+    accessAllowed().then(allowed => sendResponse({ ok: true, allowed: allowed && ticket === epoch }));
+    return true;
+  }
   // Content scripts from an older installation can remain until the tab reloads.
   // Reject their former routes without reading, changing or deleting old data.
   if (/^ZETA_(?:MEMORY_|HISTORY_|PROBE_)/.test(message?.type || "")) {
@@ -33,6 +61,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     sendResponse({ ok: false, code: "FEATURE_UNAVAILABLE", error: "이전 설정집 연결은 지원하지 않습니다. 제타 탭을 새로고침한 뒤 설정을 다시 불러와 주세요." });
     return;
   }
+  if (!globalThis.ZetaCharacterProfileService.TYPES.includes(message?.type)
+    && !globalThis.ZetaCharacterImportService.TYPES.includes(message?.type)
+    && message?.type !== "ZETA_IMAGE_SETTINGS_OPEN") return;
+  const started = epoch;
+  const deny = () => sendResponse({ ok: false, code: "LOCKED", error: "확장 아이콘에서 개인정보 안내를 확인하고 잠금을 해제해 주세요." });
+  accessAllowed().then(allowed => {
+    if (!allowed || epoch !== started) return deny();
+    processRequest(message, sender, result => {
+      if (epoch !== started) deny();
+      else sendResponse(result);
+    });
+  }).catch(deny);
+  return true;
+});
+
+function processRequest(message, sender, sendResponse) {
   if (globalThis.ZetaCharacterProfileService?.TYPES.includes(message?.type)) {
     try {
       characterProfileService ??= globalThis.ZetaCharacterProfileService.createService({ chromeApi: chrome });
@@ -43,7 +87,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (globalThis.ZetaCharacterImportService.TYPES.includes(message?.type)) {
     try {
-      characterImporter ??= globalThis.ZetaCharacterImportService.createService({ chromeApi: chrome });
+      characterImporter ??= globalThis.ZetaCharacterImportService.createService({
+        chromeApi: { runtime: chrome.runtime, tabs: chrome.tabs, storage: { session: globalThis.ZetaPrivacyVault.sessionArea } }
+      });
       characterImporter.handle(message, sender).then(result => sendResponse({ ok: true, ...result }))
         .catch(error => { const safe = globalThis.ZetaCharacterImportService.safeError(error); sendResponse({ ok: false, code: safe.code, error: safe.message }); });
     } catch { sendResponse({ ok: false, error: "설정 정보 전달을 시작하지 못했습니다. 확장을 새로고침해 주세요." }); }
@@ -61,4 +107,4 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(() => sendResponse({ ok: false, error: "확장 설정 화면을 열지 못했습니다." }));
     return true;
   }
-});
+}

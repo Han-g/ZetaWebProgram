@@ -5,9 +5,97 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>캐릭터 만들기 · ZetaCharacterAssistant</title>
   <link rel="stylesheet" href="options.css">
+  <link rel="stylesheet" href="privacy.css">
 </head>
 <body>
-  <main class="page">
+  <div id="privacy-gate" class="privacy">
+    <p class="eyebrow">ZetaCharacterAssistant</p>
+    <h1 id="privacy-heading" tabindex="-1">보호 상태 확인 중…</h1>
+    <div id="privacy-notice" hidden>
+      <p>대화용 캐릭터 프로필을 작성하려면 다음 자료를 사용합니다.</p>
+      <ul>
+        <li>잠금을 풀면 제타 방과 내부 화면 주소를 대조합니다. 설정을 불러올 때 에피소드·프로필·설정집과 출처를 읽습니다.</li>
+        <li>작성한 내용, 붙여 넣은 AI 결과와 참고 자료는 이 기기에 암호화해 저장합니다. 이미지 표시 시 제타 서버에 접속합니다.</li>
+        <li>적용하면 제타 편집창에 이름과 설명을 채웁니다. 채팅 내역을 수집하거나 외부 AI에 직접 전송하지 않습니다.</li>
+      </ul>
+      <p>거절하면 작동하지 않습니다. 나중에 ‘개인정보 관리’에서 철회하거나 저장 자료를 삭제할 수 있습니다.</p>
+      <button type="button" class="primary" id="privacy-accept">동의하고 계속</button>
+      <button type="button" class="secondary" id="privacy-decline">동의하지 않음</button>
+    </div>
+    <div id="privacy-declined" hidden>
+      <p>주소 확인과 자료 처리를 시작하지 않았습니다. 이 창을 닫거나 안내를 다시 볼 수 있습니다.</p>
+      <button type="button" class="secondary" id="privacy-return">안내 다시 보기</button>
+    </div>
+    <form id="privacy-form" hidden autocomplete="off">
+      <p id="privacy-intro"></p>
+      <p id="privacy-legacy" hidden>이전 버전에서 저장한 초안과 참고 자료가 있습니다. 암호를 설정하면 해당 자료도 암호화해 보관합니다.</p>
+      <label for="privacy-pass">이 기기에서 사용할 암호</label>
+      <input id="privacy-pass" type="password" autocomplete="off" required maxlength="1024" spellcheck="false">
+      <div id="privacy-confirm-wrap" hidden>
+        <label for="privacy-confirm">암호 확인</label>
+        <input id="privacy-confirm" type="password" autocomplete="off" maxlength="1024" spellcheck="false">
+      </div>
+      <button class="primary" id="privacy-submit" type="submit">잠금 해제</button>
+    </form>
+    <button type="button" class="privacy-help" id="privacy-forgot" hidden>암호를 잊으셨나요?</button>
+    <div id="privacy-recovery" hidden>
+      <div id="privacy-recovery-form"></div>
+      <p id="privacy-no-code" hidden>발급된 복구 코드가 없습니다. 기존 암호를 찾지 못하면 보관함을 비우고 다시 시작할 수 있습니다.</p>
+      <button type="button" class="privacy-help" id="privacy-start-reset">보관함 초기화</button>
+      <div class="privacy-box" id="privacy-reset-box" hidden>
+        <p>이 기기의 초안, AI 결과, 백업, 참고 설정과 복구 코드를 영구 삭제하고 동의를 철회합니다. 다운로드 파일과 제타에 저장한 내용은 유지됩니다.</p>
+        <label for="privacy-reset-confirm">삭제하려면 ‘초기화’를 입력하세요.</label>
+        <input id="privacy-reset-confirm" type="text" autocomplete="off" spellcheck="false" maxlength="10">
+        <button type="button" class="primary" id="privacy-reset">자료 삭제 후 초기화</button>
+      </div>
+      <button type="button" class="secondary" id="privacy-back">잠금 화면으로 돌아가기</button>
+    </div>
+    <p id="privacy-status" role="status" aria-live="polite"></p>
+    <div id="privacy-locked-actions" hidden></div>
+    <div class="privacy-link"><a href="https://app.notion.com/p/43519d425bbf81b3a225ebf252bfdf5a" target="_blank" rel="noopener noreferrer">개인정보처리방침 ↗</a></div>
+  </div>
+  <details class="privacy-controls privacy" id="privacy-controls" hidden>
+    <summary>개인정보 관리</summary>
+    <p>잠그거나 동의를 철회하면 열려 있는 모든 작업창이 잠깁니다. 다른 창의 변경 사항을 먼저 저장하세요.</p>
+    <div class="privacy-buttons">
+      <button type="button" class="secondary" id="privacy-change" hidden>암호 변경</button>
+      <button type="button" class="secondary" id="privacy-issue" hidden>복구 코드 발급</button>
+      <button type="button" class="secondary" id="privacy-lock">잠그기</button>
+      <button type="button" class="secondary" id="privacy-withdraw">동의 철회</button>
+      <button type="button" class="secondary" id="privacy-erase">저장 자료 삭제</button>
+    </div>
+    <div id="privacy-tool-slot"></div>
+    <div id="privacy-tools">
+      <form id="privacy-credential" class="privacy-box" hidden autocomplete="off">
+        <p id="privacy-instructions"></p>
+        <div id="privacy-proof-wrap">
+          <label id="privacy-proof-label" for="privacy-proof">현재 암호</label>
+          <input id="privacy-proof" type="password" maxlength="1024" required autocomplete="off" spellcheck="false">
+        </div>
+        <div id="privacy-new-wrap">
+          <label for="privacy-new">새 암호</label>
+          <input id="privacy-new" type="password" maxlength="1024" required autocomplete="off" spellcheck="false">
+          <label for="privacy-again">새 암호 확인</label>
+          <input id="privacy-again" type="password" maxlength="1024" required autocomplete="off" spellcheck="false">
+        </div>
+        <button type="submit" class="primary" id="privacy-save-key">암호 변경</button>
+      </form>
+      <div id="privacy-code-box" class="privacy-box" hidden>
+        <p>이 화면에서만 볼 수 있습니다. 코드를 별도로 보관하고 다른 사람에게 알려 주지 마세요.</p>
+        <code id="privacy-code" tabindex="0"></code>
+        <p>코드를 선택한 뒤 복사하세요. 복사한 코드는 클립보드에 남을 수 있습니다.</p>
+      </div>
+      <button type="button" class="secondary" id="privacy-close-tools" hidden>취소</button>
+    </div>
+    <div id="privacy-warning" hidden>
+      <p id="privacy-question"></p>
+      <button type="button" id="privacy-cancel" class="secondary">취소</button>
+      <button type="button" id="privacy-proceed" class="primary">확인</button>
+    </div>
+    <p id="privacy-action-status" role="alert"></p>
+    <div id="privacy-policy-link" class="privacy-link"><a href="https://app.notion.com/p/43519d425bbf81b3a225ebf252bfdf5a" target="_blank" rel="noopener noreferrer">개인정보처리방침 ↗</a></div>
+  </details>
+  <main class="page" id="privacy-workspace" hidden>
     <header class="page-header">
       <p class="eyebrow">ZetaCharacterAssistant</p>
       <div class="workspace-heading">
@@ -19,7 +107,7 @@
       <p id="character-draft-status" class="hint" role="status" aria-live="polite">초안 확인 중…</p>
       <details class="compact-help">
         <summary>저장·복원 안내</summary>
-        <p>AI 결과·캐릭터 입력·프롬프트는 이 브라우저에 자동 저장합니다. 다시 열면 마지막 작업을 복원합니다. 이미지 파일과 여러 장의 선택 상태는 저장하지 않습니다.</p>
+        <p>AI 결과·캐릭터 입력·프롬프트는 이 브라우저에 암호화해 자동 저장합니다. 잠금을 풀면 작업을 복원합니다. 이미지 파일과 여러 장의 선택 상태는 저장하지 않습니다. 복사한 내용과 다운로드 파일은 암호화되지 않습니다.</p>
       </details>
     </header>
     <nav class="workspace-tabs" role="tablist" aria-label="캐릭터 작업">
@@ -393,12 +481,13 @@
         </div>
         <div id="workspace-profile" class="card reference-settings" data-workspace-panel="profile" role="tabpanel" aria-labelledby="workspace-tab-profile" hidden>
           <h3 id="profile-apply-heading">제타에 적용</h3>
-          <p class="hint">같은 Chrome 창에 적용할 제타 플롯이나 채팅을 열어 두세요. 적용을 누르면 대화 프로필 편집창까지 열어 입력합니다.</p>
-          <details class="compact-help"><summary>적용할 내용·이동 경로</summary><p>이름·역할·성격·관계와 외형만 반영합니다. 장면·구도와 유지 조건은 이미지용으로 남겨 둡니다. 플롯에서는 이어서 대화하기 또는 대화 시작하기, 채팅에서는 메뉴 → 대화 프로필 → 편집 순서로 이동합니다. 여러 탭이나 프로필 중 대상을 특정할 수 없으면 직접 선택하도록 안내합니다. 최종 저장·선택은 제타에서 직접 눌러 주세요.</p></details>
+          <p class="hint">같은 Chrome 창에 제타를 열어 두세요. ‘제타에 적용’은 편집창을 열어 입력하고, ‘적용 대상 확인’은 열린 편집창만 확인합니다.</p>
+          <details class="compact-help"><summary>적용할 내용·이동 경로</summary><p>첫 프로필 선택 화면에서는 추천 카드가 하나면 연필을, 추천 카드가 없으면 ‘대화 프로필 추가’를 엽니다. 카드가 여러 개면 원하는 카드의 연필을 먼저 누르세요. 채팅 중에는 메뉴 → 대화 프로필 → 편집으로 이동합니다. 이름·역할·성격·관계와 외형만 입력합니다. 장면·구도와 유지 조건은 이미지용으로 남겨 둡니다. 저장·선택은 제타에서 직접 해 주세요.</p></details>
           <div class="actions">
             <button id="profile-apply" class="primary" type="button" disabled>제타에 적용</button>
             <button id="profile-prepare" class="secondary" type="button">적용 대상 확인</button>
           </div>
+          <p id="profile-apply-status" class="hint" role="status" aria-live="polite"></p>
           <div id="profile-preview" hidden>
             <p id="profile-target-info" class="hint"></p>
             <label for="profile-draft-name">적용할 이름</label>
@@ -408,7 +497,6 @@
             <p id="profile-draft-count" class="hint"></p>
             <p class="hint">빈 칸은 기존 값을 유지합니다. 입력칸을 채운 뒤 제타의 ‘이 프로필 선택하기’는 직접 눌러 주세요.</p>
           </div>
-          <p id="profile-apply-status" class="hint" role="status" aria-live="polite"></p>
         </div>
         <div id="workspace-recommendation" class="card recommendation-settings" data-workspace-panel="character" role="tabpanel" aria-labelledby="workspace-tab-character" hidden>
           <h3 id="recommendation-heading">이미지에 반영할 외형·성격·능력</h3>
@@ -478,6 +566,7 @@
 
     <footer>외부 AI에 직접 붙여 넣기 전에 요청문과 첨부할 자료를 확인하세요.</footer>
   </main>
+  <template id="private-scripts">
   <script src="src/profile-image-data.js"></script>
   <script src="src/profile-image-loader.js"></script>
   <script src="src/profile-image-clipboard.js"></script>
@@ -499,5 +588,8 @@
   <script src="src/character-profile-ui.js"></script>
   <script src="src/character-import-client.js"></script>
   <script src="src/field-clear-ui.js"></script>
+  </template>
+  <script src="src/privacy-vault.js"></script>
+  <script src="src/privacy-ui.js"></script>
 </body>
 </html>

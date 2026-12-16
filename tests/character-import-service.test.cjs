@@ -128,6 +128,19 @@ test("public source settings move to a fresh options tab without putting source 
   assert.ok(state.writeKeys.every(key => key === Core.STORAGE_KEY));
   await assert.rejects(take(), error => error.code === "EXPIRED");
 });
+test("the popup does not misreport a general collection failure as a missing episode", async () => {
+  const f = fixture({ sendMessage: async (_id, message) => message.type === "ZETA_CHARACTER_COLLECT"
+    ? { ok: false, error: "private response from page" } : { ok: true, sourceUrl: profile } });
+  await assert.rejects(f.service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender), error => {
+    const safe = Core.safeError(error);
+    assert.equal(safe.code, "COLLECT");
+    assert.match(safe.message, /제타 화면.*설정 불러오기/);
+    assert.doesNotMatch(safe.message, /에피소드를 읽지 못했습니다|private response/);
+    return true;
+  });
+  assert.deepEqual(f.state.created, []);
+});
+
 test("popup collection uses active-tab id and top-frame URL replies without tabs URL permission", async () => {
   const { service, state, take } = fixture();
   await service.handle({ type: "ZETA_CHARACTER_IMPORT_ACTIVE" }, popupSender);

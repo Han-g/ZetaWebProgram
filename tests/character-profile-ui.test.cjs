@@ -48,6 +48,38 @@ function setup(overrides = {}) {
   return { el, state, fire, prepare, profileUI: context.ZetaCharacterProfileUI };
 }
 
+test("an empty editor check leads to one explicit open and fill with the edited preview", async () => {
+  const h = setup({ sendMessage(message) {
+    if (message.type === "ZETA_PROFILE_EDITOR_INSPECT") return { ok: false, code: "TARGET", error: "아직 열린 창 없음" };
+    if (message.type === "ZETA_PROFILE_EDITOR_OPEN") return { ok: true, target: destination() };
+    return { ok: true, applied: true, saved: false };
+  } });
+  await h.prepare();
+  assert.deepEqual(h.state.messages.map(m => m.type), ["ZETA_PROFILE_EDITOR_INSPECT"]);
+  assert.equal(h.el["profile-target-info"].textContent, "");
+  assert.match(h.el["profile-apply-status"].textContent, /열린 편집창이 없습니다.*제타에 적용/);
+  assert.equal(h.el["profile-apply-status"].classes.has("error"), false);
+  h.fire("profile-draft-description", "input", "가".repeat(857));
+  h.fire("profile-apply", "click"); await settle();
+  assert.deepEqual(h.state.messages.map(m => m.type), [
+    "ZETA_PROFILE_EDITOR_INSPECT", "ZETA_PROFILE_EDITOR_OPEN", "ZETA_PROFILE_EDITOR_APPLY"
+  ]);
+  assert.deepEqual(h.state.messages[2].draft, { name: "서린", description: "가".repeat(857) });
+  assert.match(h.el["profile-apply-status"].textContent, /입력칸에 채웠습니다/);
+  assert.match(h.el["profile-target-info"].textContent, /기존 설명 125자/);
+});
+
+test("ambiguity stops before fill and removes stale preview target information", async () => {
+  const h = setup({ sendMessage: () => ({ ok: false, code: "MULTIPLE", error: "원하는 카드의 연필을 눌러 주세요." }) });
+  h.fire("prompt-target", "input", "이름: 서린");
+  h.el["profile-target-info"].textContent = "이전 대상";
+  h.fire("profile-apply", "click"); await settle();
+  assert.equal(h.el["profile-target-info"].textContent, "");
+  assert.equal(h.el["profile-apply-status"].classes.has("error"), true);
+  assert.match(h.el["profile-apply-status"].textContent, /연필/);
+  assert.deepEqual(h.state.messages.map(m => m.type), ["ZETA_PROFILE_EDITOR_OPEN"]);
+});
+
 test("prepare is read-only and applying sends only the editable draft without saving", async () => {
   const { el, state, fire, prepare } = setup();
   await prepare();

@@ -8,7 +8,7 @@ const { webcrypto } = require("node:crypto");
 const id = "abcdefghijklmnopabcdefghijklmnop";
 const profile = "https://zeta-ai.io/ko/plots/example/profile";
 const popup = { id, url: `chrome-extension://${id}/popup.html`, frameId: 0 };
-function fixture() {
+function fixture(unlocked = true) {
   let listener;
   const state = { reads: [], writes: [], removals: [], calls: [], created: [], network: 0,
     local: { "zetaProbe.roomMemory.v1": { rooms: [{ memories: [{ id: "keep", text: "고정 설정", pinned: true, reviewStatus: "accepted" }] }] } }, session: {} };
@@ -32,10 +32,12 @@ function fixture() {
       async create(options) { state.created.push(structuredClone(options)); return { id: 100 }; }
     }
   };
-  const scope = vm.createContext({ chrome, URL, TextEncoder, crypto: webcrypto, setTimeout, clearTimeout,
+  const scope = vm.createContext({ chrome, URL, TextEncoder, TextDecoder, crypto: webcrypto, setTimeout, clearTimeout,
     fetch() { state.network++; throw new Error("No implicit API calls"); } });
   scope.importScripts = (...names) => names.forEach(name => vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src", name), "utf8"), scope));
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/src/background.js"), "utf8"), scope);
+  // Isolate the worker routing tests from the password and encryption tests.
+  scope.ZetaPrivacyVault = { state: async () => ({ consented: unlocked, unlocked }), sessionArea: chrome.storage.session };
   return { state, before, context, send(message, sender = popup) {
     return new Promise(resolve => {
       let sent = false;
@@ -44,6 +46,17 @@ function fixture() {
     });
   } };
 }
+
+test("locked worker denies all live routes before touching a site or handing off a record", async () => {
+  const f = fixture(false);
+  const blind = { id, get url() { throw Error("must not read URL while locked"); } };
+  assert.deepEqual(await f.send({ type: "ZCA_ACCESS" }, blind), { ok: true, allowed: false });
+  for (const type of ["ZETA_CHARACTER_IMPORT_ACTIVE","ZETA_CHARACTER_CONTEXT_OPEN","ZETA_CHARACTER_CONTEXT_TAKE",
+    "ZETA_PROFILE_EDITOR_INSPECT","ZETA_PROFILE_EDITOR_OPEN","ZETA_PROFILE_EDITOR_APPLY","ZETA_IMAGE_SETTINGS_OPEN"]) {
+    assert.equal((await f.send({type}, blind))?.code, "LOCKED", type);
+  }
+  assert.deepEqual([f.state.calls,f.state.created,f.state.reads,f.state.writes], [[],[],[],[]]);
+});
 
 test("startup and retired dialogue routes never read, migrate, overwrite or delete saved memories", async () => {
   const f = fixture();

@@ -1639,7 +1639,12 @@
     queueDraftSave();
     return true;
   }
-  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, queueDraftSave, flushDraft, clearOutput, canClearOutput,
+  async function saveBeforeLock() {
+    if (draftSaving) await draftSaving;
+    if (draftChanged && !await flushDraft()) return false;
+    return !draftBlocked && !draftChanged;
+  }
+  globalThis.ZetaCharacterPromptUI = Object.freeze({ importContext, queueDraftSave, flushDraft, saveBeforeLock, clearOutput, canClearOutput,
     getFields() { requireTraits(); return values(); } });
 
   if (DraftStore?.createStore) {

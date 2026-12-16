@@ -96,19 +96,36 @@
     });
     return cards.length === 1 ? cards[0] : null;
   }
+  // Pushing a new page can evict the oldest entry. The profile then moves one
+  // slot left, so the new book's index can equal the profile's original index.
+  // Never accept that case on the URL or index alone. A replace can look alike.
+  function canReturn(navigation, original, before, opened) {
+    if (!navigation) return !original;
+    const current = navigation.currentEntry;
+    if (!original || !current || !(original.index >= 0 && current.index > 0)) return false;
+    if (!original.key || typeof navigation.entries !== "function") {
+      return current.index === original.index + 1;
+    }
+    if (!current.key || current.key === original.key || current.url !== opened) return false;
+    const previous = navigation.entries()[current.index - 1];
+    return previous?.key === original.key && previous.url === before;
+  }
   async function collect({ doc, win, sources, active, now = Date.now, pause = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
     const before = win.location.href, start = pageIdentity(before);
     const books = [], failures = [];
-    const changed = () => { throw new Error("설정집을 읽는 동안 화면이 바뀌었습니다. 현재 화면에서 다시 불러와 주세요."); };
-    if (!start || start.sourceUrl !== sources[0]?.url || win !== win.top) changed();
+    const changed = reason => { throw new Error(`설정집을 읽는 동안 화면이 바뀌었습니다. ${reason} 작품 프로필에서 다시 불러와 주세요.`); };
+    if (!start || start.sourceUrl !== sources[0]?.url || win !== win.top) changed("처음 연 페이지와 일치하지 않습니다.");
     const urls = start.kind === "profile" ? sources.slice(1).map(item => item.url) : [start.sourceUrl];
     if (urls.length > MAX_BOOKS || urls.some(url => {
       const book = pageIdentity(url);
       return book?.kind !== "lorebook" || book.origin !== start.origin || book.sourceUrl !== url;
-    })) changed();
+    })) changed("연결된 설정집 목록을 확인할 수 없습니다.");
     let interrupted = false;
-    const interrupt = event => { if (event.isTrusted) interrupted = true; };
-    const check = () => { if (!active() || interrupted) changed(); };
+    const interrupt = event => { if (active() && event.isTrusted) interrupted = true; };
+    const check = () => {
+      if (!active()) throw new Error("확장 프로그램 연결이 종료되어 설정집 읽기를 중단했습니다.");
+      if (interrupted) throw new Error("화면 조작이 감지되어 설정집 읽기를 중단했습니다. 작품 프로필에서 다시 불러와 주세요.");
+    };
     const until = async (deadline, sample) => {
       do {
         check();
@@ -124,41 +141,48 @@
     win.addEventListener("keydown", interrupt, true);
     try {
       for (const [i, url] of urls.entries()) {
+        const step = `${i + 1}번 설정집`;
+        const historyError = () => {
+          throw new Error(`${step}에서 원래 작품으로 돌아갈 방문 기록을 확인하지 못했습니다. 새 탭에서 작품 프로필을 열고 다시 불러와 주세요.`);
+        };
         check();
-        if (win.location.href !== before) changed();
+        if (win.location.href !== before) changed(`${step}을 열기 전 주소가 달라졌습니다.`);
         const limit = Math.min(deadline, now() + 5000);
-        let cardText = "", entered = false;
+        let cardText = "", entered = false, original;
         if (now() >= limit) { failures.push(`${i + 1}번 시간 초과`); continue; }
         if (start.kind === "profile") {
           const card = await until(Math.min(limit, now() + 2000), () => {
-            if (win.location.href !== before) changed();
+            if (win.location.href !== before) changed(`${step} 카드를 찾는 중 주소가 달라졌습니다.`);
             return findCard(doc, before, url);
           });
+          check();
           if (!card || !win.history?.back || !(cardText = clean(card.innerText))) {
             failures.push(`${i + 1}번 카드 미확인`); continue;
           }
           check();
-          if (win.location.href !== before || card !== findCard(doc, before, url)) changed();
+          if (win.location.href !== before || card !== findCard(doc, before, url)) changed(`${step} 카드가 교체됐습니다.`);
           // Allow the SPA's own click handler but cancel any remaining browser
           // default. A full document navigation would destroy the handoff.
-          const originalIndex = win.navigation?.currentEntry?.index;
+          const entry = win.navigation?.currentEntry;
+          if (win.navigation && !(entry?.index >= 0)) historyError();
+          if (entry) original = { index: entry.index, key: entry.key };
           const guard = event => { if (event.target === card) event.preventDefault(); };
           win.addEventListener("click", guard);
           try { card.click(); } finally { win.removeEventListener("click", guard); }
           entered = await until(limit, () => {
             if (win.location.href === before) return false;
-            if (pageIdentity(win.location.href)?.sourceUrl !== url) changed();
+            if (pageIdentity(win.location.href)?.sourceUrl !== url) changed(`${step} 링크와 다른 페이지가 열렸습니다.`);
             return true;
           });
+          check();
           if (!entered) { failures.push(`${i + 1}번 이동 실패`); continue; }
-          // A replacement route has no corresponding profile entry to go back to.
-          if (originalIndex >= 0 && win.navigation?.currentEntry?.index !== originalIndex + 1) changed();
+          if (!canReturn(win.navigation, original, before, win.location.href)) historyError();
         }
         const opened = win.location.href;
         let previous, book, reason = "본문 미확인";
         try {
           book = await until(limit, () => {
-            if (win.location.href !== opened) changed();
+            if (win.location.href !== opened) changed(`${step} 본문 주소가 달라졌습니다.`);
             const current = readDocument(doc, opened, cardText);
             if (current && current.title === previous?.title && current.text === previous.text) return current;
             previous = current; return null;
@@ -168,22 +192,26 @@
           reason = error.message;
         } finally {
           check();
-          if (win.location.href !== opened) changed();
+          if (win.location.href !== opened) changed(`${step} 본문 주소가 달라졌습니다.`);
           if (entered) {
+            // The SPA may have added a same-URL entry while rendering the body.
+            if (!canReturn(win.navigation, original, before, opened)) historyError();
             win.history.back();
             const restored = await until(now() + 3000, () => {
               if (win.location.href === opened) return false;
-              if (win.location.href !== before) changed();
+              if (win.location.href !== before) changed(`${step}에서 다른 페이지로 돌아왔습니다.`);
+              if (original?.key && win.navigation?.currentEntry?.key !== original.key) historyError();
               return findCard(doc, before, url);
             });
-            if (!restored && win.location.href !== before) changed();
+            check();
+            if (!restored && win.location.href !== before) changed(`${step}에서 원래 화면으로 돌아오지 못했습니다.`);
           }
         }
         if (book) books.push(book);
         else failures.push(`${i + 1}번 ${reason}`);
       }
       check();
-      if (win.location.href !== before) changed();
+      if (win.location.href !== before) changed("처음 연 페이지로 돌아오지 못했습니다.");
       return { books, failures };
     } finally {
       win.removeEventListener("pointerdown", interrupt, true);

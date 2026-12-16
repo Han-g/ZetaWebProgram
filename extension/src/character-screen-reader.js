@@ -311,13 +311,38 @@
     return [...scope.querySelectorAll("button")].filter(node => recommendedVisible(node, doc)
       && recommendedControlName(node, doc) === label);
   }
+  function chooserHeadings(doc) {
+    return [...doc.querySelectorAll(HEADINGS)].filter(node => recommendedVisible(node, doc)
+      && clean(node.textContent).replace(/\s+/g, " ") === PROFILE_CHOOSER_TITLE);
+  }
+  // The first scene and an ordinary chat share a scroll control. Only the
+  // former has the skip action. Never click skip, a profile, or a message.
+  function findFirstSceneScroll(doc) {
+    if (!doc?.querySelectorAll) return null;
+    let url;
+    try { url = new URL(doc.location?.href); } catch { return null; }
+    const trusted = value => value.protocol === "https:" && !value.username && !value.password && !value.port
+      && (value.hostname === "zeta-ai.io" || value.hostname.endsWith(".zeta-ai.io"));
+    if (url.origin === "https://frame.pingpong.ai") {
+      if (url.username || url.password || !/^\/v[12]\/index\.html$/.test(url.pathname)
+        || !/^zeta-scene-/.test(doc.defaultView?.name || "")) return null;
+      const host = new URLSearchParams(url.hash.slice(1)).get("host");
+      try { if (host !== null && !trusted(new URL(host))) return null; } catch { return null; }
+    } else if (!trusted(url) || !/^\/(?:[a-z]{2}(?:-[A-Za-z]{2})?\/)?rooms\/[\w-]+\/?$/.test(url.pathname)) return null;
+    if (chooserHeadings(doc).length || [...doc.querySelectorAll('[role="dialog"], dialog')].some(node => recommendedVisible(node, doc))) return null;
+    const scrolls = recommendedButtons(doc, doc, "Scroll to latest messages");
+    if (scrolls.length !== 1 || recommendedButtons(doc, doc, "첫 장면 없이 시작").length !== 1) return null;
+    const scroll = scrolls[0];
+    return !scroll.disabled && scroll.getAttribute?.("aria-disabled") !== "true"
+      && typeof scroll.click === "function" ? scroll : null;
+  }
   function recommendedCards(doc) {
     if (!doc?.querySelectorAll) return null;
-    const headings = [...doc.querySelectorAll(HEADINGS)].filter(node => recommendedVisible(node, doc)
-      && clean(node.textContent).replace(/\s+/g, " ") === PROFILE_CHOOSER_TITLE);
+    const headings = chooserHeadings(doc);
     if (!headings.length) return null;
     if (headings.length !== 1) throw new Error("추천 대화 프로필 선택 화면이 여러 개입니다. 현재 화면 하나에서 다시 불러와 주세요.");
-    const details = recommendedButtons(doc, doc, "Show profile details");
+    const details = recommendedButtons(doc, doc, "Show profile details")
+      .filter(button => !button.closest?.('[role="group"][aria-label="My chat profiles"]'));
     if (!details.length) return null;
     const cards = details.map(button => {
       for (let scope = button.parentElement; scope && scope !== doc.body; scope = scope.parentElement) {
@@ -367,9 +392,21 @@
   function recommendedExpanded(card, doc) {
     const state = card.button.getAttribute?.("aria-expanded");
     if (state === "false") return false;
-    // Observed collapsed cards contain only the name and short role. Opening
-    // details adds a separate description; the button's aria-label stays the same.
-    return recommendedCardLines(card, doc).length > 2;
+    const lines = recommendedCardLines(card, doc);
+    if (lines.length > 2 || state === "true") return true;
+    // A description is optional. Zeta also shows just the name and role when
+    // collapsed, but expanding replaces the heading and image control with
+    // adjacent name/role spans in a vertical column. Never infer this from
+    // the two text lines alone.
+    if (lines.length !== 2 || recommendedButtons(card.root, doc, "View image").length
+      || [...card.root.querySelectorAll(HEADINGS)].some(node => recommendedVisible(node, doc))) return false;
+    return [...card.root.querySelectorAll("span + span")].some(role => {
+      const name = role.previousElementSibling;
+      const layout = doc.defaultView?.getComputedStyle?.(role.parentElement);
+      return layout?.display === "flex" && layout.flexDirection === "column"
+        && recommendedVisible(name, doc) && recommendedVisible(role, doc)
+        && clean(name.textContent) === lines[0] && clean(role.textContent) === lines[1];
+    });
   }
   function readRecommendedProfiles(doc) {
     const cards = recommendedCards(doc);
@@ -379,22 +416,55 @@
         throw new Error("접힌 추천 대화 프로필이 있습니다. 모든 상세 내용을 펼친 뒤 다시 불러와 주세요. 일부 프로필만 가져오지 않았습니다.");
       }
       const [name, role, ...description] = recommendedCardLines(card, doc);
-      return `[추천 대화 프로필 ${index + 1}]\n이름: ${name}\n기본 역할: ${role}\n설명:\n${description.join("\n")}`;
+      const summary = `[추천 대화 프로필 ${index + 1}]\n이름: ${name}\n기본 역할: ${role}`;
+      return description.length ? `${summary}\n설명:\n${description.join("\n")}` : summary;
     });
     const text = sections.join("\n\n");
     if (text.length > MAX_SOURCE_CHARS) throw new RangeError("추천 대화 프로필의 합계가 40,000자를 초과했습니다. 일부 프로필을 제외하거나 내용을 잘라내지 않았습니다.");
     return { text, count: cards.length };
   }
   async function prepareRecommendedProfiles(doc, { isCurrent = () => true } = {}) {
-    if (!isCurrent()) throw new Error("추천 대화 프로필 읽기가 취소되었습니다.");
-    const initial = recommendedCards(doc);
-    if (!initial) return null;
     const location = doc.location?.href;
+    const assertActive = () => {
+      if (!isCurrent() || doc.location?.href !== location) throw new Error("추천 대화 프로필 읽기가 취소되었습니다.");
+    };
+    assertActive();
+    const scroll = findFirstSceneScroll(doc);
+    if (scroll) {
+      // Scroll only once. An unfinished opening scene must not be mistaken
+      // for a plot with no recommended profiles or an ordinary active chat.
+      assertActive();
+      scroll.click();
+      for (let attempt = 0; attempt < 50; attempt++) {
+        assertActive();
+        if (chooserHeadings(doc).length) break;
+        await new Promise(resolve => setTimeout(resolve, 60));
+      }
+      assertActive();
+      if (!chooserHeadings(doc).length) throw new Error("첫 장면 아래의 프로필 선택창이 아직 보이지 않습니다.");
+    }
+    let initial = recommendedCards(doc);
+    if (!initial) return null; // The bridge polls while a frame/chooser is mounting.
     const identity = cards => cards.map(card => recommendedCardLines(card, doc).slice(0, 2).join("\n")).sort().join("\n\n");
+    // React can mount the remaining cards after the first card becomes visible.
+    // A changed set must settle before any detail toggles are touched.
+    let signature = identity(initial);
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 120));
+      assertActive();
+      const next = recommendedCards(doc);
+      if (!next) return null;
+      const nextSignature = identity(next);
+      initial = next;
+      if (signature === nextSignature) break;
+      if (attempt === 5) throw new Error("추천 대화 프로필 목록이 계속 바뀌고 있습니다.");
+      signature = nextSignature;
+    }
     const stamp = identity(initial), clicked = new Set();
     const current = () => {
+      if (!isCurrent()) throw new Error("추천 대화 프로필 읽기가 취소되었습니다. 화면이나 목록을 확인하고 다시 불러와 주세요.");
       const cards = recommendedCards(doc);
-      if (!isCurrent() || doc.location?.href !== location || !cards || cards.length !== initial.length || identity(cards) !== stamp) {
+      if (doc.location?.href !== location || !cards || cards.length !== initial.length || identity(cards) !== stamp) {
         throw new Error("추천 대화 프로필을 읽는 동안 화면이나 목록이 바뀌었습니다. 현재 화면에서 다시 불러와 주세요.");
       }
       return cards;
@@ -423,7 +493,8 @@
 
   // Observed Zeta PlotIntro uses a max-height section and a dedicated collapse
   // button. Reveal that section only; never click episode launch/chat buttons.
-  async function prepareDocument(doc, value) {
+  async function prepareDocument(doc, value, { isCurrent = () => true } = {}) {
+    if (!isCurrent()) throw new Error("에피소드 읽기가 취소되었습니다.");
     if (pageIdentity(value)?.kind !== "profile" || !doc?.querySelectorAll) return;
     const visible = node => node && !node.closest?.('[hidden], [aria-hidden="true"], [inert]')
       && node.getClientRects?.().length > 0;
@@ -461,6 +532,7 @@
     };
     for (let attempt = 0; attempt < 20; attempt++) {
       await new Promise(resolve => setTimeout(resolve, 50));
+      if (!isCurrent()) throw new Error("에피소드 읽기가 취소되었습니다.");
       if (!stillClipped()) {
         await new Promise(resolve => setTimeout(resolve, 50));
         return;
@@ -470,5 +542,5 @@
   }
 
   return Object.freeze({ MAX_SOURCE_CHARS, MAX_PROFILE_IMAGES, pageIdentity, parseVisibleSections, readDocument, prepareDocument,
-    readRecommendedProfiles, prepareRecommendedProfiles });
+    readRecommendedProfiles, prepareRecommendedProfiles, findFirstSceneScroll });
 });

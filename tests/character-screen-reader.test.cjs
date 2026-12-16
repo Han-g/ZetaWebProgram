@@ -386,10 +386,15 @@ test("episode still overflowing after expansion is rejected whole", async () => 
 class ProfileElement extends Element {
   constructor(tag, attrs = {}, children = []) { super(tag, attrs, children); this.clicks = 0; this.disabled = false; }
   get textContent() { return this.childNodes.map(child => child.nodeType === 3 ? child.nodeValue : child.textContent).join(""); }
+  get previousElementSibling() {
+    const elements = this.parentElement.childNodes.filter(child => child.nodeType === 1);
+    return elements[elements.indexOf(this) - 1] || null;
+  }
   querySelectorAll(selector) {
     const result = [];
     const match = node => selector === 'h1, h2, h3, h4, h5, h6, [role="heading"]'
       ? /^H[1-6]$/.test(node.tagName) || node.getAttribute("role") === "heading"
+      : selector === "span + span" ? node.tagName === "SPAN" && node.previousElementSibling?.tagName === "SPAN"
       : selector === "button" ? node.tagName === "BUTTON"
       : node.tagName === "BUTTON" && node.getAttribute("aria-label") === /aria-label="([^"]+)"/.exec(selector)?.[1];
     const visit = node => { for (const child of node.childNodes) if (child.nodeType === 1) { if (match(child)) result.push(child); visit(child); } };
@@ -417,6 +422,60 @@ function recommendedFixture({ expanded = [], count = 3 } = {}) {
     querySelectorAll: selector => body.querySelectorAll(selector), defaultView: { getComputedStyle: node => node.style } };
   return { doc, body, heading, cards, personal, add };
 }
+
+function firstSceneFixture() {
+  const f = recommendedFixture();
+  f.doc.defaultView.name = "zeta-scene-test";
+  const skip = pe("button", "첫 장면 없이 시작");
+  const scroll = pe("button", [], { "aria-label": "Scroll to latest messages" });
+  f.body.append(skip); f.body.append(scroll);
+  f.heading.attrs.hidden = "";
+  return { ...f, skip, scroll };
+}
+
+test("long scene scrolls once then imports every card including late arrivals", async () => {
+  const f = firstSceneFixture();
+  f.cards[1].root.attrs.hidden = "";
+  f.scroll.onClick = () => {
+    setTimeout(() => {
+      delete f.heading.attrs.hidden;
+      setTimeout(() => { delete f.cards[1].root.attrs.hidden; }, 90);
+    }, 20);
+  };
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 3);
+  assert.equal(f.scroll.clicks, 1);
+  assert.equal(f.skip.clicks + f.personal.clicks + f.add.clicks, 0);
+  for (const card of f.cards) {
+    assert.equal(card.details.clicks, 1);
+    assert.equal(card.edit.clicks + card.select.clicks, 0);
+  }
+});
+
+test("ordinary chats, hidden, ambiguous and unrelated controls cannot trigger a first-scene scroll", async () => {
+  for (const change of [
+    f => { f.skip.attrs.hidden = ""; }, f => { f.scroll.disabled = true; },
+    f => { f.doc.defaultView.name = "another-frame"; },
+    f => { f.doc.location.href = "https://frame.pingpong.ai/v2/warm.html"; },
+    f => { f.doc.location.href = "https://frame.pingpong.ai/v2/index.html#host=https://example.org"; },
+    f => { f.scroll.attrs["data-key"] = "message-test"; },
+    f => f.body.append(pe("button", [], { "aria-label": "Scroll to latest messages" }))
+  ]) {
+    const f = firstSceneFixture(); change(f);
+    assert.equal(await Reader.prepareRecommendedProfiles(f.doc), null);
+    assert.equal(f.scroll.clicks + f.skip.clicks, 0);
+  }
+});
+
+test("a room change or lock before the chooser appears cancels the import", async () => {
+  for (const moved of [true, false]) {
+    const f = firstSceneFixture();
+    let live = true;
+    f.scroll.onClick = () => { if (moved) f.doc.location.href += "&other=1"; else live = false; };
+    await assert.rejects(Reader.prepareRecommendedProfiles(f.doc, { isCurrent: () => live }), /취소/);
+    assert.deepEqual(f.cards.map(card => card.details.clicks), [0, 0, 0]);
+  }
+});
 
 test("every recommended profile is expanded once and retained separately even when names are identical", async () => {
   const f = recommendedFixture({ expanded: [1] });
@@ -512,6 +571,41 @@ test("profile controls use their accessible title or SVG title as well as aria-l
   assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 1, 1]);
   assert.deepEqual(f.cards.map(card => card.edit.clicks), [0, 0, 0]);
   assert.equal(result.text.includes("Edit chat profile"), false);
+});
+
+test("description-free cards use only verified expanded name and role, retaining other cards in full", async () => {
+  const f = recommendedFixture({ count: 2 });
+  const short = f.cards[0];
+  short.name.tagName = "H4";
+  short.details.onClick = () => {
+    const header = pe("div", [pe("span", short.name.textContent), pe("span", short.role.textContent)],
+      { style: { display: "flex", flexDirection: "column" } });
+    header.parentElement = short.root;
+    short.root.childNodes[0] = header;
+  };
+  const result = await Reader.prepareRecommendedProfiles(f.doc);
+  assert.equal(result.count, 2);
+  assert.equal(result.text.split("\n\n")[0], "[추천 대화 프로필 1]\n이름: 여우니름\n기본 역할: 은거기인");
+  assert.ok(result.text.includes("설명:\n프로필 2의 고유 배경\n프로필 2의 서로 다른 능력"));
+  assert.deepEqual(await Reader.prepareRecommendedProfiles(f.doc), result);
+  assert.deepEqual(f.cards.map(card => card.details.clicks), [1, 1]);
+  short.details.attrs["aria-expanded"] = "false";
+  assert.throws(() => Reader.readRecommendedProfiles(f.doc), /접힌 추천 대화 프로필/);
+  delete short.details.attrs["aria-expanded"];
+  short.root.childNodes[0].append(short.viewImage);
+  assert.throws(() => Reader.readRecommendedProfiles(f.doc), /접힌 추천 대화 프로필/);
+});
+
+test("an explicit expanded state permits a short profile while two lines alone do not", async () => {
+  const f = recommendedFixture({ count: 1 });
+  const short = f.cards[0];
+  short.root.childNodes[0].childNodes.shift();
+  short.name.tagName = "DIV";
+  assert.throws(() => Reader.readRecommendedProfiles(f.doc), /접힌 추천 대화 프로필/);
+  short.details.attrs["aria-expanded"] = "true";
+  assert.deepEqual(await Reader.prepareRecommendedProfiles(f.doc),
+    { count: 1, text: "[추천 대화 프로필 1]\n이름: 여우니름\n기본 역할: 은거기인" });
+  assert.equal(short.details.clicks, 0);
 });
 
 test("observed expansion from a heading to adjacent flex-column spans keeps each name and role separate", async () => {

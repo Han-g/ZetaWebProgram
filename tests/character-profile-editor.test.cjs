@@ -244,6 +244,188 @@ function serviceForNavigation(f) {
   return { messages, handle: message => service.handle(message, sender) };
 }
 
+function initialChooser(hasRecommendation = true) {
+  const room = navigationFixture("room"), frame = fixture();
+  room.menu.disabled = true;
+  frame.doc.location.href = page.replace("/v1/", "/v2/");
+  const heading = new Element("h4", "프로필을 선택하세요");
+  const pencil = new Element("button", "", { "aria-label": "Edit chat profile" });
+  const select = new Element("button", "선택");
+  const details = new Element("button", "", { "aria-label": "Show profile details" });
+  const actions = new Element("div").append(pencil, select);
+  const card = new Element("section").append(new Element("h4", "추천 이름"), details, actions);
+  const add = new Element("button", "대화 프로필 추가");
+  const personal = Array.from({ length: 3 }, () => new Element("button", "", { "aria-label": "Edit chat profile" }));
+  const group = new Element("div", "", { role: "group", "aria-label": "My chat profiles" }).append(add, ...personal);
+  const log = new Element("div", "", { role: "log", "aria-label": "Chat messages" }).append(heading);
+  log.noLayout = true; // The fixed chooser sits under a zero-height log.
+  if (hasRecommendation) log.append(card);
+  log.append(group);
+  frame.root.children = [];
+  frame.root.append(log);
+  pencil.onClick = () => room.show("editor");
+  add.onClick = () => {
+    room.heading.ownText = "새 대화 프로필"; room.save.ownText = "추가하기";
+    room.name.value = ""; room.description.value = ""; room.show("editor");
+  };
+  return { room, frame, heading, pencil, select, actions, details, add, personal, group, card, log };
+}
+
+function serviceForChooser(f) {
+  const top = f.room.controller;
+  const child = Editor.createController({ doc: f.frame.doc, randomUUID: require("node:crypto").randomUUID });
+  return serviceForNavigation({ controller: {
+    probe: () => top.probe() || child.probe(),
+    navigationProbe: () => top.navigationProbe() || child.navigationProbe(),
+    navigate: message => top.navigate(message) || child.navigate(message),
+    fill: message => top.fill(message)
+  } });
+}
+
+test("a chooser pencil or blank add opens a top-level editor, fills it and never selects or saves", async () => {
+  for (const recommended of [true, false]) {
+    const f = initialChooser(recommended), service = serviceForChooser(f);
+    assert.equal(f.room.controller.navigationProbe(), null, "menu is disabled at the first scene");
+    assert.equal(f.frame.controller.probe(), null);
+    const { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+    assert.equal(f.pencil.clicks, Number(recommended));
+    assert.equal(f.add.clicks, Number(!recommended));
+    assert.equal(f.room.name.value, recommended ? "기존 이름" : "");
+    const draft = { name: "새 인물", description: "설".repeat(857) };
+    assert.deepEqual(await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft }),
+      { applied: true, saved: false });
+    assert.equal(f.room.name.value, draft.name); assert.equal(f.room.description.value, draft.description);
+    for (const node of [f.room.menu, f.room.save, f.room.send, f.select, f.details, ...f.personal]) assert.equal(node.clicks, 0);
+  }
+});
+
+function longFirstScene(recommended = true) {
+  const f = initialChooser(recommended);
+  f.frame.doc.defaultView.name = "zeta-scene-test";
+  const skip = new Element("button", "첫 장면 없이 시작");
+  const scroll = new Element("button", "", { "aria-label": "Scroll to latest messages" });
+  f.frame.root.children = [];
+  f.frame.root.append(skip, scroll);
+  scroll.onClick = () => f.frame.root.append(f.log);
+  return { ...f, skip, scroll };
+}
+
+test("long initial scenes scroll only on an explicit open and fill the newly visible chooser's editor", async () => {
+  for (const recommended of [true, false]) {
+    const f = longFirstScene(recommended), service = serviceForChooser(f);
+    assert.equal(f.frame.controller.navigationProbe().kind, "scroll-scene");
+    assert.equal(f.scroll.clicks, 0);
+    const { target } = await service.handle({ type: "ZETA_PROFILE_EDITOR_OPEN" });
+    assert.equal(f.scroll.clicks, 1);
+    assert.equal(f.pencil.clicks, Number(recommended));
+    assert.equal(f.add.clicks, Number(!recommended));
+    const draft = { name: "조사관", description: "첫 장면을 유지한다." };
+    await service.handle({ type: "ZETA_PROFILE_EDITOR_APPLY", token: target.token, draft });
+    assert.equal(f.room.description.value, draft.description);
+    for (const node of [f.skip, f.room.save, f.room.send, f.select, ...f.personal]) assert.equal(node.clicks, 0);
+  }
+});
+
+test("scene actions require a safe frame, marker and live control, and never choose among multiple cards", () => {
+  for (const mutate of [
+    f => { f.skip.ownText = "대화 시작하기"; },
+    f => { f.frame.doc.defaultView.name = "other-frame"; },
+    f => { f.scroll.disabled = true; },
+    f => { f.scroll.noLayout = true; },
+    f => { f.frame.root.append(new Element("section", "", { role: "dialog" })); }
+  ]) {
+    const f = longFirstScene(), action = f.frame.controller.navigationProbe();
+    assert.equal(action.kind, "scroll-scene");
+    mutate(f);
+    assert.throws(() => f.frame.controller.navigate(action), { code: "CHANGED" });
+    assert.equal(f.frame.controller.navigationProbe(), null);
+    assert.equal(f.skip.clicks + f.scroll.clicks, 0);
+  }
+  const f = longFirstScene();
+  f.log.append(new Element("button", "", { "aria-label": "Edit chat profile" }));
+  f.frame.controller.navigate(f.frame.controller.navigationProbe());
+  assert.throws(() => f.frame.controller.navigationProbe(), { code: "MULTIPLE" });
+  assert.equal(f.scroll.clicks, 1);
+  assert.equal(f.skip.clicks + f.add.clicks + f.pencil.clicks, 0);
+});
+
+test("initial chooser rejects ambiguous recommendations, including disabled cards, and duplicate blank add actions", () => {
+  for (const setup of [
+    f => f.log.append(new Element("h4", "프로필을 선택하세요")),
+    f => { const duplicate = new Element("button", "", { "aria-label": "Edit chat profile" }); duplicate.disabled = true; f.log.append(duplicate); },
+    f => f.log.append(new Element("button", "선택")),
+    f => f.log.append(new Element("button", "", { "aria-label": "Show profile details" })),
+    f => { f.card.hidden = true; f.group.append(new Element("button", "대화 프로필 추가")); }
+  ]) {
+    const f = initialChooser(); setup(f);
+    assert.throws(() => f.frame.controller.navigationProbe(), { code: "MULTIPLE" });
+    assert.equal(f.add.clicks + f.pencil.clicks + f.select.clicks, 0);
+  }
+});
+
+test("an incomplete or blocked recommendation never falls back to a saved profile or to add", () => {
+  for (const setup of [
+    f => { f.heading.hidden = true; },
+    f => { f.pencil.disabled = true; },
+    f => { f.pencil.hidden = true; },
+    f => { f.select.hidden = true; },
+    f => { f.actions.attrs.inert = ""; },
+    f => { f.actions.children = []; },
+    f => { f.actions.children = [f.pencil]; f.log.append(f.select); },
+    f => { f.log.append(new Element("section", "", { role: "dialog", "aria-label": "다른 창" })); },
+    f => { f.frame.doc.location.href = "https://frame.pingpong.ai/v2/index.html#host=https://evil.test"; },
+    f => { f.card.hidden = true; f.add.disabled = true; },
+    f => { f.card.hidden = true; f.group.attrs["aria-label"] = "Other"; },
+    f => { f.card.hidden = true; f.add.hidden = true; f.log.append(new Element("button", "대화 프로필 추가")); }
+  ]) {
+    const f = initialChooser(); setup(f);
+    assert.equal(f.frame.controller.navigationProbe(), null);
+    for (const node of [f.pencil, f.select, f.details, f.add, ...f.personal]) assert.equal(node.clicks, 0);
+  }
+});
+
+test("initial chooser revalidates controls before navigating and ignores lookalikes in messages and personal cards", () => {
+  for (const mutate of [
+    f => { f.pencil.disabled = true; },
+    f => { f.actions.children = [f.pencil]; f.actions.append(new Element("button", "선택")); },
+    f => { f.heading.ownText = "다른 제목"; },
+    f => { f.card.hidden = true; }
+  ]) {
+    const f = initialChooser();
+    f.group.append(new Element("button", "선택"));
+    f.log.append(new Element("div", "", { "data-key": "message-example" }).append(
+      new Element("button", "", { "aria-label": "Edit chat profile" }), new Element("button", "선택")));
+    const action = f.frame.controller.navigationProbe();
+    assert.equal(action.kind, "edit-profile");
+    mutate(f);
+    assert.throws(() => f.frame.controller.navigate(action), { code: "CHANGED" });
+    assert.equal(f.pencil.clicks + f.add.clicks + f.select.clicks, 0);
+  }
+});
+
+test("a new explicit open can re-arm a persistent chooser but polling and old tokens never do", () => {
+  for (const recommended of [true, false]) {
+    const f = initialChooser(recommended);
+    let listener;
+    const sender = { id: "extension-id" };
+    Editor.install({ doc: f.frame.doc, chromeApi: { runtime: { id: sender.id, onMessage: { addListener: fn => { listener = fn; } } } } });
+    const send = message => { let out; listener(message, sender, value => { out = value; }); return out; };
+    const probe = beginOpen => send({ type: "ZETA_PROFILE_NAV_PROBE", beginOpen }).navigation;
+    const step = nav => send({ type: "ZETA_PROFILE_NAV_STEP", ...nav });
+    const first = probe(true);
+    assert.equal(step(first).navigated, true);
+    f.room.show("room");
+    assert.deepEqual(probe(false), first);
+    assert.equal(step(first).code, "CHANGED");
+    const second = probe(true);
+    assert.notEqual(second.actionToken, first.actionToken);
+    assert.equal(step(first).code, "CHANGED");
+    assert.equal(step(second).navigated, true);
+    assert.equal(f.pencil.clicks + f.add.clicks, 2);
+    assert.equal(f.room.save.clicks + f.select.clicks, 0);
+  }
+});
+
 test("actual service opens the profile from start, resume, room, menu, list and existing editor before explicit apply", async () => {
   const cases = [
     ["plot", "대화 시작하기", ["enter-room", "open-menu", "open-profiles", "edit-profile"]],
