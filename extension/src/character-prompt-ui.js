@@ -9,7 +9,11 @@
   const downloadRevision = document.getElementById("download-revision-context");
   const downloadRepair = document.getElementById("download-repair-context");
   const fileHelp = document.getElementById("design-file-help");
-  const fileInstruction = "외부 AI의 새 대화에 ‘참고 자료 JSON 저장’으로 받은 파일과 복사한 요청문을 함께 올리세요.";
+  const deliveryMode = document.getElementById("design-delivery-mode");
+  const deliveryCount = document.getElementById("design-delivery-count");
+  const repairStatus = document.getElementById("design-repair-status");
+  const fileInstruction = "파일 첨부 필요 · 외부 AI의 새 대화에 저장된 JSON 파일과 복사한 요청문을 함께 올리세요. 파일은 자동으로 첨부되지 않습니다.";
+  let transferBusy = false;
   let contextBooks = [], bookStamp = "", repairAttachment = null;
   const Export = globalThis.ZetaCharacterPromptExportCore;
   const Traits = globalThis.ZetaCharacterTraitsCore;
@@ -251,7 +255,7 @@
         if (designRequestSeed) {
           try {
             const { fields: savedFields, ...savedOptions } = designRequestSeed;
-            designRequest = Design.buildRequest(savedFields, savedOptions);
+            designRequest = selectedDelivery(Design.buildRequest(savedFields, savedOptions));
             designUI["design-request-output"].value = requestOutputCleared ? "" : designRequest.text;
             designUI["design-source-summary"].textContent = designRequest.sourceSummary;
             designUI["design-request-result"].hidden = false;
@@ -713,8 +717,6 @@
     const mode = profileMode.value || "template";
     document.getElementById("design-profile-controls").hidden = !text.trim();
     profileReview.hidden = profileRepair.hidden = true;
-    profileRepairText.hidden = true;
-    profileRepairText.value = "";
     if (!text.trim()) return;
     if (text !== lastProfileText || mode !== lastProfileMode) {
       try {
@@ -745,6 +747,61 @@
     profileReview.hidden = false;
     profileRepair.hidden = !warnings.length;
   }
+  // Delivery is only a presentation choice. Never invalidate the draft or AI result for it.
+  function selectedDelivery(request) {
+    return deliveryMode?.value === "file" ? Design.withDelivery(request, "file") : request;
+  }
+  function sizeLabel(request) {
+    const count = text => text.length.toLocaleString("ko-KR") + "자";
+    return request.requiresContextFile
+      ? `요청문 ${count(request.text)} · JSON ${count(request.contextText)}`
+      : `참고 자료 포함 ${count(request.text)}`;
+  }
+  function renderDelivery() {
+    const file = deliveryMode?.value === "file";
+    const shown = designRequest && !requestOutputCleared;
+    const long = !!shown && !file && designRequest.text.length > Design.MAX_INLINE_CHARS;
+    if (deliveryCount) deliveryCount.textContent = shown ? sizeLabel(designRequest) : "";
+    if (fileHelp) {
+      fileHelp.classList.toggle("attachment", file);
+      fileHelp.classList.toggle("long", long);
+      fileHelp.textContent = file ? fileInstruction : long
+        ? "65,000자를 넘었지만 전체를 복사할 수 있습니다. AI 입력 한도를 넘으면 ‘요청문 복사 + JSON 저장’을 선택하세요."
+        : "참고 자료가 포함됩니다. 외부 AI의 새 대화에 요청문만 붙여 넣으세요.";
+    }
+    designUI["copy-design-request"].textContent = file ? "요청문 복사 + JSON 저장" : "전체 요청문 복사";
+    if (profileRepair) profileRepair.textContent = file ? "보완 요청문 복사 + JSON 저장" : "누락 항목 보완 요청문 복사";
+    if (revisionUI["copy-design-revision"]) revisionUI["copy-design-revision"].textContent = file
+      ? "재작성 요청문 복사 + JSON 저장" : "재작성 요청문 복사";
+  }
+  function revisionMessage(text, error = false) {
+    const status = revisionUI["design-revision-status"];
+    status.textContent = text;
+    status.classList.toggle("error", error);
+  }
+  function showRevisionDelivery(request) {
+    revisionUI["design-revision-request"].value = request.text;
+    revisionMessage(sizeLabel(request) + " · " + (request.requiresContextFile ? fileInstruction
+      : "재작성 요청문을 외부 AI에 전달하고 결과 JSON을 붙여 넣으세요."), request.requiresContextFile);
+  }
+  function changeDelivery() {
+    const mode = deliveryMode.value === "file" ? "file" : "inline";
+    if (designRequest) {
+      designRequest = Design.withDelivery(designRequest, mode);
+      if (!requestOutputCleared) designUI["design-request-output"].value = designRequest.text;
+      designUI["design-source-summary"].textContent = designRequest.sourceSummary;
+    }
+    if (revisionPending) {
+      const request = Design.withDelivery(revisionPending.request, mode);
+      revisionPending = { ...revisionPending, request };
+      if (revisionUI["design-revision-request"].value) showRevisionDelivery(request);
+    }
+    repairAttachment = null;
+    if (downloadRepair) downloadRepair.hidden = true;
+    if (repairStatus) repairStatus.hidden = true;
+    designMessage("");
+    updateDesignState(true);
+  }
   function updateDesignState(announce = false) {
     if (!hasDesignUI) return;
     if (startFreshButton) startFreshButton.disabled = !draftReady || !!pendingContext || !sourceFields.some(key => ui[`prompt-${key}`].value.trim());
@@ -753,12 +810,12 @@
     updateContextControls();
     const requestFresh = currentDesignRequest(), responseFresh = currentDesignResponse();
     updateProfileReview(responseFresh);
-    designUI["copy-design-request"].disabled = !requestFresh || requestOutputCleared || !designUI["design-request-output"].value.trim();
-    if (downloadContext) downloadContext.disabled = designUI["copy-design-request"].disabled || !designRequest?.contextText;
-    if (fileHelp) fileHelp.textContent = designRequest?.requiresContextFile ? fileInstruction
-      : "외부 AI의 새 대화에 요청문만 붙여 넣으세요. 참고 자료 JSON은 별도 보관용입니다.";
-    if (downloadRepair && (!responseFresh || announce)) {
+    refreshTransferButtons(requestFresh);
+    renderDelivery();
+    if (downloadRepair && (!responseFresh || announce || profileRepair?.hidden)) {
       downloadRepair.hidden = true; repairAttachment = null;
+      if (profileRepairText) { profileRepairText.hidden = true; profileRepairText.value = ""; }
+      if (repairStatus) repairStatus.hidden = true;
     }
     designUI["parse-design-response"].disabled = !canImportDesignResponse();
     if (designRepairInput !== null && designRepairInput !== designUI["design-response-input"].value) clearQuoteRepair();
@@ -779,8 +836,8 @@
     if (revisionUI["cancel-design-revision"]) {
       const ready = revisionIsCurrent();
       revisionUI["cancel-design-revision"].disabled = !revisionPending;
-      if (downloadRevision) downloadRevision.hidden = !ready || !revisionPending.request.requiresContextFile;
-      revisionUI["copy-design-revision"].disabled = !ready || !revisionUI["design-revision-request"].value.trim();
+      const previewReady = ready && !!revisionUI["design-revision-request"].value.trim();
+      if (downloadRevision) downloadRevision.hidden = !previewReady || !revisionPending.request.requiresContextFile;
       revisionUI["apply-design-revision"].disabled = !ready || !revisionUI["design-revision-response"].value.trim();
       if (revisionPending && !ready) revisionUI["design-revision-status"].textContent = "입력이나 후보가 바뀌었습니다. 현재 내용으로 재작성 요청문을 다시 만들어 주세요.";
     }
@@ -802,7 +859,7 @@
     }
     if (!Design?.buildRequest) throw new Error("캐릭터 유형 추천 모듈을 불러오지 못했습니다. 확장을 다시 로드한 뒤 설정 화면을 열어 주세요.");
     const requestFields = requestValues();
-    const next = Design.buildRequest(requestFields, designOptions());
+    const next = selectedDelivery(Design.buildRequest(requestFields, designOptions()));
     requestOutputCleared = false;
     designRequestSeed = cloneDraft({ fields: requestFields, ...designOptions() });
     // Preserve prior JSON and edits until a new response passes validation.
@@ -1012,44 +1069,99 @@
   function prepareDesignRevision() {
     if (pageClosed || pendingWork() || !currentDesignResponse() || !needsDesignRevision()) return;
     try {
-      const request = Design.buildRevisionRequest(values(), designOptions(), revisionResponse(), selectedDesignId, designEdits());
+      const request = selectedDelivery(Design.buildRevisionRequest(values(), designOptions(), revisionResponse(), selectedDesignId, designEdits()));
       revisionPending = { request, stamp: revisionStamp() };
-      revisionUI["design-revision-request"].value = request.text;
+      showRevisionDelivery(request);
       revisionUI["design-revision-response"].value = "";
       revisionUI["design-revision-result"].hidden = false;
-      revisionUI["design-revision-status"].textContent = request.requiresContextFile
-        ? "재작성 참고 자료 JSON과 요청문을 외부 AI에 함께 전달하고 결과 JSON을 붙여 넣으세요."
-        : "재작성 요청문을 외부 AI에 전달하고 결과 JSON을 붙여 넣으세요.";
       updateDesignState();
       revealWorkspaceField(revisionUI["design-revision-request"], "character");
       revisionUI["design-revision-request"].focus();
     } catch (error) { designError(error); }
   }
-  async function downloadReferences(request, isCurrent) {
-    if (!request?.contextText || !isCurrent() || pageClosed || pendingWork()) return;
+  function refreshTransferButtons(fresh = currentDesignRequest()) {
+    const busy = transferBusy || pageClosed;
+    const unavailable = busy || !fresh || requestOutputCleared || !designUI["design-request-output"].value.trim();
+    designUI["copy-design-request"].disabled = unavailable;
+    if (downloadContext) downloadContext.disabled = unavailable || !designRequest?.contextText;
+    if (profileRepair) profileRepair.disabled = busy;
+    if (downloadRepair) downloadRepair.disabled = busy;
+    if (revisionUI["copy-design-revision"]) {
+      const blocked = busy || !revisionIsCurrent() || !revisionUI["design-revision-request"].value.trim();
+      revisionUI["copy-design-revision"].disabled = blocked;
+      if (downloadRevision) downloadRevision.disabled = blocked;
+    }
+  }
+  function repairMessage(text, error = false) {
+    if (!repairStatus) return designMessage(text, error);
+    repairStatus.hidden = false;
+    repairStatus.textContent = text;
+    repairStatus.classList.toggle("error", error);
+  }
+  async function downloadReferences(request) {
     let url;
     try {
       url = URL.createObjectURL(new Blob([request.contextText], { type: "application/json;charset=utf-8" }));
       const filename = `ZetaWebProgram/characters/zeta-character-context-${new Date().toISOString().replace(/[:.]/g, "-")}.json`;
       const id = await globalThis.chrome.downloads.download({ url, filename, saveAs: false, conflictAction: "uniquify" });
       if (!Number.isInteger(id) || id < 0) throw new Error();
-      if (isCurrent()) designMessage(`참고 자료 JSON 다운로드를 시작했습니다. 다운로드 폴더에서 ${filename} 파일을 확인하세요.`);
-    } catch {
-      if (isCurrent()) designMessage("참고 자료 JSON 저장을 시작하지 못했습니다. 다운로드 권한과 저장 위치를 확인하세요.", true);
+      return filename;
     } finally { if (url) URL.revokeObjectURL(url); }
   }
+  // Start both operations in the click handler. Each may succeed independently.
+  async function deliver(request, field, isCurrent, message, retryButton, fileOnly = false) {
+    const valid = () => !pageClosed && !pendingWork() && isCurrent() && field.value === request.text;
+    if (transferBusy || !request?.contextText || !request.text || !valid()) return;
+    const saveFile = fileOnly || request.requiresContextFile;
+    transferBusy = true;
+    refreshTransferButtons();
+    try {
+      const copy = async () => navigator.clipboard.writeText(request.text);
+      const [copied, saved] = await Promise.allSettled([
+        fileOnly ? null : copy(), saveFile ? downloadReferences(request) : null
+      ]);
+      if (!valid()) return;
+      const copyFailed = copied.status === "rejected", saveFailed = saved.status === "rejected";
+      const notes = [];
+      if (copyFailed) {
+        field.hidden = false;
+        revealWorkspaceField(field, "character");
+        field.focus(); field.select();
+        notes.push("자동 복사가 차단되어 요청문을 선택했습니다. Ctrl+C 또는 ⌘C로 복사하세요.");
+      } else if (!fileOnly) {
+        notes.push("요청문을 복사했습니다.");
+      }
+      if (saveFailed) {
+        notes.push(`참고 자료 JSON 다운로드를 시작하지 못했습니다. 다운로드 권한과 저장 위치를 확인한 뒤 ‘${retryButton.textContent}’을 누르세요.`);
+      } else if (saveFile) {
+        notes.push("참고 자료 JSON 다운로드를 시작했습니다.");
+        if (request.requiresContextFile) notes.push("받은 파일을 요청문과 함께 외부 AI의 새 대화에 첨부하세요.");
+        notes.push(saved.value);
+      } else {
+        notes.push("외부 AI의 새 대화에 전체 요청문을 붙여 넣으세요.");
+      }
+      message(notes.join(" "), copyFailed || saveFailed);
+    } finally {
+      transferBusy = false;
+      refreshTransferButtons();
+    }
+  }
   if (hasDesignUI) {
+    deliveryMode?.addEventListener("change", changeDelivery);
     downloadContext?.addEventListener("click", () => {
       const current = designRequest;
-      downloadReferences(current, () => designRequest === current && currentDesignRequest() && !requestOutputCleared);
+      deliver(current, designUI["design-request-output"], () => designRequest === current && currentDesignRequest() && !requestOutputCleared,
+        designMessage, downloadContext, true);
     });
     downloadRevision?.addEventListener("click", () => {
       const current = revisionPending;
-      downloadReferences(current?.request, () => current === revisionPending && revisionIsCurrent());
+      deliver(current?.request, revisionUI["design-revision-request"], () => current === revisionPending && revisionIsCurrent(),
+        revisionMessage, downloadRevision, true);
     });
     downloadRepair?.addEventListener("click", () => {
       const current = repairAttachment;
-      downloadReferences(current, () => current === repairAttachment && currentDesignResponse());
+      deliver(current, profileRepairText, () => current === repairAttachment && currentDesignResponse(),
+        repairMessage, downloadRepair, true);
     });
     document.getElementById("copy-design-format")?.addEventListener("click", async () => {
       const example = document.getElementById("design-format-example");
@@ -1070,15 +1182,8 @@
       revisionUI["copy-design-revision"].addEventListener("click", async () => {
         const current = revisionPending, text = revisionUI["design-revision-request"].value;
         if (!revisionIsCurrent() || !text.trim() || text !== current.request.text) return;
-        try {
-          await navigator.clipboard.writeText(text);
-          if (current === revisionPending && revisionIsCurrent()) revisionUI["design-revision-status"].textContent =
-            current.request.requiresContextFile ? "복사했습니다. 재작성 참고 자료 JSON도 함께 첨부하세요." : "복사했습니다. 외부 AI에 붙여 넣은 뒤 결과 JSON을 가져오세요.";
-        } catch {
-          if (current !== revisionPending || !revisionIsCurrent() || revisionUI["design-revision-request"].value !== text) return;
-          revisionUI["design-revision-status"].textContent = "요청문을 선택했습니다. Ctrl+C 또는 ⌘C로 복사하세요.";
-          revealWorkspaceField(revisionUI["design-revision-request"], "character"); revisionUI["design-revision-request"].focus(); revisionUI["design-revision-request"].select();
-        }
+        await deliver(current.request, revisionUI["design-revision-request"], () => current === revisionPending && revisionIsCurrent(),
+          revisionMessage, downloadRevision);
       });
       revisionUI["design-revision-response"].addEventListener("input", () => updateDesignState());
       revisionUI["apply-design-revision"].addEventListener("click", () => {
@@ -1119,21 +1224,14 @@
     designUI["design-creativity"].addEventListener("change", () => updateDesignState(true));
     profileMode?.addEventListener("change", () => updateDesignState(true));
     profileRepair?.addEventListener("click", async () => {
-      if (!currentDesignResponse() || profileRepair.hidden) return;
+      if (transferBusy || !currentDesignResponse() || profileRepair.hidden) return;
       try {
-        const result = Design.buildProfileRepairRequest({ ...designResponse, candidates: reviewedCandidates() }, requestValues(), designOptions());
-        const text = result.text;
-        repairAttachment = result.requiresContextFile ? result : null;
-        if (downloadRepair) downloadRepair.hidden = !repairAttachment;
-        profileRepairText.value = text;
-        try {
-          await navigator.clipboard.writeText(text);
-          if (profileRepairText.value === text) designMessage(repairAttachment ? "보완 요청문을 복사했습니다. 보완 참고 자료 JSON도 함께 첨부하세요." : "보완 요청문을 복사했습니다. 외부 AI의 새 대화에 붙여 넣고 받은 JSON을 ‘추천 결과 불러오기’로 확인하세요.");
-        } catch {
-          if (profileRepairText.value !== text) return;
-          profileRepairText.hidden = false; profileRepairText.focus(); profileRepairText.select();
-          designMessage("보완 요청문을 선택했습니다. Ctrl+C 또는 ⌘C로 복사해 외부 AI의 새 대화에 붙여 넣으세요.", true);
-        }
+        const result = selectedDelivery(Design.buildProfileRepairRequest({ ...designResponse, candidates: reviewedCandidates() }, requestValues(), designOptions()));
+        repairAttachment = result;
+        if (downloadRepair) downloadRepair.hidden = !result.requiresContextFile;
+        profileRepairText.value = result.text;
+        profileRepairText.hidden = true;
+        await deliver(result, profileRepairText, () => result === repairAttachment && currentDesignResponse(), repairMessage, downloadRepair);
       } catch (error) { designError(error); }
     });
     designUI["design-response-input"].addEventListener("input", event => {
@@ -1145,7 +1243,7 @@
         prepareDesignRequest();
         revealWorkspaceField(designUI["design-request-output"], "character");
         revealWorkspaceField(designUI["design-response-input"]);
-        designMessage(designRequest.requiresContextFile ? fileInstruction : "요청문을 복사해 외부 AI의 새 대화에 붙여 넣고, 받은 JSON을 불러오세요.");
+        designMessage("외부 AI의 답변은 ‘외부 AI 결과 불러오기’에 붙여 넣으세요.");
       } catch (error) { updateDesignState(); designError(error); }
     });
     designUI["copy-design-request"].addEventListener("click", async () => {
@@ -1153,15 +1251,8 @@
       const request = designRequest;
       const text = designUI["design-request-output"].value;
       if (requestOutputCleared || !text.trim() || text !== request.text) return;
-      try {
-        await navigator.clipboard.writeText(text);
-        if (request === designRequest && currentDesignRequest() && designUI["design-request-output"].value === text) designMessage(request.requiresContextFile ? `추천 요청문을 복사했습니다. ${fileInstruction}` : "추천 요청문을 복사했습니다. 이전 작품이 섞이지 않도록 외부 AI의 새 대화에 붙여 넣으세요.");
-      } catch {
-        if (request !== designRequest || !currentDesignRequest() || designUI["design-request-output"].value !== text) return;
-        revealWorkspaceField(designUI["design-request-output"], "character");
-        designUI["design-request-output"].focus(); designUI["design-request-output"].select();
-        designMessage("자동 복사가 차단되어 요청문을 선택했습니다. Ctrl+C 또는 ⌘C로 복사해 주세요.", true);
-      }
+      await deliver(request, designUI["design-request-output"], () => request === designRequest && currentDesignRequest() && !requestOutputCleared,
+        designMessage, downloadContext);
     });
     designUI["parse-design-response"].addEventListener("click", () => {
       if (!canImportDesignResponse()) return;
@@ -1459,6 +1550,8 @@
     ui["image-prompt"].dispatchEvent(new Event("input", { bubbles: true }));
     if (hasDesignUI) {
       designRequest = designRequestSeed = designResponse = designImportInputs = null;
+      if (deliveryMode) deliveryMode.value = "inline";
+      repairAttachment = null;
       designResponseText = designResponseOriginalText = selectedDesignId = "";
       designResponseMode = "request"; requestOutputCleared = false;
       clearDesignEditor(); clearQuoteRepair(); renderResponseOriginal();

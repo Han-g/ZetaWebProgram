@@ -39,6 +39,11 @@ function setup({ clipboardFailure = false, core = Core, recommendation = Recomme
   el["workflow-mode"].value = "image";
   if (el["design-count"]) el["design-count"].value = "3";
   if (el["design-creativity"]) el["design-creativity"].value = "balanced";
+  const deliveryOptions = html.match(/<select[^>]*\bid="design-delivery-mode"[^>]*>([\s\S]*?)<\/select>/)?.[1];
+  if (deliveryOptions) {
+    const options = [...deliveryOptions.matchAll(/<option\b[^>]*\bvalue="([^"]+)"[^>]*>/g)];
+    el["design-delivery-mode"].value = (options.find(([option]) => /\bselected\b/.test(option)) || options[0])[1];
+  }
   const windowListeners = {};
   const state = { copied: [], networkCalls: 0, inputEvents: 0, imageImports: [], downloads: [], blobs: [], revoked: [], workspaceModes: [], workspaceOpens: [] };
   el["image-prompt"].addEventListener("input", () => { state.inputEvents++; });
@@ -999,7 +1004,7 @@ test("paste offers opt-in syntax repair for summary, prose arrays and control ch
   assert.equal(h.el["design-response-input"].value, valid);
 });
 
-test("all five books survive a large draft, detached JSON export, restoration and invalidation", async () => {
+test("large requests default to full copy and retain all five books through optional JSON export and restoration", async () => {
   const store = workingDraftStore(), data = importedContext(), h = setup({ draftStore: store.module, download: async () => 2 });
   await settle();
   data.lorebooks = Array.from({ length: 5 }, (_, i) => ({
@@ -1011,9 +1016,24 @@ test("all five books survive a large draft, detached JSON export, restoration an
   assert.equal(h.el["lorebook-previews"].children.length, 5);
   h.fire("prompt-target", "input", "보관 중인 캐릭터");
   h.fire("build-design-request", "click");
+  const full = h.el["design-request-output"].value;
+  assert.equal(h.el["design-delivery-mode"].value, "inline");
+  assert.ok(full.length > 65000);
+  assert.match(h.el["design-file-help"].textContent, /65,000.*전체.*복사/);
+  assert.ok(h.el["design-delivery-count"].textContent.includes(full.length.toLocaleString("ko-KR")));
+  for (const book of data.lorebooks) assert.ok(full.includes(book.text), book.title);
+  assert.doesNotMatch(full, /함께 첨부한 zeta-character-context/);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [full]);
+  assert.equal(h.state.downloads.length, 0);
+  h.fire("design-delivery-mode", "change", "file");
   assert.equal(h.el["download-design-context"].disabled, false);
-  assert.match(h.el["design-file-help"].textContent, /파일과 복사한 요청문/);
-  assert.doesNotMatch(h.el["design-request-output"].value, /끝문장4/);
+  assert.match(h.el["design-file-help"].textContent, /첨부/);
+  const short = h.el["design-request-output"].value;
+  assert.doesNotMatch(short, /끝문장4/);
+  assert.match(short, /함께 첨부한 zeta-character-context/);
+  assert.ok(h.el["design-delivery-count"].textContent.includes(short.length.toLocaleString("ko-KR")));
+  assert.equal(h.state.downloads.length, 0, "changing mode must not initiate a download");
   h.fire("download-design-context", "click"); await settle(); await h.flushDraft();
   const payload = JSON.parse(await h.state.blobs[0].blob.text());
   assert.deepEqual(payload.references.filter(ref => ref.id.startsWith("lorebook-")).map(entry => entry.text), data.lorebooks.map(b => b.text));
@@ -1022,11 +1042,136 @@ test("all five books survive a large draft, detached JSON export, restoration an
   const reopened = setup({ draftStore: store.module }); await settle();
   assert.equal(reopened.el["prompt-target"].value, "보관 중인 캐릭터");
   assert.match(reopened.el["lorebook-status"].textContent, /5\/5/);
-  assert.equal(reopened.el["download-design-context"].disabled, false);
+  assert.equal(reopened.el["design-delivery-mode"].value, "inline");
+  assert.equal(reopened.el["design-request-output"].value, full);
+  assert.equal(reopened.state.downloads.length, 0);
   data.lorebooks[1].text = "교체한 설정";
   reopened.importContext(data); reopened.fire("apply-imported-context", "click");
   assert.equal(reopened.el["download-design-context"].disabled, true);
   assert.equal(reopened.el["prompt-target"].value, "보관 중인 캐릭터");
+});
+
+test("delivery switches preserve the AI result, manual edits and ID without regenerating the design", async () => {
+  let builds = 0;
+  const h = setup({ download: async () => 5, design: { ...Design, buildRequest(...args) {
+    builds++;
+    return Design.buildRequest(...args);
+  } } });
+  const { request, response } = prepareDesign(h);
+  parseDesign(h, response); chooseDesign(h, "candidate-2");
+  h.fire("design-edit-appearance", "input", "직접 수정한 남색 코트");
+  const before = currentDesignFields(h), initialBuilds = builds;
+  for (const mode of ["file", "inline", "file"]) {
+    h.fire("design-delivery-mode", "change", mode);
+    assert.equal(h.el["design-request-output"].value, mode === "file" ? request.fileRequestText : request.text);
+    assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
+    assert.equal(h.el["design-edit-appearance"].value, "직접 수정한 남색 코트");
+    assert.equal(h.el["apply-design-candidate"].disabled, false);
+    assert.equal(h.el["copy-design-request"].disabled, false);
+    assert.deepEqual(currentDesignFields(h), before);
+  }
+  assert.equal(builds, initialBuilds);
+  assert.deepEqual(h.state.copied, []);
+  assert.deepEqual(h.state.downloads, []);
+  h.fire("apply-design-candidate", "click");
+  assert.equal(h.el["prompt-appearance"].value, "직접 수정한 남색 코트");
+  assert.equal(h.el["prompt-target"].value, appliedTarget(response.candidates[1]));
+});
+
+test("file delivery starts copy and matching context download together, even for a short episode", async () => {
+  const gate = deferred(), h = setup({ download: () => gate.promise });
+  h.fire("design-delivery-mode", "change", "file");
+  const { request } = prepareDesign(h);
+  assert.equal(h.el["design-request-output"].value, request.fileRequestText);
+  assert.match(h.el["copy-design-request"].textContent, /JSON/);
+  assert.equal(h.state.downloads.length, 0);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [request.fileRequestText]);
+  assert.equal(h.state.downloads.length, 1);
+  assert.match(h.state.downloads[0].filename, /^ZetaWebProgram\/characters\/zeta-character-context-[0-9TZ-]+\.json$/);
+  assert.equal(h.state.downloads[0].url, h.state.blobs[0].url);
+  assert.equal(await h.state.blobs[0].blob.text(), request.contextText);
+  assert.equal(h.state.revoked.length, 0);
+  assert.equal(h.el["copy-design-request"].disabled, true);
+  h.fire("copy-design-request", "click");
+  gate.resolve(31); await settle();
+  assert.equal(h.el["copy-design-request"].disabled, false);
+  assert.equal(h.state.downloads.length, 1);
+  assert.equal(h.state.copied.length, 1);
+  assert.deepEqual(h.state.revoked, [h.state.blobs[0].url]);
+  for (const word of ["복사", "JSON", "첨부"]) assert.ok(h.el["design-status"].textContent.includes(word));
+  assert.equal(h.state.networkCalls, 0);
+});
+
+test("a late download result does not replace the next delivery mode's instructions", async () => {
+  const gate = deferred(), h = setup({ download: () => gate.promise });
+  const { request } = prepareDesign(h);
+  h.fire("design-delivery-mode", "change", "file");
+  h.fire("copy-design-request", "click"); await settle();
+  h.fire("design-delivery-mode", "change", "inline");
+  const instructions = h.el["design-file-help"].textContent, status = h.el["design-status"].textContent;
+  gate.resolve(33); await settle();
+  assert.equal(h.el["design-request-output"].value, request.text);
+  assert.equal(h.el["design-file-help"].textContent, instructions);
+  assert.equal(h.el["design-status"].textContent, status);
+  assert.equal(h.el["copy-design-request"].disabled, false);
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [request.fileRequestText, request.text]);
+  assert.equal(h.state.downloads.length, 1);
+  assert.equal(h.state.revoked.length, 1);
+});
+
+test("file delivery retains a successful copy when download fails, with JSON-only retry", async () => {
+  let attempt = 0;
+  const h = setup({ download: async () => {
+    if (++attempt === 1) throw new Error("blocked");
+    return 42;
+  } });
+  const { request } = prepareDesign(h);
+  h.fire("design-delivery-mode", "change", "file");
+  h.fire("copy-design-request", "click"); await settle();
+  assert.deepEqual(h.state.copied, [request.fileRequestText]);
+  assert.match(h.el["design-status"].textContent, /다운로드를 시작하지 못했습니다/);
+  assert.match(h.el["design-status"].textContent, /복사/);
+  assert.equal(h.el["download-design-context"].disabled, false);
+  assert.equal(h.el["download-design-context"].hidden, false);
+  h.fire("download-design-context", "click"); await settle();
+  assert.equal(h.state.downloads.length, 2);
+  assert.equal(await h.state.blobs[1].blob.text(), request.contextText);
+  assert.equal(h.state.copied.length, 1);
+  assert.deepEqual(h.state.revoked, h.state.blobs.map(item => item.url));
+});
+
+test("file delivery selects the exact request for Ctrl+C when clipboard fails and reports download outcome", async () => {
+  for (const id of [43, -1]) {
+    const h = setup({ clipboardFailure: true, download: async () => id });
+    const { request } = prepareDesign(h);
+    h.fire("design-delivery-mode", "change", "file");
+    h.fire("copy-design-request", "click"); await settle();
+    assert.equal(h.state.downloads.length, 1);
+    assert.equal(h.state.revoked.length, 1);
+    assert.equal(h.state.copied.length, 0);
+    assert.equal(h.el["design-request-output"].value, request.fileRequestText);
+    assert.equal(h.el["design-request-output"].selected, true);
+    assert.match(h.el["design-status"].textContent, /Ctrl\+C/);
+    assert.match(h.el["design-status"].textContent, id < 0 ? /다운로드를 시작하지 못했습니다/ : /첨부/);
+  }
+});
+
+test("switching delivery cannot revive a cleared or stale request or export its references", async () => {
+  for (const clear of [true, false]) {
+    const h = setup({ download: async () => 29 });
+    prepareDesign(h);
+    if (clear) assert.equal(h.clearOutput("design-request-output"), true);
+    else h.fire("prompt-episode", "input", "완전히 달라진 에피소드");
+    h.fire("design-delivery-mode", "change", "file");
+    if (clear) assert.equal(h.el["design-request-output"].value, "");
+    assert.equal(h.el["copy-design-request"].disabled, true);
+    assert.equal(h.el["download-design-context"].disabled, true);
+    h.fire("copy-design-request", "click"); h.fire("download-design-context", "click"); await settle();
+    assert.deepEqual(h.state.copied, []);
+    assert.deepEqual(h.state.downloads, []);
+  }
 });
 
 test("a separately opened linked book repairs only that missing reference on confirmation", () => {
@@ -1448,6 +1593,28 @@ test("recommended profiles remain separate from cast and all reach copy prompts 
 
 const martialProfiles = ["공명자", "흑사마녀", "천향신검"].map((name, i) =>
   `[추천 대화 프로필 ${i + 1}]\n이름: 여우니름\n설명:\n◦별호: ${name}\n◦경지: 현경\n■ 사용 무공\n${["무극멸신공", "마사제어공", "만화귀원검결"][i]} — 설명`).join("\n\n");
+
+test("profile repair follows the delivery choice and passes the same references after switching back", async () => {
+  const h = setup({ download: async () => 80 });
+  const { request, response } = prepareDesign(h, importedContext({ fields: { recommendedProfile: martialProfiles } }));
+  parseDesign(h, response); chooseDesign(h);
+  h.fire("design-edit-appearance", "input", "수정한 남색 코트");
+  h.fire("design-delivery-mode", "change", "file");
+  h.fire("design-profile-repair", "click"); await settle();
+  assert.match(h.state.copied[0], /함께 첨부한 zeta-character-context/);
+  assert.match(h.state.copied[0], /수정한 남색 코트/);
+  assert.equal(h.state.downloads.length, 1);
+  assert.equal(await h.state.blobs[0].blob.text(), request.contextText);
+  assert.equal(h.el["download-repair-context"].hidden, false);
+  h.fire("design-delivery-mode", "change", "inline");
+  h.fire("design-profile-repair", "click"); await settle();
+  assert.equal(h.state.downloads.length, 1);
+  assert.doesNotMatch(h.state.copied[1], /함께 첨부한 zeta-character-context/);
+  assert.match(h.state.copied[1], /수정한 남색 코트/);
+  assert.ok(h.state.copied[1].includes(JSON.stringify(martialProfiles)));
+  assert.equal(h.el["download-repair-context"].hidden, true);
+  assert.equal(h.el["design-response-input"].value, JSON.stringify(response));
+});
 
 test("all five incomplete replies are flagged, repair is non-destructive and fixed names reach the applied character", async () => {
   const h = setup(), data = importedContext({ fields: { recommendedProfile: martialProfiles } });
@@ -1890,6 +2057,31 @@ test("combined trait overflow leaves all existing character fields and recommend
   assert.equal(h.el["design-edit-target"].value, longTarget);
 });
 
+test("revision delivery switches without losing the pending response or changing its request binding", async () => {
+  const h = setup({ download: async () => 81 }), { request, response } = prepareDesign(h);
+  parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
+  h.fire("design-edit-ability", "input", "문서 복원");
+  const returned = JSON.stringify(externalRevision(h)), full = h.el["design-revision-request"].value;
+  h.fire("design-revision-response", "input", returned);
+  h.fire("design-delivery-mode", "change", "file");
+  assert.equal(h.el["design-revision-response"].value, returned);
+  const short = h.el["design-revision-request"].value;
+  assert.match(short, /함께 첨부한 zeta-character-context/);
+  assert.equal(h.el["download-revision-context"].hidden, false);
+  h.fire("copy-design-revision", "click"); await settle();
+  assert.deepEqual(h.state.copied, [short]);
+  assert.equal(h.state.downloads.length, 1);
+  assert.equal(await h.state.blobs[0].blob.text(), request.contextText);
+  h.fire("design-delivery-mode", "change", "inline");
+  assert.equal(h.el["design-revision-request"].value, full);
+  assert.equal(h.el["download-revision-context"].hidden, true);
+  assert.equal(h.el["design-revision-response"].value, returned);
+  assert.equal(h.el["apply-design-revision"].disabled, false);
+  h.fire("apply-design-revision", "click");
+  assert.match(h.el["recommendation-ability"].value, /문서 복원/);
+  assert.equal(h.state.downloads.length, 1);
+});
+
 test("explicit revision requests preserve character drafts and profile previews until result import", async () => {
   const h = setup({ profile: true }), { response } = prepareDesign(h);
   parseDesign(h, response); chooseDesign(h); h.fire("apply-design-candidate", "click");
@@ -1910,7 +2102,7 @@ test("explicit revision requests preserve character drafts and profile previews 
   assert.equal(h.state.profileMessages.length, 1, "no automatic write to the external profile");
 });
 
-test("long revisions use a matching local reference JSON and support a pasted result", async () => {
+test("long revisions default to full copy and allow optional JSON download for imported candidates", async () => {
   const h = setup({ download: async () => 143 }), data = importedContext();
   data.lorebooks = [1, 2].map(i => ({
     url: `https://zeta-ai.io/ko/lorebooks/revision-${i}`, title: `참고 설정 ${i}`, text: "가".repeat(40000) + `끝문장${i}`
@@ -1920,12 +2112,18 @@ test("long revisions use a matching local reference JSON and support a pasted re
   parseDesign(h, commonDesign()); chooseDesign(h);
   h.fire("design-edit-ability", "input", "조류 기록을 해석한다.");
   const revision = externalRevision(h);
-  assert.equal(h.el["download-revision-context"].hidden, false);
+  assert.equal(h.el["download-revision-context"].hidden, true);
   assert.equal(h.el["cancel-design-revision"].disabled, false);
-  h.fire("copy-design-revision", "click");
-  h.fire("download-revision-context", "click"); await settle();
+  h.fire("copy-design-revision", "click"); await settle();
   assert.equal(h.state.copied[0], h.el["design-revision-request"].value);
-  assert.doesNotMatch(h.state.copied[0], /끝문장/);
+  assert.equal(h.state.downloads.length, 0);
+  for (const book of data.lorebooks) assert.ok(h.state.copied[0].includes(book.text));
+  h.fire("design-delivery-mode", "change", "file");
+  assert.equal(h.el["download-revision-context"].hidden, false);
+  assert.doesNotMatch(h.el["design-revision-request"].value, /끝문장/);
+  h.fire("download-revision-context", "click"); await settle();
+  assert.equal(h.state.copied.length, 1);
+  assert.equal(h.state.downloads.length, 1);
   const file = JSON.parse(await h.state.blobs[0].blob.text());
   assert.deepEqual(file.references.filter(ref => ref.id.startsWith("lorebook-")).map(ref => ref.text),
     data.lorebooks.map(book => book.text));

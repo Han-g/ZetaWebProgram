@@ -6,7 +6,7 @@ const Design = require("../extension/src/character-design-core.js");
 const fs = require("node:fs");
 const path = require("node:path");
 
-test("manual handoff preserves all five long lorebooks in a detached JSON file after reopening the cache", async () => {
+test("reopened cache includes all five long books by default and permits an explicit JSON handoff", async () => {
   const fields = { episode: "축제 전날, 기록관과 처음 만난다.", character: "첫 방문자", target: "지도 제작자" };
   const sources = Array.from({ length: 5 }, (_, i) => ({ label: "설정집 " + (i + 1), url: "https://zeta-ai.io/ko/lorebooks/source-" + i }));
   const lorebooks = sources.map(({ url, label }, i) => ({ url, title: label, text: "지도".repeat(16000) + i }));
@@ -18,11 +18,20 @@ test("manual handoff preserves all five long lorebooks in a detached JSON file a
   assert.equal(context.fields.target, undefined);
   const request = Design.buildRequest(context.fields, { sources: context.sources, lorebooks: context.lorebooks });
   assert.deepEqual(Object.keys(data), [Context.STORAGE_KEY]);
-  assert.equal(request.requiresContextFile, true);
-  assert.equal(request.text, request.fileRequestText);
-  const { kind, references } = JSON.parse(request.contextText);
+  assert.equal(request.requiresContextFile, false);
+  assert.ok(request.text.length > Design.MAX_INLINE_CHARS);
+  const file = Design.withDelivery(request, "file");
+  assert.equal(file.requiresContextFile, true);
+  assert.equal(file.text, request.fileRequestText);
+  assert.equal(file.contextText, request.contextText);
+  const { kind, references } = JSON.parse(file.contextText);
   assert.equal(kind, "zeta-character-context");
-  for (const book of lorebooks) assert.equal(references.find(item => item.url === book.url).text, book.text);
+  for (const book of lorebooks) {
+    assert.equal(references.find(item => item.url === book.url).text, book.text);
+    assert.ok(request.text.includes(book.text));
+    assert.ok(!file.text.includes(book.text));
+  }
+  assert.deepEqual(Design.withDelivery(file, "inline"), request);
 });
 
 test("distribution excludes AI origins, credentials, remote upload code and generation controls", () => {

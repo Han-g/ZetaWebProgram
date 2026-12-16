@@ -239,7 +239,48 @@ test("read lorebooks bind to current URLs and keep link IDs even after a partial
   assert.equal(changed.inputFingerprint, Design.fingerprint(input, { sources, lorebooks }));
 });
 
-test("all five full books are detached without clipping in recommendation, revision and profile repair", () => {
+test("short requests can use a separate file without invalidating manual choices, IDs or existing replies", () => {
+  const input = { ...fields(), target: '이름: 정수\n역할: "창고" 관리인' };
+  const request = Object.freeze(Design.buildRequest(input, { fieldModes: { target: "manual" } }));
+  assert.ok(request.text.length < Design.MAX_INLINE_CHARS);
+  const file = Design.withDelivery(request, "file");
+  assert.equal(file.requiresContextFile, true);
+  assert.equal(file.text, request.fileRequestText);
+  assert.ok(file.text.includes(JSON.stringify(input.target)));
+  assert.ok(!file.contextText.includes(JSON.stringify(input.target)));
+  assert.ok(!file.text.includes(input.episode));
+  assert.equal(file.sourceSummary, request.sourceSummary + " · 참고 자료 JSON 첨부 필요");
+  assert.deepEqual(Design.withDelivery(file, "file"), file);
+  assert.deepEqual(Design.withDelivery(file), request);
+  assert.equal(file.requestId, request.requestId);
+  assert.equal(file.inputFingerprint, request.inputFingerprint);
+  const response = responseFor(request);
+  for (const candidate of response.candidates) candidate.target = input.target;
+  const text = JSON.stringify(response);
+  assert.deepEqual(Design.parseResponse(text, file), Design.parseResponse(text, request));
+});
+
+test("invalid delivery choices and missing source snapshots fail before copying a partial request", () => {
+  const request = Design.buildRequest(fields());
+  for (const choice of [null, "auto", "", true]) assert.throws(() => Design.withDelivery(request, choice), /전달 방식/);
+  for (const key of ["inlineText", "fileRequestText", "contextText"]) {
+    assert.throws(() => Design.withDelivery({ ...request, [key]: "" }, "file"), /참고 자료/);
+  }
+});
+
+test("inline delivery stays selected when prompt instructions alone push it past the advisory length", () => {
+  const sources = lorebookSources().slice(0, 2);
+  const lorebooks = sources.map(({ url }, i) => ({ url, title: "지도", text: "동".repeat(30800) + i }));
+  const request = Design.buildRequest(fields(), { sources, lorebooks });
+  assert.ok(request.contextText.length < Design.MAX_INLINE_CHARS);
+  assert.ok(request.text.length > Design.MAX_INLINE_CHARS);
+  assert.equal(request.requiresContextFile, false);
+  assert.equal(request.text, request.inlineText);
+  assert.doesNotMatch(request.text, /zeta-character-context/);
+  assert.doesNotMatch(request.sourceSummary, /첨부 필요/);
+});
+
+test("all five full books are inline by default with a lossless file option in recommendation, revision and profile repair", () => {
   const sources = lorebookSources(), lorebooks = sources.map(({ url }, i) => ({
     url, title: `장부 ${i}`, text: `${i}`.repeat(49997) + "끝자료"
   }));
@@ -248,14 +289,23 @@ test("all five full books are detached without clipping in recommendation, revis
   const revision = Design.buildRevisionRequest(input, options, response, "kind-1", { ability: "장부 대조" });
   const repair = Design.buildProfileRepairRequest(response, input, options);
   for (const item of [request, revision, repair]) {
-    assert.ok(item.requiresContextFile);
-    assert.equal(item.text, item.fileRequestText);
-    assert.ok(item.text.length < Design.MAX_INLINE_CHARS);
-    assert.match(item.text, /zeta-character-context/);
-    assert.doesNotMatch(item.text, /끝자료/);
+    assert.equal(item.requiresContextFile, false);
+    assert.equal(item.text, item.inlineText);
+    assert.ok(item.text.length > Design.MAX_INLINE_CHARS);
+    assert.doesNotMatch(item.text, /zeta-character-context/);
     assert.equal(item.contextText, request.contextText);
-    const books = JSON.parse(item.contextText).references.filter(ref => ref.id.startsWith("lorebook-"));
+    const file = Design.withDelivery(item, "file");
+    assert.equal(file.requiresContextFile, true);
+    assert.equal(file.text, item.fileRequestText);
+    assert.ok(file.text.length < Design.MAX_INLINE_CHARS);
+    assert.match(file.text, /zeta-character-context/);
+    assert.doesNotMatch(file.text, /끝자료/);
+    const data = text => JSON.parse(text.slice(text.indexOf('{\n  "references":'), text.indexOf(item === repair ? "--- 출력 전 점검 ---" : "--- 응답 JSON 형식 ---")));
+    const { references } = JSON.parse(file.contextText);
+    assert.deepEqual({ ...data(file.text), references }, data(item.text));
+    const books = references.filter(ref => ref.id.startsWith("lorebook-"));
     assert.deepEqual(books.map(b => b.text), lorebooks.map(b => b.text));
+    assert.deepEqual(Design.withDelivery(file, "inline"), item);
   }
   assert.equal(Design.buildProfileRepair(response, input, options), repair.text);
   assert.ok(revision.inputFingerprint.length < 20000);

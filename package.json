@@ -1,6 +1,6 @@
 {
   "name": "zeta-web-program",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "description": "Zeta character setup, local prompt export and reference image copying.",
   "scripts": {
